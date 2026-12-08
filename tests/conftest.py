@@ -159,14 +159,17 @@ def battle_queue():
 
 
 @pytest.fixture
-def battle_worker(app, battle_queue, model_gateway):
-    """The Battle generation worker, asking the in-memory model gateway.
-    Tests call ``battle_worker.drain()`` to generate every queued Battle on
-    the test's thread."""
+def battle_worker(app, battle_queue, model_gateway, clock):
+    """The Battle generation worker, asking the in-memory model gateway and
+    reading the test's clock. Tests call ``battle_worker.drain()`` to
+    generate every queued Battle on the test's thread, and
+    ``battle_worker.sweep_stuck_battles()`` to run the stuck-Battle sweep."""
     import database
     from battle_worker import BattleWorker
 
-    return BattleWorker(battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=model_gateway)
+    return BattleWorker(
+        battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=model_gateway, clock=clock
+    )
 
 
 @pytest.fixture

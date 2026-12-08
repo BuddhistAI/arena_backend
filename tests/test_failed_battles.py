@@ -4,6 +4,8 @@ starter from starting another; and the worker's sweep fails Battles stuck
 generating for more than 10 minutes, e.g. after a server restart.
 """
 
+from datetime import timedelta
+
 import pytest
 
 from test_arena_challenges import arena_challenge  # noqa: F401
@@ -28,3 +30,36 @@ def test_a_failing_side_cancels_the_other_sides_call_still_running(
     assert admin_view["status"] == "failed"
     assert FAILING in admin_view["error_message"]
     assert OTHER not in admin_view["error_message"]
+
+
+def test_the_sweep_fails_battles_generating_for_more_than_10_minutes_and_leaves_younger_ones(
+    client, pool, arena_challenge, make_user, headers_for, admin_headers, clock, battle_worker
+):
+    stuck = start_battle(client, headers_for(make_user()), arena_challenge["id"]).json()["id"]
+    clock.advance(timedelta(minutes=5))
+    younger = start_battle(client, headers_for(make_user()), arena_challenge["id"]).json()["id"]
+    clock.advance(timedelta(minutes=5))
+
+    assert battle_worker.sweep_stuck_battles() == 0
+    assert read_battle(client, admin_headers, stuck)["status"] == "generating"
+
+    clock.advance(timedelta(seconds=1))
+    assert battle_worker.sweep_stuck_battles() == 1
+
+    swept = read_battle(client, admin_headers, stuck)
+    assert swept["status"] == "failed"
+    assert "10 minutes" in swept["error_message"]
+    assert read_battle(client, admin_headers, younger)["status"] == "generating"
+
+
+def test_a_swept_battle_stays_failed_when_its_queued_task_comes_up(
+    client, pool, arena_challenge, user_headers, admin_headers, clock, model_gateway, battle_worker
+):
+    battle_id = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    clock.advance(timedelta(minutes=11))
+    battle_worker.sweep_stuck_battles()
+
+    battle_worker.drain()
+
+    assert read_battle(client, admin_headers, battle_id)["status"] == "failed"
+    assert model_gateway.calls == []
