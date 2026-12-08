@@ -201,3 +201,32 @@ def test_deleting_an_unknown_arena_challenge_answers_404(client, admin_headers):
     response = delete(client, admin_headers, "00000000-0000-0000-0000-000000000000")
 
     assert response.status_code == 404, response.text
+
+
+def test_the_template_arenas_challenges_keep_working_beside_the_new_ones(
+    client, db, admin_headers, arena_challenge
+):
+    from models import TextCategory
+
+    text_category = TextCategory(name="Sutra")
+    db.add(text_category)
+    db.commit()
+    old = client.post(
+        "/arena/challenge",
+        json={
+            "text_category_id": text_category.id,
+            "challenge_name": "Translate the Heart Sutra",
+            "from_language": "bo",
+            "to_language": "en",
+        },
+        headers=admin_headers,
+    )
+    assert old.status_code == 201, old.text
+
+    old_list = client.get("/arena/challenge")
+    old_read = client.get(f"/arena/challenge/{old.json()['id']}")
+
+    assert old_list.status_code == 200, old_list.text
+    assert [item["challenge_name"] for item in old_list.json()["items"]] == ["Translate the Heart Sutra"]
+    assert old_read.status_code == 200, old_read.text
+    assert list(listed(client)) == [arena_challenge["id"]]
