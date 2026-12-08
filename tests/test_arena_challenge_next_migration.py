@@ -55,7 +55,8 @@ def test_upgrade_creates_the_table_as_the_model_describes_it(before_the_migratio
 
     with database.engine.connect() as conn:
         diffs = compare_metadata(MigrationContext.configure(conn), database.Base.metadata)
-    assert [d for d in diffs if TABLE in repr(d)] == []
+    # Quoted, so a later table's foreign key to it (e.g. battle's) is not a match.
+    assert [d for d in diffs if f"'{TABLE}'" in repr(d)] == []
     assert "arena_challenge" in _tables()
 
 
