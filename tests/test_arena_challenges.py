@@ -80,3 +80,45 @@ def test_an_arena_challenge_needs_every_field(client, admin_headers, field):
 
     assert response.status_code == 422, response.text
     assert listed(client) == {}
+
+
+def rename(client, headers, challenge_id, body):
+    return client.patch(f"/arena/challenges/{challenge_id}", json=body, headers=headers)
+
+
+def test_admin_renames_an_arena_challenge(client, admin_headers, arena_challenge):
+    response = rename(client, admin_headers, arena_challenge["id"], {"name": "Tibetan → English"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {**arena_challenge, "name": "Tibetan → English"}
+    assert listed(client)[arena_challenge["id"]]["name"] == "Tibetan → English"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"prompt": "Translate into French."},
+        {"source_language": "sa"},
+        {"target_language": "zh"},
+        {"status": "live"},
+        {"name": "Renamed", "prompt": "Translate into French."},
+    ],
+)
+def test_the_prompt_languages_and_status_cannot_be_changed(client, admin_headers, arena_challenge, change):
+    response = rename(client, admin_headers, arena_challenge["id"], change)
+
+    assert response.status_code == 422, response.text
+    assert listed(client)[arena_challenge["id"]] == arena_challenge
+
+
+def test_signed_in_non_admin_cannot_rename(client, user_headers, arena_challenge):
+    response = rename(client, user_headers, arena_challenge["id"], {"name": "Renamed"})
+
+    assert response.status_code == 403, response.text
+    assert listed(client)[arena_challenge["id"]] == arena_challenge
+
+
+def test_renaming_an_unknown_arena_challenge_answers_404(client, admin_headers):
+    response = rename(client, admin_headers, "00000000-0000-0000-0000-000000000000", {"name": "Renamed"})
+
+    assert response.status_code == 404, response.text

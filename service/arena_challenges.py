@@ -6,7 +6,8 @@ never change (ADR 0002): nothing here writes them after ``create``.
 """
 
 import datetime
-from typing import List
+import uuid
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -45,3 +46,26 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
 def list_all(db: Session) -> List[ZeroShotArenaChallenge]:
     """Every Arena Challenge, Live and Closed, newest first."""
     return db.query(ZeroShotArenaChallenge).order_by(ZeroShotArenaChallenge.created_at.desc()).all()
+
+
+def get(db: Session, challenge_id: uuid.UUID) -> Optional[ZeroShotArenaChallenge]:
+    """The Arena Challenge with this id, or None."""
+    return db.get(ZeroShotArenaChallenge, challenge_id)
+
+
+def rename(db: Session, challenge: ZeroShotArenaChallenge, name: str) -> ZeroShotArenaChallenge:
+    """Change the display name, the one thing about an Arena Challenge that
+    may change. Its Ratings are unaffected.
+
+    Args:
+        db: The session; committed here.
+        challenge: The Arena Challenge, Live or Closed.
+        name: The new display name.
+
+    Returns:
+        The renamed Arena Challenge.
+    """
+    challenge.name = name
+    db.commit()
+    db.refresh(challenge)
+    return challenge

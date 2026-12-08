@@ -4,22 +4,36 @@ The plural prefix never matches the template Arena's ``/arena/challenge``
 routes, so both Arenas run side by side until launch.
 """
 
+import uuid
 from typing import Annotated, List
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 from sqlalchemy.orm import Session
 
 from auth import require_admin
 from database import get_db
 from models.user import User
+from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
 from ports.clock import Clock, get_clock
-from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeRead
+from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeRead, ArenaChallengeRename
 from service import arena_challenges
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 
 db_dependency = Annotated[Session, Depends(get_db)]
 NOT_ADMIN = {403: {"description": "The signed-in user is not an admin."}}
+NOT_FOUND = {404: {"description": "No Arena Challenge has this id."}}
+ARENA_CHALLENGE_NOT_FOUND = "Arena Challenge not found"
+
+
+def _arena_challenge_or_404(
+    db: db_dependency,
+    challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
+) -> ZeroShotArenaChallenge:
+    challenge = arena_challenges.get(db, challenge_id)
+    if challenge is None:
+        raise HTTPException(status_code=404, detail=ARENA_CHALLENGE_NOT_FOUND)
+    return challenge
 
 
 @router.get("", response_model=List[ArenaChallengeRead], summary="List the Live and Closed Arena Challenges")
@@ -43,3 +57,20 @@ def create_arena_challenge(
 ):
     """The languages and the Arena Prompt can never be changed afterwards."""
     return arena_challenges.create(db, fields, admin, clock())
+
+
+@router.patch(
+    "/{challenge_id}",
+    response_model=ArenaChallengeRead,
+    summary="Rename an Arena Challenge (admin)",
+    responses={**NOT_ADMIN, **NOT_FOUND, 422: {"description": "A field other than the name was sent."}},
+)
+def rename_arena_challenge(
+    change: ArenaChallengeRename,
+    db: db_dependency,
+    admin: User = Depends(require_admin),
+    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+):
+    """Only the name changes. The Arena Prompt, the languages and the status
+    are refused (ADR 0002); Close has its own route."""
+    return arena_challenges.rename(db, challenge, change.name)
