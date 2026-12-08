@@ -1,0 +1,14 @@
+"""Response body of the Arena Leaderboard."""
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ArenaLeaderboardEntry(BaseModel):
+    """One Arena Model's standing in an Arena Challenge."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    arena_model_id: str = Field(..., description="The Arena Model's OpenRouter id")
+    display_name: str
+    rating: float = Field(..., description="Elo Rating in this Arena Challenge; starts at 1000")
+    vote_count: int = Field(..., description="How many Votes moved this Rating")
