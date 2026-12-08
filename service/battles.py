@@ -1,0 +1,137 @@
+"""Battles of the Zero-shot Arena: start and read (see GLOSSARY.md, RFC 4).
+
+Starting a Battle validates (Arena Challenge, input text, pool), then
+reserves in one transaction that locks the user's row, draws two different
+enabled Arena Models at random and stores the Battle ``generating``. The
+Battle generation worker (``battle_worker.py``) does the rest.
+
+Other Battle operations live next to these: the Open Battle (ticket 08) and
+the Daily Battle Limit (ticket 10) check inside ``_reserve``; Vote (06) and
+the admin list (11) get their own functions.
+"""
+
+import datetime
+import random
+import uuid
+from typing import List, Optional
+
+from sqlalchemy.orm import Session
+
+from models.arena_model import ArenaModel
+from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle, BattleStatus
+from models.user import ADMIN_ROLE, User
+from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
+
+
+class ArenaChallengeNotFound(Exception):
+    """No Arena Challenge has this id."""
+
+
+class ArenaChallengeClosed(Exception):
+    """The Arena Challenge is Closed and accepts no new Battles."""
+
+
+class InvalidInputText(Exception):
+    """The input text is empty or too long; the message says which."""
+
+
+class NotEnoughArenaModels(Exception):
+    """Fewer than two Arena Models are enabled, so no Battle can be drawn."""
+
+
+def start(
+    db: Session,
+    user: User,
+    arena_challenge_id: uuid.UUID,
+    input_text: str,
+    now: datetime.datetime,
+) -> Battle:
+    """Store a new Battle, ``generating``, for the worker to generate.
+
+    Args:
+        db: The session; committed here. Nothing is stored on refusal.
+        user: The signed-in user starting it.
+        arena_challenge_id: The Live Arena Challenge to battle in.
+        input_text: The text to translate, kept exactly as given.
+        now: The start time, naive UTC; the Battle counts on its UTC day.
+
+    Returns:
+        The stored Battle, with Model A and Model B drawn.
+
+    Raises:
+        ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText,
+        NotEnoughArenaModels.
+    """
+    try:
+        challenge = _live_arena_challenge(db, arena_challenge_id)
+        _check_input_text(input_text)
+        enabled = _enabled_model_ids(db)
+        if len(enabled) < 2:
+            raise NotEnoughArenaModels()
+        _reserve(db, user, now)
+        model_a, model_b = random.sample(enabled, 2)
+        battle = Battle(
+            arena_challenge_id=challenge.id,
+            user_id=user.id,
+            input_text=input_text,
+            model_a=model_a,
+            model_b=model_b,
+            status=BattleStatus.GENERATING,
+            created_at=now,
+        )
+        db.add(battle)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(battle)
+    return battle
+
+
+def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ZeroShotArenaChallenge:
+    # Shared lock: a Close waits for this start to finish, and vice versa, so
+    # no Battle starts in an Arena Challenge Closed a moment before.
+    challenge = (
+        db.query(ZeroShotArenaChallenge)
+        .filter(ZeroShotArenaChallenge.id == arena_challenge_id)
+        .with_for_update(read=True)
+        .one_or_none()
+    )
+    if challenge is None:
+        raise ArenaChallengeNotFound()
+    if challenge.status is ArenaChallengeStatus.CLOSED:
+        raise ArenaChallengeClosed()
+    return challenge
+
+
+def _check_input_text(input_text: str) -> None:
+    if not input_text.strip():
+        raise InvalidInputText("Enter a text to translate.")
+    if len(input_text) > INPUT_TEXT_MAX_CHARACTERS:
+        raise InvalidInputText(
+            f"The text is {len(input_text)} characters long; a Battle takes at most "
+            f"{INPUT_TEXT_MAX_CHARACTERS}."
+        )
+
+
+def _reserve(db: Session, user: User, now: datetime.datetime) -> None:
+    """Lock the user's row for the rest of the transaction, so two starts at
+    once by the same user are checked one after the other. The Open Battle
+    check (ticket 08) and the Daily Battle Limit (ticket 10) go here."""
+    db.query(User).filter(User.id == user.id).with_for_update().one()
+
+
+def _enabled_model_ids(db: Session) -> List[str]:
+    """Battles draw from these, uniformly: ``random.sample`` picks two
+    different ones in random order, so A and B are assigned at random too."""
+    return [row.id for row in db.query(ArenaModel.id).filter(ArenaModel.enabled.is_(True))]
+
+
+def get(db: Session, battle_id: uuid.UUID) -> Optional[Battle]:
+    """The Battle with this id, or None."""
+    return db.get(Battle, battle_id)
+
+
+def can_read(battle: Battle, viewer: User) -> bool:
+    """Only the Battle's starter and admins may read a Battle."""
+    return viewer.role == ADMIN_ROLE or battle.user_id == viewer.id
