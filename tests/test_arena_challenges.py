@@ -122,3 +122,58 @@ def test_renaming_an_unknown_arena_challenge_answers_404(client, admin_headers):
     response = rename(client, admin_headers, "00000000-0000-0000-0000-000000000000", {"name": "Renamed"})
 
     assert response.status_code == 404, response.text
+
+
+def close(client, headers, challenge_id):
+    return client.post(f"/arena/challenges/{challenge_id}/close", headers=headers)
+
+
+def test_admin_closes_an_arena_challenge_and_it_stays_listed_as_closed(
+    client, admin_headers, arena_challenge, clock
+):
+    clock.set(datetime.datetime(2026, 12, 20, 18, 0))
+
+    response = close(client, admin_headers, arena_challenge["id"])
+
+    assert response.status_code == 200, response.text
+    closed = {**arena_challenge, "status": "closed", "closed_at": "2026-12-20T18:00:00"}
+    assert response.json() == closed
+    assert listed(client)[arena_challenge["id"]] == closed
+
+
+def test_closing_is_final(client, admin_headers, arena_challenge, clock):
+    clock.set(datetime.datetime(2026, 12, 20, 18, 0))
+    close(client, admin_headers, arena_challenge["id"])
+    clock.advance(datetime.timedelta(days=1))
+
+    closing_again = close(client, admin_headers, arena_challenge["id"])
+    reopening = rename(client, admin_headers, arena_challenge["id"], {"status": "live"})
+
+    assert closing_again.status_code == 409, closing_again.text
+    assert reopening.status_code == 422, reopening.text
+    after = listed(client)[arena_challenge["id"]]
+    assert after["status"] == "closed"
+    assert after["closed_at"] == "2026-12-20T18:00:00"
+
+
+def test_a_closed_arena_challenge_can_still_be_renamed(client, admin_headers, arena_challenge):
+    close(client, admin_headers, arena_challenge["id"])
+
+    response = rename(client, admin_headers, arena_challenge["id"], {"name": "Tibetan to English (2026)"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "Tibetan to English (2026)"
+    assert response.json()["status"] == "closed"
+
+
+def test_signed_in_non_admin_cannot_close(client, user_headers, arena_challenge):
+    response = close(client, user_headers, arena_challenge["id"])
+
+    assert response.status_code == 403, response.text
+    assert listed(client)[arena_challenge["id"]]["status"] == "live"
+
+
+def test_closing_an_unknown_arena_challenge_answers_404(client, admin_headers):
+    response = close(client, admin_headers, "00000000-0000-0000-0000-000000000000")
+
+    assert response.status_code == 404, response.text

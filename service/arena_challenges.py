@@ -16,6 +16,10 @@ from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArena
 from schemas.arena_challenges import ArenaChallengeCreate
 
 
+class AlreadyClosed(Exception):
+    """The Arena Challenge is Closed already; Closing is final."""
+
+
 def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: datetime.datetime) -> ZeroShotArenaChallenge:
     """Store a new Arena Challenge, Live at once.
 
@@ -66,6 +70,33 @@ def rename(db: Session, challenge: ZeroShotArenaChallenge, name: str) -> ZeroSho
         The renamed Arena Challenge.
     """
     challenge.name = name
+    db.commit()
+    db.refresh(challenge)
+    return challenge
+
+
+def close(db: Session, challenge: ZeroShotArenaChallenge, now: datetime.datetime) -> ZeroShotArenaChallenge:
+    """Close a Live Arena Challenge for good: no new Battles, its Arena
+    Leaderboard stays. Nothing reopens it.
+
+    Args:
+        db: The session; committed here.
+        challenge: The Arena Challenge to Close.
+        now: The closing time, naive UTC.
+
+    Returns:
+        The Closed Arena Challenge.
+
+    Raises:
+        AlreadyClosed: It was Closed before; its closing time is kept.
+    """
+    # Locked so that two Closes at once cannot both set the closing time.
+    db.refresh(challenge, with_for_update=True)
+    if challenge.status is ArenaChallengeStatus.CLOSED:
+        db.rollback()
+        raise AlreadyClosed()
+    challenge.status = ArenaChallengeStatus.CLOSED
+    challenge.closed_at = now
     db.commit()
     db.refresh(challenge)
     return challenge

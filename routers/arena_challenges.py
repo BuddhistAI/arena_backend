@@ -74,3 +74,23 @@ def rename_arena_challenge(
     """Only the name changes. The Arena Prompt, the languages and the status
     are refused (ADR 0002); Close has its own route."""
     return arena_challenges.rename(db, challenge, change.name)
+
+
+@router.post(
+    "/{challenge_id}/close",
+    response_model=ArenaChallengeRead,
+    summary="Close an Arena Challenge for good (admin)",
+    responses={**NOT_ADMIN, **NOT_FOUND, 409: {"description": "It is Closed already."}},
+)
+def close_arena_challenge(
+    db: db_dependency,
+    admin: User = Depends(require_admin),
+    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+    clock: Clock = Depends(get_clock),
+):
+    """A Closed Arena Challenge accepts no new Battles and keeps its Arena
+    Leaderboard. Closing is final: there is no way to reopen it."""
+    try:
+        return arena_challenges.close(db, challenge, clock())
+    except arena_challenges.AlreadyClosed:
+        raise HTTPException(status_code=409, detail="This Arena Challenge is Closed already.")
