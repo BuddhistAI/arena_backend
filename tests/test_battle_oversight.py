@@ -158,3 +158,20 @@ def test_there_is_no_public_way_to_list_battles(client, pool, arena_challenge, u
         response = client.get("/arena/battles", headers=headers)
         assert response.status_code in (401, 403, 404, 405), response.text
         assert TEXT not in response.text
+
+
+def test_the_list_shows_a_voted_battles_result_and_vote_time(
+    client, pool, arena_challenge, user_headers, admin_headers, battle_worker, clock
+):
+    clock.set(datetime.datetime(2026, 12, 1, 9, 0))
+    battle_id = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    battle_worker.drain()
+    clock.set(datetime.datetime(2026, 12, 1, 9, 3))
+    voted = client.post(f"/arena/battles/{battle_id}/vote", json={"result": "both_worst"}, headers=user_headers)
+    assert voted.status_code == 200, voted.text
+
+    [listed] = list_battles(client, admin_headers, arena_challenge["id"]).json()
+
+    assert listed["status"] == "voted"
+    assert listed["result"] == "both_worst"
+    assert listed["voted_at"] == "2026-12-01T09:03:00"
