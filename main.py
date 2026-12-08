@@ -71,7 +71,7 @@ async def startup_event():
     start_cache_cleanup()  # Start cache cleanup task
     start_submission_workers()  # Start worker threads
     start_sync_worker()  # Publish pending Challenges to their repos
-    start_battle_workers()  # Generate started Battles (needs OPENROUTER_API_KEY)
+    start_battle_workers()  # Sweep stuck Battles; generate started ones (needs OPENROUTER_API_KEY)
     
 
 def custom_openapi():

@@ -4,6 +4,7 @@ starter from starting another; and the worker's sweep fails Battles stuck
 generating for more than 10 minutes, e.g. after a server restart.
 """
 
+import time
 from datetime import timedelta
 
 import pytest
@@ -95,3 +96,25 @@ def test_a_swept_battle_stays_failed_when_its_queued_task_comes_up(
 
     assert read_battle(client, admin_headers, battle_id)["status"] == "failed"
     assert model_gateway.calls == []
+
+
+def test_without_an_openrouter_key_the_server_still_sweeps_stuck_battles(
+    client, pool, arena_challenge, user_headers, admin_headers, monkeypatch
+):
+    import battle_worker
+    from ports import model_gateway
+
+    # Started by the test clock, long before the real clock's now.
+    stuck = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    model_gateway._openrouter_model_gateway.cache_clear()
+
+    battle_worker.start_battle_workers()
+    try:
+        deadline = time.monotonic() + 5
+        while read_battle(client, admin_headers, stuck)["status"] == "generating" and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        battle_worker.stop_battle_workers()
+
+    assert read_battle(client, admin_headers, stuck)["status"] == "failed"

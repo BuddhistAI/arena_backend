@@ -13,8 +13,9 @@ Battle fails. ``BattleWorker.sweep_stuck_battles`` fails Battles still
 generating more than 10 minutes (by the clock port) after they started, e.g.
 because a restart lost their task.
 
-In production ``start_battle_workers`` runs workers on daemon threads, plus
-a thread that sweeps at startup and every minute. Tests hand the API a fresh
+In production ``start_battle_workers`` runs workers on daemon threads (only
+with ``OPENROUTER_API_KEY``) plus a thread that sweeps at startup and every
+minute (always). Tests hand the API a fresh
 queue and call ``BattleWorker.drain``, which generates every queued Battle
 on the calling thread, and call the sweep directly with a fake clock.
 """
@@ -144,30 +145,8 @@ class BattleWorker:
         self.is_running = False
 
     def sweep_stuck_battles(self) -> int:
-        """Fail every Battle that has been generating for more than
-        ``STUCK_BATTLE_AFTER`` by the clock. A Battle a worker is finishing
-        right now (its row locked) is skipped; the next sweep sees it.
-
-        Returns:
-            How many Battles were failed.
-        """
-        cutoff = self.clock() - STUCK_BATTLE_AFTER
-        db = self.session_factory()
-        try:
-            stuck = db.scalars(
-                select(Battle)
-                .where(Battle.status == BattleStatus.GENERATING, Battle.created_at < cutoff)
-                .with_for_update(skip_locked=True)
-            ).all()
-            for battle in stuck:
-                battle.status = BattleStatus.FAILED
-                battle.error_message = STUCK_BATTLE_ERROR
-            db.commit()
-        finally:
-            db.close()
-        if stuck:
-            logger.warning("Battle sweep failed %s stuck Battles", len(stuck))
-        return len(stuck)
+        """``sweep_stuck_battles`` with this worker's session factory and clock."""
+        return sweep_stuck_battles(self.session_factory, self.clock)
 
     def _process_and_mark(self, task: BattleTask) -> None:
         try:
@@ -267,6 +246,34 @@ class BattleWorker:
         db.commit()
 
 
+def sweep_stuck_battles(session_factory: Callable[[], Session], clock: Clock = utc_now) -> int:
+    """Fail every Battle that has been generating for more than
+    ``STUCK_BATTLE_AFTER`` by ``clock``. A Battle a worker is finishing
+    right now (its row locked) is skipped; the next sweep sees it. Needs no
+    model gateway, so it runs even without ``OPENROUTER_API_KEY``.
+
+    Returns:
+        How many Battles were failed.
+    """
+    cutoff = clock() - STUCK_BATTLE_AFTER
+    db = session_factory()
+    try:
+        stuck = db.scalars(
+            select(Battle)
+            .where(Battle.status == BattleStatus.GENERATING, Battle.created_at < cutoff)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for battle in stuck:
+            battle.status = BattleStatus.FAILED
+            battle.error_message = STUCK_BATTLE_ERROR
+        db.commit()
+    finally:
+        db.close()
+    if stuck:
+        logger.warning("Battle sweep failed %s stuck Battles", len(stuck))
+    return len(stuck)
+
+
 battle_queue = BattleQueue()
 _workers: List[BattleWorker] = []
 _worker_threads: List[threading.Thread] = []
@@ -283,9 +290,10 @@ def get_battle_queue() -> BattleQueue:
 
 
 def start_battle_workers(num_workers: int = 2) -> None:
-    """Start worker threads that generate Battles. Does nothing (and logs
-    why) when ``OPENROUTER_API_KEY`` is not set; Battle starts then answer
-    503, so nothing is queued.
+    """Start the stuck-Battle sweep and worker threads that generate
+    Battles. Without ``OPENROUTER_API_KEY`` only the sweep starts (and the
+    log says why): Battle starts then answer 503, so nothing is queued, but
+    Battles left generating by an earlier run are still failed.
 
     Args:
         num_workers: How many Battles may generate at once.
@@ -293,6 +301,7 @@ def start_battle_workers(num_workers: int = 2) -> None:
     import database
     from ports.model_gateway import get_model_gateway
 
+    _start_sweeping(lambda: sweep_stuck_battles(database.SessionLocal))
     try:
         gateway = get_model_gateway()
     except ModelGatewayNotConfigured as exc:
@@ -306,19 +315,17 @@ def start_battle_workers(num_workers: int = 2) -> None:
         _workers.append(worker)
         _worker_threads.append(thread)
         thread.start()
-    _start_sweeping(_workers[0])
     logger.info("Started %s Battle workers", num_workers)
 
 
-def _start_sweeping(worker: BattleWorker, interval_seconds: float = SWEEP_INTERVAL_SECONDS) -> None:
-    """Run ``worker``'s stuck-Battle sweep at startup and then every
-    ``interval_seconds`` on a daemon thread, so Battles whose task was lost
-    in a restart are failed."""
+def _start_sweeping(sweep: Callable[[], int], interval_seconds: float = SWEEP_INTERVAL_SECONDS) -> None:
+    """Run ``sweep`` at startup and then every ``interval_seconds`` on a
+    daemon thread, so Battles whose task was lost in a restart are failed."""
 
     def loop() -> None:
         while not _stop_sweeping.is_set():
             try:
-                worker.sweep_stuck_battles()
+                sweep()
             except Exception:
                 logger.exception("Battle sweep failed")
             _stop_sweeping.wait(interval_seconds)
@@ -337,3 +344,5 @@ def stop_battle_workers() -> None:
         worker.stop()
     for thread in _worker_threads:
         thread.join(timeout=10)
+    _workers.clear()
+    _worker_threads.clear()
