@@ -32,6 +32,20 @@ def test_a_failing_side_cancels_the_other_sides_call_still_running(
     assert OTHER not in admin_view["error_message"]
 
 
+def test_after_a_failed_battle_its_starter_can_start_another_straight_away(
+    client, pool, arena_challenge, user_headers, model_gateway, battle_worker
+):
+    model_gateway.script(FAILING, fail="provider returned 500")
+    failed = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    battle_worker.drain()
+    assert read_battle(client, user_headers, failed)["status"] == "failed"
+
+    again = start_battle(client, user_headers, arena_challenge["id"])
+
+    assert again.status_code == 202
+    assert again.json()["id"] != failed
+
+
 def test_the_sweep_fails_battles_generating_for_more_than_10_minutes_and_leaves_younger_ones(
     client, pool, arena_challenge, make_user, headers_for, admin_headers, clock, battle_worker
 ):
