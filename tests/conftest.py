@@ -10,7 +10,7 @@ user id, so ``headers_for(user)`` signs a request in as that user;
 request without headers comes from an anonymous visitor.
 
 The outside world is faked: ``storage`` (object storage), ``repo_host``
-(Challenge Repos) and ``clock`` (now). Background work runs only when a test
+(Challenge Repos), ``model_gateway`` (OpenRouter) and ``clock`` (now). Background work runs only when a test
 drains ``sync_worker`` or ``submission_worker``.
 """
 
@@ -110,6 +110,15 @@ def repo_host():
 
 
 @pytest.fixture
+def model_gateway():
+    """The in-memory model gateway the API asks instead of OpenRouter during
+    a test. Set ``model_gateway.models`` to the models OpenRouter lists."""
+    from ports.model_gateway import InMemoryModelGateway
+
+    return InMemoryModelGateway()
+
+
+@pytest.fixture
 def clock():
     """The clock the API and the workers read "now" from during a test.
     ``clock.set(...)`` and ``clock.advance(...)`` move it."""
@@ -141,7 +150,7 @@ def submission_worker(app, submission_queue, storage):
 
 
 @pytest.fixture
-def client(app, storage, repo_host, submission_queue, clock):
+def client(app, storage, repo_host, model_gateway, submission_queue, clock):
     from fastapi import Depends, HTTPException
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -149,6 +158,7 @@ def client(app, storage, repo_host, submission_queue, clock):
     from database import get_db
     from models.user import User
     from ports.clock import get_clock
+    from ports.model_gateway import get_model_gateway
     from ports.object_storage import get_object_storage
     from ports.repo_host import get_repo_host
     from submission_worker import get_submission_queue
@@ -172,6 +182,7 @@ def client(app, storage, repo_host, submission_queue, clock):
     app.dependency_overrides[auth.get_optional_user] = optional_user_by_id
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_repo_host] = lambda: repo_host
+    app.dependency_overrides[get_model_gateway] = lambda: model_gateway
     app.dependency_overrides[get_submission_queue] = lambda: submission_queue
     app.dependency_overrides[get_clock] = lambda: clock
     # Not used as a context manager, so startup hooks (background workers,
