@@ -2,8 +2,8 @@
 
 ``battle_read(battle, viewer)`` is the one way a Battle leaves
 the API: its starter sees no model ids or names, usage or error until the
-Battle is voted on (ticket 06 reveals them in the Vote's answer too); admins
-always see everything (ticket 11).
+Battle is voted on (the Vote's answer reveals them too); admins always see
+everything, as in their Battle oversight list.
 """
 
 import datetime
