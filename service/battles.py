@@ -133,6 +133,22 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
         raise OpenBattleExists(open_battle.id) from exc
 
 
+def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> None:
+    """The refusals of ``start`` that come before the model gateway is
+    needed, checked without locks and without storing anything, so that a
+    caller can answer them before refusing for a missing OpenRouter key.
+    ``start`` checks again under lock.
+
+    Raises:
+        ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText.
+    """
+    try:
+        _check_live(db.get(ArenaChallenge, arena_challenge_id))
+        _check_input_text(input_text)
+    finally:
+        db.rollback()  # ``start`` must read the Arena Challenge afresh, under lock
+
+
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaChallenge:
     # Shared lock: a Close waits for this start to finish, and vice versa, so
     # no Battle starts in an Arena Challenge Closed a moment before.
@@ -142,6 +158,10 @@ def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaCh
         .with_for_update(read=True)
         .one_or_none()
     )
+    return _check_live(challenge)
+
+
+def _check_live(challenge: Optional[ArenaChallenge]) -> ArenaChallenge:
     if challenge is None:
         raise ArenaChallengeNotFound()
     if challenge.status is ArenaChallengeStatus.CLOSED:
