@@ -2,8 +2,8 @@
 Battle's Arena Challenge (see GLOSSARY.md, RFC 4).
 
 The Elo calculation is the template Arena's, kept unchanged: K 32, ``both_worst``
-scored as both losing against an expected 0.7, floor 1,000, rounded to two
-decimals. Ratings start at 1,000.
+scored as both losing against an expected 0.7, Ratings never below the start
+Rating of 1,000, rounded to two decimals.
 """
 
 import datetime
@@ -13,6 +13,9 @@ from sqlalchemy.orm import Session
 
 from models.battle import Battle, VoteResult
 from models.rating import START_RATING, Rating
+
+K_FACTOR = 32
+"""How far one Vote can move a Rating."""
 
 
 def apply_vote(db: Session, battle: Battle, now: datetime.datetime) -> None:
@@ -29,9 +32,7 @@ def apply_vote(db: Session, battle: Battle, now: datetime.datetime) -> None:
         now: The vote time, naive UTC.
     """
     rating_a, rating_b = _locked_ratings(db, battle.arena_challenge_id, battle.model_a, battle.model_b, now)
-    rating_a.rating, rating_b.rating = get_new_rating_for_both_challengers(
-        rating_a.rating, rating_b.rating, battle.result
-    )
+    rating_a.rating, rating_b.rating = new_ratings(rating_a.rating, rating_b.rating, battle.result)
     for rating in (rating_a, rating_b):
         rating.vote_count += 1
         rating.updated_at = now
@@ -71,74 +72,49 @@ def _locked_ratings(db, arena_challenge_id, model_a, model_b, now):
     return by_model[model_a], by_model[model_b]
 
 
-def get_new_rating_for_both_challengers(challenger_1_score: float, challenger_2_score: float, result: VoteResult):
-    """Model A's and Model B's new Ratings after a Vote of ``result``.
+def new_ratings(rating_a: float, rating_b: float, result: VoteResult) -> tuple[float, float]:
+    """Model A's and Model B's Ratings after a Vote of ``result``.
 
-    The template Arena's function, taking ``VoteResult`` instead of its
-    ``ResultType`` (same values) and raising ``ValueError`` instead of an HTTP
-    400."""
-    # Update ELO ratings based on battle result
-    if result == VoteResult.A:
-        # Challenger 1 wins
-        new_rating_1, new_rating_2 = calculate_elo_rating(challenger_1_score, challenger_2_score, result="win")
-    elif result == VoteResult.B:
-        # Challenger 2 wins
-        new_rating_2, new_rating_1 = calculate_elo_rating(challenger_2_score, challenger_1_score, result="win")
-    elif result == VoteResult.DRAW:
-        # Draw
-        new_rating_1, new_rating_2 = calculate_elo_rating(challenger_1_score, challenger_2_score, result="draw")
-    elif result == VoteResult.BOTH_WORST:
-        # Both performed worst - special case where both lose rating
-        new_rating_1, new_rating_2 = calculate_elo_rating(challenger_1_score, challenger_2_score, result="both_worst")
-    else:
-        raise ValueError(f"Invalid result: {result}")
-
-    return new_rating_1, new_rating_2
-
-
-def calculate_elo_rating(rating_a: float, rating_b: float, result: str, k_factor: int = 32) -> tuple[float, float]:
+    Raises:
+        ValueError: ``result`` is not a Vote result.
     """
-    Calculate new ELO ratings for two players based on battle result.
+    if result == VoteResult.A:
+        return _elo(rating_a, rating_b, outcome="win")
+    if result == VoteResult.B:
+        new_rating_b, new_rating_a = _elo(rating_b, rating_a, outcome="win")
+        return new_rating_a, new_rating_b
+    if result == VoteResult.DRAW:
+        return _elo(rating_a, rating_b, outcome="draw")
+    if result == VoteResult.BOTH_WORST:
+        return _elo(rating_a, rating_b, outcome="both_worst")
+    raise ValueError(f"Invalid result: {result}")
+
+
+def _elo(rating_1: float, rating_2: float, outcome: str) -> tuple[float, float]:
+    """Two Arena Models' new Ratings after one Vote between them.
 
     Args:
-        rating_a (float): Current ELO rating of player A
-        rating_b (float): Current ELO rating of player B
-        result (str): Battle result - "win" (A wins), "draw", or "both_worst"
-        k_factor (int): K-factor for ELO calculation (default: 32)
+        rating_1: The first Arena Model's Rating.
+        rating_2: The second Arena Model's Rating.
+        outcome: "win" (the first is better), "draw", or "both_worst".
 
     Returns:
-        tuple[float, float]: New ratings for player A and player B
+        Their new Ratings, in the same order.
     """
-    # Calculate expected scores
-    expected_a = 1 / (1 + 10 ** ((rating_b - rating_a) / 400))
-    expected_b = 1 / (1 + 10 ** ((rating_a - rating_b) / 400))
+    expected_1 = 1 / (1 + 10 ** ((rating_2 - rating_1) / 400))
+    expected_2 = 1 / (1 + 10 ** ((rating_1 - rating_2) / 400))
 
-    # Determine actual scores based on result
-    if result == "win":
-        # Player A wins
-        actual_a = 1.0
-        actual_b = 0.0
-    elif result == "draw":
-        # Draw
-        actual_a = 0.5
-        actual_b = 0.5
-    elif result == "both_worst":
-        # Both performed worst - both lose rating as if they lost to a stronger opponent
-        # This is a special case where both players are penalized
-        actual_a = 0.0
-        actual_b = 0.0
-        # Adjust expected scores to make the penalty more significant
-        expected_a = 0.7  # Assume they were expected to do better
-        expected_b = 0.7
+    if outcome == "win":
+        actual_1, actual_2 = 1.0, 0.0
+    elif outcome == "draw":
+        actual_1, actual_2 = 0.5, 0.5
+    elif outcome == "both_worst":
+        # Both lose Rating, as if each had been expected to do well (0.7).
+        actual_1, actual_2 = 0.0, 0.0
+        expected_1, expected_2 = 0.7, 0.7
     else:
-        raise ValueError(f"Invalid result: {result}. Must be 'win', 'draw', or 'both_worst'")
+        raise ValueError(f"Invalid outcome: {outcome}. Must be 'win', 'draw', or 'both_worst'")
 
-    # Calculate new ratings
-    new_rating_a = rating_a + k_factor * (actual_a - expected_a)
-    new_rating_b = rating_b + k_factor * (actual_b - expected_b)
-
-    # Ensure ratings don't go below a minimum threshold (e.g., 1000)
-    new_rating_a = max(1000, new_rating_a)
-    new_rating_b = max(1000, new_rating_b)
-
-    return round(new_rating_a, 2), round(new_rating_b, 2)
+    new_rating_1 = max(START_RATING, rating_1 + K_FACTOR * (actual_1 - expected_1))
+    new_rating_2 = max(START_RATING, rating_2 + K_FACTOR * (actual_2 - expected_2))
+    return round(new_rating_1, 2), round(new_rating_2, 2)
