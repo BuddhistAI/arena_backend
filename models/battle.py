@@ -26,6 +26,7 @@ from sqlalchemy import (
     Numeric,
     PrimaryKeyConstraint,
     String,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -50,6 +51,10 @@ OPEN_BATTLE_STATUSES = (BattleStatus.GENERATING, BattleStatus.READY)
 another."""
 
 
+OPEN_BATTLE_PER_USER_INDEX = "uq_battle_open_per_user"
+"""The partial unique index that allows each user one Open Battle."""
+
+
 class VoteResult(str, enum.Enum):
     """What the user voted: A is better, B is better, a tie, or both bad."""
 
@@ -68,6 +73,13 @@ class Battle(Base):
         CheckConstraint("model_a <> model_b", name="ck_battle_two_models"),
         # The Daily Battle Limit counts a user's Battles by day.
         Index("ix_battle_user_created_at", "user_id", "created_at"),
+        # One Open Battle per user, even if a start skipped the API's check.
+        Index(
+            OPEN_BATTLE_PER_USER_INDEX,
+            "user_id",
+            unique=True,
+            postgresql_where=text(one_of("status", OPEN_BATTLE_STATUSES)),
+        ),
     )
 
     id = Column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)

@@ -15,11 +15,13 @@ import random
 import uuid
 from typing import List, Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.arena_model import ArenaModel
 from models.battle import (
     INPUT_TEXT_MAX_CHARACTERS,
+    OPEN_BATTLE_PER_USER_INDEX,
     OPEN_BATTLE_STATUSES,
     Battle,
     BattleStatus,
@@ -96,11 +98,25 @@ def start(
         )
         db.add(battle)
         db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        _raise_if_open_battle_exists(db, user, exc)
+        raise
     except Exception:
         db.rollback()
         raise
     db.refresh(battle)
     return battle
+
+
+def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -> None:
+    """The database's one-Open-Battle index refused the insert, which the
+    check in ``_reserve`` should have prevented: refuse with the same error."""
+    if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) != OPEN_BATTLE_PER_USER_INDEX:
+        return
+    open_battle = open_battle_of(db, user)
+    if open_battle is not None:
+        raise OpenBattleExists(open_battle.id) from exc
 
 
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ZeroShotArenaChallenge:
