@@ -79,6 +79,10 @@ def legacy_database(app, db, alembic_cfg):
                 ),
                 {"id": uuid.uuid4(), "user": user.id, "sub": submission_id},
             )
+        # Reading the ids above opened a transaction that holds read locks on
+        # user, category and model; migrations that drop a table referencing
+        # them would wait on it forever.
+        db.rollback()
         yield
     finally:
         db.rollback()
