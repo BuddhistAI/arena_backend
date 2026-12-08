@@ -79,6 +79,10 @@ def legacy_database(app, db, alembic_cfg):
                 ),
                 {"id": uuid.uuid4(), "user": user.id, "sub": submission_id},
             )
+        # Reading the ids above began a transaction that holds locks on
+        # "user" and others; it would block DDL in the tests' downgrades
+        # (dropping a table with a foreign key to "user").
+        db.rollback()
         yield
     finally:
         db.rollback()
