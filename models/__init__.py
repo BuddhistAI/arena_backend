@@ -12,5 +12,6 @@ from .text_category import TextCategory
 from .zero_shot_arena_challenge import ZeroShotArenaChallenge
 from .arena_model import ArenaModel
 from .battle import Battle
+from .rating import Rating
 
-__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ModelVersion", "TranslationJob", "TranslationOutput", "Vote", "ArenaChallenge", "TemplateV2", "EloRatingByTemplate", "EloRatingByModel", "EloRatingByModelAndTemplate", "BattleResult", "TextCategory", "ZeroShotArenaChallenge", "ArenaModel", "Battle"]
+__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ModelVersion", "TranslationJob", "TranslationOutput", "Vote", "ArenaChallenge", "TemplateV2", "EloRatingByTemplate", "EloRatingByModel", "EloRatingByModelAndTemplate", "BattleResult", "TextCategory", "ZeroShotArenaChallenge", "ArenaModel", "Battle", "Rating"]

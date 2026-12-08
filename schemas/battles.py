@@ -35,6 +35,15 @@ class BattleStarted(BaseModel):
     status: BattleStatus
 
 
+class BattleVote(BaseModel):
+    """A Vote: "a" (A is better), "b" (B is better), "draw" (Tie) or
+    "both_worst" (Both bad)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    result: VoteResult = Field(..., description="a, b, draw or both_worst")
+
+
 class BattleModelRead(BaseModel):
     """One side's Arena Model, revealed once the Battle is voted on."""
 

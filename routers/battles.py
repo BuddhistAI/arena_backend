@@ -20,7 +20,7 @@ from models.battle import Battle
 from models.user import User
 from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, get_model_gateway
-from schemas.battles import BattleAdminRead, BattleRead, BattleStart, BattleStarted, battle_read
+from schemas.battles import BattleAdminRead, BattleRead, BattleStart, BattleStarted, BattleVote, battle_read
 from service import battles
 
 router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
@@ -108,3 +108,38 @@ def read_battle(user: user_dependency, battle: Battle = Depends(_readable_battle
     included only once the Battle is voted on; admins always see them, with
     each side's usage and the error of a Failed Battle."""
     return battle_read(battle, user)
+
+
+@router.post(
+    "/{battle_id:uuid}/vote",
+    response_model=Union[BattleAdminRead, BattleRead],
+    summary="Vote on a ready Battle (its starter only)",
+    responses={
+        **NOT_SIGNED_IN,
+        **NOT_FOUND,
+        403: {"description": "Only the Battle's starter may vote (an admin reading it is refused)."},
+        409: {"description": "The Battle is not ready: still generating, failed, or already voted."},
+    },
+)
+def vote_on_battle(
+    vote: BattleVote,
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Accepted once, while the Battle is ready, even if one of its Arena
+    Models was disabled or its Arena Challenge Closed meanwhile. Moves both
+    Arena Models' Ratings in the Arena Challenge. Answers with the voted
+    Battle, which now names both models; Rating changes are never returned."""
+    try:
+        voted = battles.vote(db, user, battle.id, vote.result, clock())
+    except battles.NotTheStarter:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can vote on it."
+        ) from None
+    except battles.NotReadyToVote:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="This Battle cannot be voted on: it is not ready, or already voted."
+        ) from None
+    return battle_read(voted, user)
