@@ -10,7 +10,7 @@ converter, so fixed paths such as ``/open`` or ``/quota`` never match
 import uuid
 from typing import Annotated, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from schemas.battles import (
     BattleStarted,
     BattleVote,
     battle_read,
+    starter_read,
 )
 from service import battles
 
@@ -113,6 +114,22 @@ def start_battle(
         )
     battle_queue.add_task(BattleTask(battle_id=battle.id))
     return BattleStarted(id=battle.id, status=battle.status)
+
+
+@router.get(
+    "/open",
+    response_model=BattleRead,
+    summary="Read your Open Battle",
+    responses={**NOT_SIGNED_IN, 204: {"description": "You have no Open Battle."}},
+)
+def read_open_battle(db: db_dependency, user: user_dependency):
+    """Your Battle that is generating or ready, so the Arena page can resume
+    it; 204 when there is none. Never names the models, not even for
+    admins: it is not voted on yet."""
+    battle = battles.open_battle_of(db, user)
+    if battle is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return starter_read(battle)
 
 
 @router.get(

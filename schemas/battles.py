@@ -82,10 +82,32 @@ _SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED)
 
 def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRead]:
     """``battle`` as ``viewer`` (its starter or an admin) may see it."""
-    is_admin = viewer.role == ADMIN_ROLE
-    show_models = is_admin or battle.status is BattleStatus.VOTED
-    show_outputs = is_admin or battle.status in _SHOWS_OUTPUTS
-    fields = dict(
+    if viewer.role != ADMIN_ROLE:
+        return starter_read(battle)
+    return BattleAdminRead(
+        **_fields(battle, show_models=True, show_outputs=True),
+        user_id=battle.user_id,
+        error_message=battle.error_message,
+        usage_a=_usage(battle, "a"),
+        usage_b=_usage(battle, "b"),
+    )
+
+
+def starter_read(battle: Battle) -> BattleRead:
+    """``battle`` as its starter sees it, whoever reads it. The Open Battle
+    endpoint answers with this for admins too, so the Arena page stays blind
+    until the Vote."""
+    return BattleRead(
+        **_fields(
+            battle,
+            show_models=battle.status is BattleStatus.VOTED,
+            show_outputs=battle.status in _SHOWS_OUTPUTS,
+        )
+    )
+
+
+def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
+    return dict(
         id=battle.id,
         arena_challenge_id=battle.arena_challenge_id,
         input_text=battle.input_text,
@@ -97,15 +119,6 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         result=battle.result,
         created_at=battle.created_at,
         voted_at=battle.voted_at,
-    )
-    if not is_admin:
-        return BattleRead(**fields)
-    return BattleAdminRead(
-        **fields,
-        user_id=battle.user_id,
-        error_message=battle.error_message,
-        usage_a=_usage(battle, "a"),
-        usage_b=_usage(battle, "b"),
     )
 
 

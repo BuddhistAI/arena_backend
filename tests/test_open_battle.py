@@ -52,3 +52,78 @@ def test_another_users_open_battle_does_not_block_a_start(
     assert start_battle(client, first, arena_challenge["id"]).status_code == 202
 
     assert start_battle(client, second, arena_challenge["id"]).status_code == 202
+
+
+def open_battle(client, headers):
+    return client.get("/arena/battles/open", headers=headers)
+
+
+def test_the_open_battle_endpoint_answers_204_when_there_is_none(client, user_headers):
+    response = open_battle(client, user_headers)
+
+    assert response.status_code == 204, response.text
+    assert response.content == b""
+
+
+def test_the_open_battle_endpoint_returns_a_generating_battle_without_models(
+    client, pool, arena_challenge, user_headers
+):
+    started = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+
+    response = open_battle(client, user_headers)
+
+    assert response.status_code == 200, response.text
+    battle = response.json()
+    assert battle["id"] == started
+    assert battle["status"] == "generating"
+    assert battle["arena_challenge_id"] == arena_challenge["id"]
+    assert battle["model_a"] is None and battle["model_b"] is None
+
+
+def test_the_open_battle_endpoint_returns_a_ready_battle_with_outputs_but_no_models(
+    client, pool, arena_challenge, user_headers, battle_worker
+):
+    ready = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
+
+    battle = open_battle(client, user_headers).json()
+
+    assert battle["id"] == ready
+    assert battle["status"] == "ready"
+    assert battle["output_a"] and battle["output_b"]
+    assert battle["model_a"] is None and battle["model_b"] is None
+    assert "usage_a" not in battle and "error_message" not in battle
+
+
+def test_an_admins_open_battle_also_hides_its_models_until_voted(
+    client, pool, arena_challenge, admin_headers, battle_worker
+):
+    ready_battle(client, admin_headers, arena_challenge["id"], battle_worker)
+
+    battle = open_battle(client, admin_headers).json()
+
+    assert battle["model_a"] is None and battle["model_b"] is None
+
+
+def test_once_voted_or_failed_there_is_no_open_battle(
+    client, pool, arena_challenge, user_headers, model_gateway, battle_worker
+):
+    voted = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
+    vote(client, user_headers, voted, "a")
+    assert open_battle(client, user_headers).status_code == 204
+
+    model_gateway.script("openai/gpt-5", fail="provider returned 500")
+    start_battle(client, user_headers, arena_challenge["id"])
+    battle_worker.drain()
+
+    assert open_battle(client, user_headers).status_code == 204
+
+
+def test_the_open_battle_is_only_its_users(client, pool, arena_challenge, make_user, headers_for):
+    starter, other = headers_for(make_user(name="starter")), headers_for(make_user(name="other"))
+    start_battle(client, starter, arena_challenge["id"])
+
+    assert open_battle(client, other).status_code == 204
+
+
+def test_the_open_battle_endpoint_signed_out_answers_401(client):
+    assert open_battle(client, {}).status_code == 401
