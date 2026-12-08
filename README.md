@@ -226,6 +226,7 @@ backend/
 │   ├── arena_challenges.py    # Arena Challenge and Try prompt schemas
 │   ├── arena_model.py         # Arena Model Pool schemas
 │   ├── battles.py             # Battle schemas (starter and admin views)
+│   ├── model_usage.py         # A model call's tokens, cost and provider
 │   ├── arena_leaderboard.py   # Arena Leaderboard schema
 │   └── ...                    # Other schemas
 ├── service/                    # Business logic services

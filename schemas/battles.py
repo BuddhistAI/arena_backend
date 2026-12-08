@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from models.arena_model import ArenaModel
 from models.battle import Battle, BattleStatus, VoteResult
 from models.user import ADMIN_ROLE, User
-from schemas.arena_challenges import UsageRead
+from schemas.model_usage import UsageRead
 
 
 class BattleStart(BaseModel):
