@@ -269,6 +269,7 @@ backend/
 - **Arena Model Pool:** Admins hand-pick OpenRouter models
 - **Battles:** Two anonymous models translate a signed-in user's text; one Vote, then the reveal
 - **Limits:** One Open Battle per user and a Daily Battle Limit
+- **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
 - **Arena Leaderboard:** Elo Ratings per Arena Challenge
 
 ### Leaderboards

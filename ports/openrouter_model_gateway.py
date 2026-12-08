@@ -8,18 +8,23 @@ Configuration (see ``env.example``):
 - ``OPENROUTER_APP_TITLE``, ``OPENROUTER_APP_URL``: optional; sent as the
   ``X-Title`` and ``HTTP-Referer`` headers that name the app on OpenRouter.
 
-``complete`` posts one chat completion with OpenRouter's usage accounting
-turned on, never retried, and gives up after ``COMPLETION_TIMEOUT_SECONDS``.
+``complete`` posts one streamed chat completion with OpenRouter's usage
+accounting turned on, never retried, and gives up after
+``COMPLETION_TIMEOUT_SECONDS`` or when cancelled, closing the connection so
+that OpenRouter stops generating. The stream is only read to the end here;
+nothing is shown to users while it comes.
 ``tests/test_openrouter_model_gateway.py`` checks it against a stand-in for
 OpenRouter's HTTP API; nothing in the test suite calls OpenRouter itself.
 """
 
+import json
 import os
+import socket
 import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 import requests
 
@@ -110,18 +115,19 @@ class OpenRouterModelGateway:
     ) -> Completion:
         """See ``ModelGateway.complete``. The request runs on its own thread
         so that this call can give up at the deadline or on ``cancel`` while
-        it is in flight; an abandoned request ends by itself when OpenRouter
-        answers or ``requests``' own timeout fires, and its answer is dropped."""
+        it is in flight. Giving up closes the request's connection, which is
+        how OpenRouter learns to stop generating: see ``_InFlightRequest``."""
         if cancel is not None and cancel.is_set():
             raise ModelGatewayCancelled(f"{model_id}: cancelled before the call")
         payload = _chat_completion_request(model_id, system, user, settings)
+        request = _InFlightRequest()
         outcome: Dict[str, Any] = {}
         done = threading.Event()
 
         def call() -> None:
             try:
                 outcome["completion"] = _completion(
-                    model_id, self._post("/chat/completions", payload, self.completion_timeout)
+                    model_id, self._post("/chat/completions", payload, self.completion_timeout, request)
                 )
             except ModelGatewayError as exc:
                 outcome["error"] = exc
@@ -134,8 +140,10 @@ class OpenRouterModelGateway:
         deadline = time.monotonic() + self.completion_timeout
         while not done.wait(min(CANCEL_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
             if cancel is not None and cancel.is_set():
+                request.abort()
                 raise ModelGatewayCancelled(f"{model_id}: cancelled while waiting for the model")
             if time.monotonic() >= deadline:
+                request.abort()
                 raise ModelGatewayTimeout(
                     f"{model_id} did not answer within {self.completion_timeout:g} seconds"
                 )
@@ -143,30 +151,79 @@ class OpenRouterModelGateway:
             raise outcome["error"]
         return outcome["completion"]
 
-    def _post(self, path: str, payload: Dict[str, Any], timeout: float) -> Any:
-        """One POST, never retried. A slow answer is ``ModelGatewayTimeout``;
-        any other failure, including an error in a 200 body, is
-        ``ModelGatewayError`` with OpenRouter's reason."""
+    def _post(self, path: str, payload: Dict[str, Any], timeout: float, request: "_InFlightRequest") -> Any:
+        """One streamed POST, never retried, its events assembled into the
+        shape of an unstreamed answer (``_streamed_answer``). A slow answer
+        is ``ModelGatewayTimeout``; any other failure, including an error in
+        the stream, is ``ModelGatewayError`` with OpenRouter's reason."""
         try:
             response = self.session.post(
-                f"{self.base_url}{path}", headers=self._headers(), json=payload, timeout=timeout
+                f"{self.base_url}{path}", headers=self._headers(), json=payload, timeout=timeout, stream=True
             )
+            if not request.started(response):
+                raise ModelGatewayCancelled("cancelled while waiting for the model")
+            if response.status_code != 200:
+                try:
+                    reason = _error_message(response.json())
+                except ValueError:
+                    reason = None
+                raise ModelGatewayError(
+                    f"OpenRouter answered {response.status_code}" + (f": {reason}" if reason else "")
+                )
+            body = _streamed_answer(response.iter_lines(), path)
         except requests.Timeout:
             raise ModelGatewayTimeout(f"OpenRouter did not answer within {timeout:g} seconds") from None
         except requests.RequestException as exc:
             raise ModelGatewayError(f"OpenRouter could not be reached ({type(exc).__name__})") from None
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
         reason = _error_message(body)
-        if response.status_code != 200:
-            raise ModelGatewayError(f"OpenRouter answered {response.status_code}" + (f": {reason}" if reason else ""))
-        if body is None:
-            raise ModelGatewayError(f"OpenRouter answered POST {path} with invalid JSON")
         if reason:
             raise ModelGatewayError(f"OpenRouter failed: {reason}")
         return body
+
+
+class _InFlightRequest:
+    """The answer to one POST, shared between the thread that reads it and
+    the caller that may give up on it. ``abort`` closes the connection: at
+    once if the answer's headers are in (OpenRouter sends them as soon as a
+    stream starts), or else as soon as they arrive, and the reading thread
+    then closes it without reading on. OpenRouter stops a streamed
+    generation when the client disconnects, for providers that support it;
+    tokens generated before that may still be billed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._response: Optional[requests.Response] = None
+        self._aborted = False
+
+    def started(self, response: requests.Response) -> bool:
+        """Record the answer; False (and the connection closed) if the call
+        was given up on before it came."""
+        with self._lock:
+            if not self._aborted:
+                self._response = response
+                return True
+        _close_connection(response)
+        return False
+
+    def abort(self) -> None:
+        with self._lock:
+            self._aborted = True
+            response = self._response
+        if response is not None:
+            _close_connection(response)
+
+
+def _close_connection(response: requests.Response) -> None:
+    """Close the connection under ``response``, even while another thread
+    is blocked reading it: shutting the socket down wakes that reader, which
+    a bare close from this thread would not."""
+    sock = getattr(getattr(getattr(response, "raw", None), "connection", None), "sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    response.close()
 
 
 def _chat_completion_request(model_id: str, system: str, user: str, settings: GenerationSettings) -> Dict[str, Any]:
@@ -182,7 +239,42 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
         "max_tokens": settings.max_tokens,
         "reasoning": reasoning,
         "usage": {"include": True},  # OpenRouter's usage accounting: tokens and cost
+        "stream": True,  # so that closing the connection stops the generation
     }
+
+
+def _streamed_answer(lines: Iterable[bytes], path: str) -> Dict[str, Any]:
+    """The server-sent events of a streamed chat completion, assembled into
+    the shape of an unstreamed answer: the deltas' text joined into one
+    message, the last finish reason, and the model, provider, usage and any
+    error the chunks carry. Comment lines (OpenRouter's keep-alives) and
+    blank lines are skipped."""
+    choice: Dict[str, Any] = {"message": {"content": ""}}
+    answer: Dict[str, Any] = {"choices": [choice]}
+    for line in lines:
+        if not line.startswith(b"data:"):
+            continue
+        data = line[len(b"data:"):].strip()
+        if data == b"[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            chunk = None
+        if not isinstance(chunk, dict):
+            raise ModelGatewayError(f"OpenRouter answered POST {path} with invalid JSON")
+        for key in ("model", "provider", "usage", "error"):
+            if chunk.get(key):
+                answer[key] = chunk[key]
+        choices = chunk.get("choices")
+        delta_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        content = (delta_choice.get("delta") or {}).get("content")
+        if isinstance(content, str):
+            choice["message"]["content"] += content
+        for key in ("finish_reason", "error"):
+            if delta_choice.get(key):
+                choice[key] = delta_choice[key]
+    return answer
 
 
 def _error_message(body: Any) -> Optional[str]:
