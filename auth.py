@@ -235,6 +235,19 @@ def require_role(required_roles: list[str]):
 require_admin = require_role([ADMIN_ROLE])
 
 
+def require_signed_in_admin(user: Optional[User] = Depends(get_optional_user)) -> User:
+    """The signed-in admin (a FastAPI dependency): 401 without a token, 403
+    for anyone else. The Arena's admin routes use it; ``require_admin``
+    answers 403 even without a token."""
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    if user.role != ADMIN_ROLE:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="Not allowed: this action requires the admin role."
+        )
+    return user
+
+
 
 
 def get_auth0_debug_info(access_token: str) -> Dict[str, Any]:

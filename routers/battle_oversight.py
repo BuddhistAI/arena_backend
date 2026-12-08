@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models.user import User
-from routers.arena_models import require_signed_in_admin
+from auth import require_signed_in_admin
 from schemas.battles import BattleAdminRead, battle_read
 from service import battles
 

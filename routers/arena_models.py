@@ -3,14 +3,14 @@
 Model ids contain ``/``, so routes that take one use a ``:path`` parameter.
 """
 
-from typing import Annotated, List, Optional
+from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from auth import get_optional_user
+from auth import require_signed_in_admin
 from database import get_db
-from models.user import ADMIN_ROLE, User
+from models.user import User
 from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gateway
 from schemas.arena_model import (
     ArenaModelCreate,
@@ -25,17 +25,6 @@ from service import arena_model_pool
 router = APIRouter(prefix="/arena/models", tags=["arena-models"])
 
 db_dependency = Annotated[Session, Depends(get_db)]
-
-
-def require_signed_in_admin(user: Optional[User] = Depends(get_optional_user)) -> User:
-    """The signed-in admin: 401 without a token, 403 for anyone else."""
-    if user is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    if user.role != ADMIN_ROLE:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, detail="Not allowed: this action requires the admin role."
-        )
-    return user
 
 
 admin_dependency = Annotated[User, Depends(require_signed_in_admin)]

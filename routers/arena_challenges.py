@@ -6,7 +6,7 @@ from typing import Annotated, List
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from sqlalchemy.orm import Session
 
-from auth import require_admin
+from auth import require_signed_in_admin
 from database import get_db
 from models.user import User
 from models.arena_challenge import ArenaChallenge
@@ -61,7 +61,7 @@ def list_arena_challenges(db: db_dependency):
 def create_arena_challenge(
     fields: ArenaChallengeCreate,
     db: db_dependency,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_signed_in_admin),
     clock: Clock = Depends(get_clock),
 ):
     """The languages and the Arena Prompt can never be changed afterwards."""
@@ -81,7 +81,7 @@ def create_arena_challenge(
 )
 def try_arena_prompt(
     attempt: TryPrompt,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_signed_in_admin),
     gateway: ModelGateway = Depends(get_model_gateway),
 ):
     """The model's output and usage (tokens and cost). Nothing is stored, it
@@ -106,7 +106,7 @@ def try_arena_prompt(
 def rename_arena_challenge(
     change: ArenaChallengeRename,
     db: db_dependency,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_signed_in_admin),
     arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only the name changes. The Arena Prompt, the languages and the status
@@ -122,7 +122,7 @@ def rename_arena_challenge(
 )
 def close_arena_challenge(
     db: db_dependency,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_signed_in_admin),
     arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
     clock: Clock = Depends(get_clock),
 ):
@@ -142,7 +142,7 @@ def close_arena_challenge(
 )
 def delete_arena_challenge(
     db: db_dependency,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_signed_in_admin),
     arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only while it has no Battles, so Votes and Ratings never vanish."""
