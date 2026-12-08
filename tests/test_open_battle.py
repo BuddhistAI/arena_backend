@@ -182,7 +182,7 @@ def test_a_start_that_got_past_the_check_still_answers_409_with_the_open_battles
     """Should a start ever skip the check, the database's index refuses the
     second Open Battle and the start answers as if the check had caught it."""
     open_battle = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
-    monkeypatch.setattr("service.battles._reserve", lambda db, user, now: None)
+    monkeypatch.setattr("service.battles._reserve", lambda *args: None)
 
     again = start_battle(client, user_headers, arena_challenge["id"])
 

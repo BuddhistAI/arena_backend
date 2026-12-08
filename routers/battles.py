@@ -23,14 +23,17 @@ from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, get_model_gateway
 from schemas.battles import (
     BattleAdminRead,
+    BattleQuotaRead,
     BattleRead,
     BattleStart,
     BattleStarted,
     BattleVote,
     battle_read,
     starter_read,
+    utc_timestamp,
 )
 from service import battles
+from service.arena_limits import arena_daily_battle_limit
 
 router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
 
@@ -76,6 +79,10 @@ def _readable_battle_or_404(
             "description": "The Arena Challenge is Closed, or the user has an Open Battle; then the body "
             "also carries its `battle_id`."
         },
+        429: {
+            "description": "The user has reached the Daily Battle Limit; the body also carries `limit`, "
+            "`used` and `resets_at` (the next 00:00 UTC)."
+        },
         503: {"description": "OPENROUTER_API_KEY is not set, or fewer than two Arena Models are enabled."},
     },
 )
@@ -86,12 +93,14 @@ def start_battle(
     _gateway: Annotated[ModelGateway, Depends(get_model_gateway)],
     battle_queue: Annotated[BattleQueue, Depends(get_battle_queue)],
     clock: Annotated[Clock, Depends(get_clock)],
+    daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
 ):
     """Draws two different enabled Arena Models at random as Model A and
     Model B, stores the Battle ``generating`` and queues it. Generation goes
     on without this request; poll the Battle until it is ``ready``."""
+    now = clock()
     try:
-        battle = battles.start(db, user, start.arena_challenge_id, start.input_text, clock())
+        battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)
     except battles.ArenaChallengeNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Arena Challenge not found") from None
     except battles.ArenaChallengeClosed:
@@ -112,8 +121,27 @@ def start_battle(
             status_code=status.HTTP_409_CONFLICT,
             content={"detail": "Vote on your Open Battle before starting another.", "battle_id": str(exc.battle_id)},
         )
+    except battles.DailyBattleLimitReached as exc:
+        return _daily_limit_response(exc, now)
     battle_queue.add_task(BattleTask(battle_id=battle.id))
     return BattleStarted(id=battle.id, status=battle.status)
+
+
+def _daily_limit_response(exc: battles.DailyBattleLimitReached, now) -> JSONResponse:
+    """429 with the limit, the number used and when it resets, plus
+    Retry-After in seconds, as for the daily Submission limit."""
+    retry_after = max(int((exc.resets_at - now).total_seconds()), 0)
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={
+            "detail": f"You have used your {exc.limit} Battles for today. "
+            f"The limit resets at {exc.resets_at:%Y-%m-%d %H:%M} UTC.",
+            "limit": exc.limit,
+            "used": exc.used,
+            "resets_at": utc_timestamp(exc.resets_at),
+        },
+        headers={"Retry-After": str(retry_after)},
+    )
 
 
 @router.get(
@@ -130,6 +158,23 @@ def read_open_battle(db: db_dependency, user: user_dependency):
     if battle is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     return starter_read(battle)
+
+
+@router.get(
+    "/quota",
+    response_model=BattleQuotaRead,
+    summary="Read your Daily Battle Limit for today",
+    responses={**NOT_SIGNED_IN},
+)
+def read_quota(
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
+):
+    """Battles started today (UTC) and left, Failed Battles aside, and when
+    the count resets. Admins are ``exempt`` and never refused for the limit."""
+    return BattleQuotaRead.from_quota(battles.quota(db, user, clock(), daily_battle_limit))
 
 
 @router.get(
