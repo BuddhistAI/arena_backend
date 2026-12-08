@@ -78,7 +78,7 @@ def db(app):
 
 def _test_client(app):
     """Starlette 0.32's TestClient passes ``app=`` to httpx.Client, which
-    httpx 0.28 (required by google-genai) no longer accepts. A mixin placed
+    httpx 0.28 (pinned in requirements.txt) no longer accepts. A mixin placed
     between the two in the MRO drops that argument."""
     import httpx
     from fastapi.testclient import TestClient
