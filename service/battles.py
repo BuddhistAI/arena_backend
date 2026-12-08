@@ -127,6 +127,24 @@ def _enabled_model_ids(db: Session) -> List[str]:
     return [row.id for row in db.query(ArenaModel.id).filter(ArenaModel.enabled.is_(True))]
 
 
+def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List[Battle]:
+    """Every Battle of the Arena Challenge, by any user and in any status,
+    newest first. Admin oversight only: Battles are otherwise private to
+    their starter.
+
+    Raises:
+        ArenaChallengeNotFound.
+    """
+    if db.get(ZeroShotArenaChallenge, arena_challenge_id) is None:
+        raise ArenaChallengeNotFound()
+    return (
+        db.query(Battle)
+        .filter(Battle.arena_challenge_id == arena_challenge_id)
+        .order_by(Battle.created_at.desc(), Battle.id)
+        .all()
+    )
+
+
 def get(db: Session, battle_id: uuid.UUID) -> Optional[Battle]:
     """The Battle with this id, or None."""
     return db.get(Battle, battle_id)
