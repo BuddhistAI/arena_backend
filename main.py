@@ -40,6 +40,7 @@ from routers import (
 )
 from routers import arena_models
 from routers import battles
+from routers import battle_oversight
 from ports.model_gateway import ModelGatewayNotConfigured
 
 # Templates setup
@@ -199,6 +200,7 @@ app.include_router(scorer.router)
 app.include_router(arena_challenges.router)
 app.include_router(arena_models.router)
 app.include_router(battles.router)
+app.include_router(battle_oversight.router)
 
 
 @app.exception_handler(ModelGatewayNotConfigured)
