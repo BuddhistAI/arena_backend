@@ -5,9 +5,9 @@ reserves in one transaction that locks the user's row, draws two different
 enabled Arena Models at random and stores the Battle ``generating``. The
 Battle generation worker (``battle_worker.py``) does the rest.
 
-Other Battle operations live next to these: the Open Battle (ticket 08) and
-the Daily Battle Limit (ticket 10) check inside ``_reserve``; Vote (06) and
-the admin list (11) get their own functions.
+Other Battle operations live next to these: the Open Battle check (one per
+user) and the Daily Battle Limit (ticket 10) run inside ``_reserve``; Vote
+and the admin list get their own functions.
 """
 
 import datetime
@@ -15,10 +15,18 @@ import random
 import uuid
 from typing import List, Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.arena_model import ArenaModel
-from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle, BattleStatus, VoteResult
+from models.battle import (
+    INPUT_TEXT_MAX_CHARACTERS,
+    OPEN_BATTLE_PER_USER_INDEX,
+    OPEN_BATTLE_STATUSES,
+    Battle,
+    BattleStatus,
+    VoteResult,
+)
 from models.user import ADMIN_ROLE, User
 from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
 from service import rating
@@ -38,6 +46,14 @@ class InvalidInputText(Exception):
 
 class NotEnoughArenaModels(Exception):
     """Fewer than two Arena Models are enabled, so no Battle can be drawn."""
+
+
+class OpenBattleExists(Exception):
+    """The user has an Open Battle and must vote on it before starting another."""
+
+    def __init__(self, battle_id: uuid.UUID):
+        super().__init__(f"Open Battle {battle_id}")
+        self.battle_id = battle_id
 
 
 def start(
@@ -61,7 +77,7 @@ def start(
 
     Raises:
         ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText,
-        NotEnoughArenaModels.
+        NotEnoughArenaModels, OpenBattleExists.
     """
     try:
         challenge = _live_arena_challenge(db, arena_challenge_id)
@@ -82,11 +98,25 @@ def start(
         )
         db.add(battle)
         db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        _raise_if_open_battle_exists(db, user, exc)
+        raise
     except Exception:
         db.rollback()
         raise
     db.refresh(battle)
     return battle
+
+
+def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -> None:
+    """The database's one-Open-Battle index refused the insert, which the
+    check in ``_reserve`` should have prevented: refuse with the same error."""
+    if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) != OPEN_BATTLE_PER_USER_INDEX:
+        return
+    open_battle = open_battle_of(db, user)
+    if open_battle is not None:
+        raise OpenBattleExists(open_battle.id) from exc
 
 
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ZeroShotArenaChallenge:
@@ -117,9 +147,23 @@ def _check_input_text(input_text: str) -> None:
 
 def _reserve(db: Session, user: User, now: datetime.datetime) -> None:
     """Lock the user's row for the rest of the transaction, so two starts at
-    once by the same user are checked one after the other. The Open Battle
-    check (ticket 08) and the Daily Battle Limit (ticket 10) go here."""
+    once by the same user are checked one after the other, then refuse the
+    start if the user may not have another Battle yet. The Daily Battle Limit
+    (ticket 10) checks here too."""
     db.query(User).filter(User.id == user.id).with_for_update().one()
+    open_battle = open_battle_of(db, user)
+    if open_battle is not None:
+        raise OpenBattleExists(open_battle.id)
+
+
+def open_battle_of(db: Session, user: User) -> Optional[Battle]:
+    """The user's Open Battle (generating or ready), or None. There is at
+    most one: ``start`` refuses a second, and the database enforces it."""
+    return (
+        db.query(Battle)
+        .filter(Battle.user_id == user.id, Battle.status.in_(OPEN_BATTLE_STATUSES))
+        .one_or_none()
+    )
 
 
 def _enabled_model_ids(db: Session) -> List[str]:

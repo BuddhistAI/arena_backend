@@ -10,7 +10,8 @@ converter, so fixed paths such as ``/open`` or ``/quota`` never match
 import uuid
 from typing import Annotated, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from auth import get_optional_user
@@ -20,7 +21,15 @@ from models.battle import Battle
 from models.user import User
 from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, get_model_gateway
-from schemas.battles import BattleAdminRead, BattleRead, BattleStart, BattleStarted, BattleVote, battle_read
+from schemas.battles import (
+    BattleAdminRead,
+    BattleRead,
+    BattleStart,
+    BattleStarted,
+    BattleVote,
+    battle_read,
+    starter_read,
+)
 from service import battles
 
 router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
@@ -63,7 +72,10 @@ def _readable_battle_or_404(
         **NOT_SIGNED_IN,
         400: {"description": "The input text is empty or longer than 2,000 characters."},
         404: {"description": "No Arena Challenge has this id."},
-        409: {"description": "The Arena Challenge is Closed."},
+        409: {
+            "description": "The Arena Challenge is Closed, or the user has an Open Battle; then the body "
+            "also carries its `battle_id`."
+        },
         503: {"description": "OPENROUTER_API_KEY is not set, or fewer than two Arena Models are enabled."},
     },
 )
@@ -93,8 +105,31 @@ def start_battle(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The Arena needs at least two enabled Arena Models to start a Battle.",
         ) from None
+    except battles.OpenBattleExists as exc:
+        # Not an HTTPException: the body carries the Open Battle's id next to
+        # the detail, so the page can take the user to it.
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": "Vote on your Open Battle before starting another.", "battle_id": str(exc.battle_id)},
+        )
     battle_queue.add_task(BattleTask(battle_id=battle.id))
     return BattleStarted(id=battle.id, status=battle.status)
+
+
+@router.get(
+    "/open",
+    response_model=BattleRead,
+    summary="Read your Open Battle",
+    responses={**NOT_SIGNED_IN, 204: {"description": "You have no Open Battle."}},
+)
+def read_open_battle(db: db_dependency, user: user_dependency):
+    """Your Battle that is generating or ready, so the Arena page can resume
+    it; 204 when there is none. Never names the models, not even for
+    admins: it is not voted on yet."""
+    battle = battles.open_battle_of(db, user)
+    if battle is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return starter_read(battle)
 
 
 @router.get(
