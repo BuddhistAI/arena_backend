@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPBearer
 from fastapi.openapi.utils import get_openapi
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, FileResponse,RedirectResponse
+from fastapi.responses import HTMLResponse, FileResponse,RedirectResponse, JSONResponse
 from fastapi import Request
 
 from database import create_table
@@ -37,6 +37,8 @@ from routers import (
     leaderboard,
     arena_challenges,
 )
+from routers import arena_models
+from ports.model_gateway import ModelGatewayNotConfigured
 
 # Templates setup
 templates = Jinja2Templates(directory="templates")
@@ -192,6 +194,16 @@ app.include_router(arena_ranking.router)
 app.include_router(text_category.router)
 app.include_router(scorer.router)
 app.include_router(arena_challenges.router)
+app.include_router(arena_models.router)
+
+
+@app.exception_handler(ModelGatewayNotConfigured)
+async def model_gateway_not_configured(request: Request, exc: ModelGatewayNotConfigured):
+    """Without OPENROUTER_API_KEY the Arena cannot reach models; everything else still works."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The Arena cannot reach models: OPENROUTER_API_KEY is not set on the server."},
+    )
 
 
 if __name__ == "__main__":

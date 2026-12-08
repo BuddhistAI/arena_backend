@@ -10,5 +10,6 @@ from .arena_rating import EloRatingByTemplate, EloRatingByModel, EloRatingByMode
 from .template_v2 import TemplateV2
 from .text_category import TextCategory
 from .zero_shot_arena_challenge import ZeroShotArenaChallenge
+from .arena_model import ArenaModel
 
-__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ModelVersion", "TranslationJob", "TranslationOutput", "Vote", "ArenaChallenge", "TemplateV2", "EloRatingByTemplate", "EloRatingByModel", "EloRatingByModelAndTemplate", "BattleResult", "TextCategory", "ZeroShotArenaChallenge"]
+__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ModelVersion", "TranslationJob", "TranslationOutput", "Vote", "ArenaChallenge", "TemplateV2", "EloRatingByTemplate", "EloRatingByModel", "EloRatingByModelAndTemplate", "BattleResult", "TextCategory", "ZeroShotArenaChallenge", "ArenaModel"]
