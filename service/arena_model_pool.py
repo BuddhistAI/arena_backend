@@ -6,7 +6,7 @@ pick them from OpenRouter's live list, newest first.
 """
 
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,6 +24,10 @@ class AlreadyInPool(Exception):
     """The model is already in the Arena Model Pool."""
 
 
+class NotInPool(Exception):
+    """No Arena Model has this id."""
+
+
 @dataclass(frozen=True)
 class OpenRouterListing:
     """A model the admin can pick, and whether it is already in the pool."""
@@ -36,13 +40,35 @@ def _can_join_the_pool(model: GatewayModel) -> bool:
     return model.is_text_model and not model.is_free_variant
 
 
-def openrouter_listing(db: Session, gateway: ModelGateway) -> List[OpenRouterListing]:
+@dataclass(frozen=True)
+class PoolAgainstOpenRouter:
+    """One live OpenRouter fetch, read against the pool.
+
+    Attributes:
+        models: what the admin can pick, newest first, each marked in the
+            pool or not.
+        removed_by_openrouter: pool entries OpenRouter no longer lists at all,
+            by display name. Nothing happens to them unless an admin acts.
+    """
+
+    models: List[OpenRouterListing]
+    removed_by_openrouter: List[ArenaModel]
+
+
+def openrouter_listing(db: Session, gateway: ModelGateway) -> PoolAgainstOpenRouter:
     """OpenRouter's text models that are not ``:free`` variants, newest
-    first, each marked in the pool or not. Raises ``ModelGatewayError``."""
-    candidates = [model for model in gateway.list_models() if _can_join_the_pool(model)]
+    first, each marked in the pool or not, and the pool entries OpenRouter no
+    longer lists. Raises ``ModelGatewayError``."""
+    listed = gateway.list_models()
+    candidates = [model for model in listed if _can_join_the_pool(model)]
     candidates.sort(key=lambda model: (-model.released_at.timestamp(), model.id))
-    pool_ids = {model_id for (model_id,) in db.query(ArenaModel.id)}
-    return [OpenRouterListing(model=model, in_pool=model.id in pool_ids) for model in candidates]
+    entries = pool(db)
+    pool_ids = {entry.id for entry in entries}
+    listed_ids = {model.id for model in listed}
+    return PoolAgainstOpenRouter(
+        models=[OpenRouterListing(model=model, in_pool=model.id in pool_ids) for model in candidates],
+        removed_by_openrouter=[entry for entry in entries if entry.id not in listed_ids],
+    )
 
 
 def pool(db: Session) -> List[ArenaModel]:
@@ -72,5 +98,27 @@ def add_model(db: Session, gateway: ModelGateway, model_id: str, admin: User) ->
     except IntegrityError:  # another admin added it a moment ago
         db.rollback()
         raise AlreadyInPool(model_id) from None
+    db.refresh(arena_model)
+    return arena_model
+
+
+def update_model(
+    db: Session, model_id: str, *, display_name: Optional[str] = None, enabled: Optional[bool] = None
+) -> ArenaModel:
+    """Change an Arena Model's display name or enabled flag; ``None`` leaves
+    a field as it is. Disabling takes the model out of new Battles only: its
+    Ratings and past Battles stay.
+
+    Raises:
+        NotInPool: no Arena Model has the id.
+    """
+    arena_model = db.get(ArenaModel, model_id)
+    if arena_model is None:
+        raise NotInPool(model_id)
+    if display_name is not None:
+        arena_model.display_name = display_name
+    if enabled is not None:
+        arena_model.enabled = enabled
+    db.commit()
     db.refresh(arena_model)
     return arena_model
