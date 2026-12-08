@@ -10,6 +10,7 @@ import pytest
 
 from test_arena_challenges import arena_challenge  # noqa: F401
 from test_battle_start import pool, read_battle, start_battle  # noqa: F401
+from test_battle_vote import vote
 
 FAILING = "openai/gpt-5"
 OTHER = "anthropic/claude-sonnet-4.5"
@@ -44,6 +45,23 @@ def test_after_a_failed_battle_its_starter_can_start_another_straight_away(
 
     assert again.status_code == 202
     assert again.json()["id"] != failed
+
+
+@pytest.mark.parametrize("result", ["a", "b", "draw", "both_worst"])
+def test_a_failed_battle_cannot_be_voted_on(
+    client, pool, arena_challenge, user_headers, model_gateway, battle_worker, result
+):
+    model_gateway.script(FAILING, fail="provider returned 500")
+    battle_id = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    battle_worker.drain()
+
+    response = vote(client, user_headers, battle_id, result)
+
+    assert response.status_code == 409, response.text
+    battle = read_battle(client, user_headers, battle_id)
+    assert battle["status"] == "failed"
+    assert battle["result"] is None
+    assert battle["model_a"] is None and battle["model_b"] is None
 
 
 def test_the_sweep_fails_battles_generating_for_more_than_10_minutes_and_leaves_younger_ones(

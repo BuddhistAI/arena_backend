@@ -139,17 +139,6 @@ def test_a_generating_battle_cannot_be_voted_on(client, pool, arena_challenge, u
     assert read_battle(client, user_headers, battle_id)["status"] == "generating"
 
 
-def test_a_failed_battle_cannot_be_voted_on(client, pool, arena_challenge, user_headers, model_gateway, battle_worker):
-    model_gateway.script("openai/gpt-5", fail="The provider returned an error.")
-    battle_id = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
-    battle_worker.drain()
-    assert read_battle(client, user_headers, battle_id)["status"] == "failed"
-
-    response = vote(client, user_headers, battle_id, "both_worst")
-
-    assert response.status_code == 409, response.text
-
-
 def test_a_vote_must_be_one_of_the_four_results(client, pool, arena_challenge, user_headers, battle_worker):
     battle_id = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
 
