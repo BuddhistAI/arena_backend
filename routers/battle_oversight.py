@@ -9,12 +9,12 @@ models.
 import uuid
 from typing import Annotated, List
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, Path
 from sqlalchemy.orm import Session
 
 from database import get_db
 from models.user import User
-from routers.arena_models import require_signed_in_admin
+from auth import require_signed_in_admin
 from schemas.battles import BattleAdminRead, battle_read
 from service import battles
 
@@ -39,8 +39,5 @@ def list_arena_challenge_battles(
     """Every Battle of the Arena Challenge, newest first, by any user and in
     any status: input, both outputs, both Arena Models, status, result,
     error and each side's usage (tokens, cost, served model, provider)."""
-    try:
-        found = battles.list_for_arena_challenge(db, arena_challenge_id)
-    except battles.ArenaChallengeNotFound:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Arena Challenge not found") from None
+    found = battles.list_for_arena_challenge(db, arena_challenge_id)
     return [battle_read(battle, admin) for battle in found]

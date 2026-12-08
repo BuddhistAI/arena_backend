@@ -41,8 +41,8 @@ def vote_for(client, headers, admin_headers, battle_id, choice):
 
 
 def ratings(db, arena_challenge_id):
-    """{Arena Model id: (Rating, Vote count)} in the Arena Challenge. Read
-    from the table until the Arena Leaderboard (ticket 07) shows them."""
+    """{Arena Model id: (Rating, Vote count)} in the Arena Challenge, read
+    from the table."""
     db.expire_all()
     rows = db.query(Rating).filter(Rating.arena_challenge_id == uuid.UUID(arena_challenge_id))
     return {row.arena_model_id: (row.rating, row.vote_count) for row in rows}

@@ -32,10 +32,7 @@ from models.battle import (
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from service import rating
-
-
-class ArenaChallengeNotFound(Exception):
-    """No Arena Challenge has this id."""
+from service.arena_challenges import ArenaChallengeNotFound
 
 
 class ArenaChallengeClosed(Exception):
@@ -94,7 +91,7 @@ def start(
         NotEnoughArenaModels, OpenBattleExists, DailyBattleLimitReached.
     """
     try:
-        challenge = _live_arena_challenge(db, arena_challenge_id)
+        arena_challenge = _live_arena_challenge(db, arena_challenge_id)
         _check_input_text(input_text)
         enabled = _enabled_model_ids(db)
         if len(enabled) < 2:
@@ -102,7 +99,7 @@ def start(
         _reserve(db, user, now, daily_battle_limit)
         model_a, model_b = random.sample(enabled, 2)
         battle = Battle(
-            arena_challenge_id=challenge.id,
+            arena_challenge_id=arena_challenge.id,
             user_id=user.id,
             input_text=input_text,
             model_a=model_a,
@@ -133,20 +130,40 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
         raise OpenBattleExists(open_battle.id) from exc
 
 
+def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> None:
+    """The refusals of ``start`` that come before the model gateway is
+    needed, checked without locks and without storing anything, so that a
+    caller can answer them before refusing for a missing OpenRouter key.
+    ``start`` checks again under lock.
+
+    Raises:
+        ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText.
+    """
+    try:
+        _check_live(db.get(ArenaChallenge, arena_challenge_id))
+        _check_input_text(input_text)
+    finally:
+        db.rollback()  # ``start`` must read the Arena Challenge afresh, under lock
+
+
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaChallenge:
     # Shared lock: a Close waits for this start to finish, and vice versa, so
     # no Battle starts in an Arena Challenge Closed a moment before.
-    challenge = (
+    arena_challenge = (
         db.query(ArenaChallenge)
         .filter(ArenaChallenge.id == arena_challenge_id)
         .with_for_update(read=True)
         .one_or_none()
     )
-    if challenge is None:
+    return _check_live(arena_challenge)
+
+
+def _check_live(arena_challenge: Optional[ArenaChallenge]) -> ArenaChallenge:
+    if arena_challenge is None:
         raise ArenaChallengeNotFound()
-    if challenge.status is ArenaChallengeStatus.CLOSED:
+    if arena_challenge.status is ArenaChallengeStatus.CLOSED:
         raise ArenaChallengeClosed()
-    return challenge
+    return arena_challenge
 
 
 def _check_input_text(input_text: str) -> None:

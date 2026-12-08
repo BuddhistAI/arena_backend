@@ -228,6 +228,29 @@ def test_without_the_openrouter_key_a_start_answers_503(
     assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue)
 
 
+@pytest.mark.parametrize(
+    "refusal, expected",
+    [("signed out", 401), ("unknown Arena Challenge", 404), ("Closed Arena Challenge", 409), ("empty input", 400)],
+)
+def test_without_the_openrouter_key_earlier_refusals_still_come_first(
+    client, pool, arena_challenge, admin_headers, user_headers, openrouter_not_configured, refusal, expected
+):
+    if refusal == "Closed Arena Challenge":
+        client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)
+    arena_challenge_id = (
+        "00000000-0000-0000-0000-000000000000" if refusal == "unknown Arena Challenge" else arena_challenge["id"]
+    )
+
+    response = start_battle(
+        client,
+        {} if refusal == "signed out" else user_headers,
+        arena_challenge_id,
+        "" if refusal == "empty input" else TEXT,
+    )
+
+    assert response.status_code == expected, response.text
+
+
 def test_with_fewer_than_two_enabled_arena_models_a_start_answers_503(
     client, pool, arena_challenge, user_headers, admin_headers, battle_queue
 ):

@@ -16,10 +16,7 @@ from sqlalchemy.orm import Session
 from models.arena_model import ArenaModel
 from models.rating import Rating
 from models.arena_challenge import ArenaChallenge
-
-
-class ArenaChallengeNotFound(Exception):
-    """No Arena Challenge has this id."""
+from service.arena_challenges import ArenaChallengeNotFound
 
 
 @dataclass(frozen=True)

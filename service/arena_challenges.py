@@ -19,6 +19,11 @@ from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from schemas.arena_challenges import ArenaChallengeCreate
 
 
+class ArenaChallengeNotFound(Exception):
+    """No Arena Challenge has this id. The API answers it with 404 "Arena
+    Challenge not found" wherever it is raised (``main.py``)."""
+
+
 class AlreadyClosed(Exception):
     """The Arena Challenge is Closed already; Closing is final."""
 
@@ -40,7 +45,7 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
     Returns:
         The stored Arena Challenge.
     """
-    challenge = ArenaChallenge(
+    arena_challenge = ArenaChallenge(
         name=fields.name,
         source_language=fields.source_language,
         target_language=fields.target_language,
@@ -49,10 +54,10 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
         created_by=creator.id,
         created_at=now,
     )
-    db.add(challenge)
+    db.add(arena_challenge)
     db.commit()
-    db.refresh(challenge)
-    return challenge
+    db.refresh(arena_challenge)
+    return arena_challenge
 
 
 def list_all(db: Session) -> List[ArenaChallenge]:
@@ -60,36 +65,36 @@ def list_all(db: Session) -> List[ArenaChallenge]:
     return db.query(ArenaChallenge).order_by(ArenaChallenge.created_at.desc()).all()
 
 
-def get(db: Session, challenge_id: uuid.UUID) -> Optional[ArenaChallenge]:
+def get(db: Session, arena_challenge_id: uuid.UUID) -> Optional[ArenaChallenge]:
     """The Arena Challenge with this id, or None."""
-    return db.get(ArenaChallenge, challenge_id)
+    return db.get(ArenaChallenge, arena_challenge_id)
 
 
-def rename(db: Session, challenge: ArenaChallenge, name: str) -> ArenaChallenge:
+def rename(db: Session, arena_challenge: ArenaChallenge, name: str) -> ArenaChallenge:
     """Change the display name, the one thing about an Arena Challenge that
     may change. Its Ratings are unaffected.
 
     Args:
         db: The session; committed here.
-        challenge: The Arena Challenge, Live or Closed.
+        arena_challenge: The Arena Challenge, Live or Closed.
         name: The new display name.
 
     Returns:
         The renamed Arena Challenge.
     """
-    challenge.name = name
+    arena_challenge.name = name
     db.commit()
-    db.refresh(challenge)
-    return challenge
+    db.refresh(arena_challenge)
+    return arena_challenge
 
 
-def close(db: Session, challenge: ArenaChallenge, now: datetime.datetime) -> ArenaChallenge:
+def close(db: Session, arena_challenge: ArenaChallenge, now: datetime.datetime) -> ArenaChallenge:
     """Close a Live Arena Challenge for good: no new Battles, its Arena
     Leaderboard stays. Nothing reopens it.
 
     Args:
         db: The session; committed here.
-        challenge: The Arena Challenge to Close.
+        arena_challenge: The Arena Challenge to Close.
         now: The closing time, naive UTC.
 
     Returns:
@@ -99,18 +104,18 @@ def close(db: Session, challenge: ArenaChallenge, now: datetime.datetime) -> Are
         AlreadyClosed: It was Closed before; its closing time is kept.
     """
     # Locked so that two Closes at once cannot both set the closing time.
-    db.refresh(challenge, with_for_update=True)
-    if challenge.status is ArenaChallengeStatus.CLOSED:
+    db.refresh(arena_challenge, with_for_update=True)
+    if arena_challenge.status is ArenaChallengeStatus.CLOSED:
         db.rollback()
         raise AlreadyClosed()
-    challenge.status = ArenaChallengeStatus.CLOSED
-    challenge.closed_at = now
+    arena_challenge.status = ArenaChallengeStatus.CLOSED
+    arena_challenge.closed_at = now
     db.commit()
-    db.refresh(challenge)
-    return challenge
+    db.refresh(arena_challenge)
+    return arena_challenge
 
 
-def delete(db: Session, challenge: ArenaChallenge) -> None:
+def delete(db: Session, arena_challenge: ArenaChallenge) -> None:
     """Delete an Arena Challenge that has no Battles yet, e.g. one with a typo
     in its Arena Prompt.
 
@@ -120,12 +125,12 @@ def delete(db: Session, challenge: ArenaChallenge) -> None:
 
     Args:
         db: The session; committed here, or rolled back on refusal.
-        challenge: The Arena Challenge to delete.
+        arena_challenge: The Arena Challenge to delete.
 
     Raises:
         HasBattles: A Battle (or anything else) still references it.
     """
-    db.delete(challenge)
+    db.delete(arena_challenge)
     try:
         db.commit()
     except IntegrityError as exc:

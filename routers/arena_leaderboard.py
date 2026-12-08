@@ -6,7 +6,7 @@ Readable without signing in, for Live and Closed Arena Challenges alike.
 import uuid
 from typing import Annotated, List
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, Path
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -29,7 +29,4 @@ def read_arena_leaderboard(
     """Public. The Arena Models with at least one Vote in this Arena
     Challenge, disabled ones included, highest Rating first, each with its
     display name, Rating and Vote count."""
-    try:
-        return arena_leaderboard.leaderboard(db, arena_challenge_id)
-    except arena_leaderboard.ArenaChallengeNotFound:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Arena Challenge not found") from None
+    return arena_leaderboard.leaderboard(db, arena_challenge_id)

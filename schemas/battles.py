@@ -2,8 +2,8 @@
 
 ``battle_read(battle, viewer)`` is the one way a Battle leaves
 the API: its starter sees no model ids or names, usage or error until the
-Battle is voted on (ticket 06 reveals them in the Vote's answer too); admins
-always see everything (ticket 11).
+Battle is voted on (the Vote's answer reveals them too); admins always see
+everything, as in their Battle oversight list.
 """
 
 import datetime
@@ -13,9 +13,9 @@ from typing import Optional, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from models.arena_model import ArenaModel
-from models.battle import Battle, BattleStatus, VoteResult
+from models.battle import Battle, BattleStatus, Side, VoteResult
 from models.user import ADMIN_ROLE, User
-from schemas.arena_challenges import UsageRead
+from schemas.model_usage import UsageRead
 
 
 class BattleStart(BaseModel):
@@ -153,6 +153,6 @@ def _model(model: ArenaModel) -> BattleModelRead:
     return BattleModelRead(id=model.id, display_name=model.display_name)
 
 
-def _usage(battle: Battle, side: str) -> Optional[UsageRead]:
+def _usage(battle: Battle, side: Side) -> Optional[UsageRead]:
     usage = battle.usage(side)
     return None if usage is None else UsageRead.from_usage(usage)

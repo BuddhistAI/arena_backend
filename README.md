@@ -215,6 +215,7 @@ backend/
 │   ├── arena_challenges.py    # Arena Challenge endpoints (+ Try prompt)
 │   ├── arena_models.py        # Arena Model Pool endpoints
 │   ├── battles.py             # Battle start, read, vote, quota
+│   ├── battle_oversight.py    # Admin list of an Arena Challenge's Battles
 │   ├── arena_leaderboard.py   # Arena Leaderboard
 │   ├── tools.py               # Utility tools
 │   └── ...                    # Other routers
@@ -222,9 +223,24 @@ backend/
 │   ├── user.py                # User schemas
 │   ├── challenge.py           # Challenge schemas
 │   ├── submission.py          # Submission schemas
+│   ├── arena_challenges.py    # Arena Challenge and Try prompt schemas
+│   ├── arena_model.py         # Arena Model Pool schemas
+│   ├── battles.py             # Battle schemas (starter and admin views)
+│   ├── model_usage.py         # A model call's tokens, cost and provider
+│   ├── arena_leaderboard.py   # Arena Leaderboard schema
 │   └── ...                    # Other schemas
 ├── service/                    # Business logic services
+│   ├── arena_challenges.py    # Arena Challenges and Try prompt
+│   ├── arena_model_pool.py    # Arena Model Pool
+│   ├── battles.py             # Battle start, read, vote, quota, oversight
+│   ├── arena_limits.py        # Daily Battle Limit setting
+│   ├── rating.py              # Ratings (Elo) moved by Votes
+│   ├── arena_leaderboard.py   # Arena Leaderboard
+│   └── ...                    # Other services
 ├── ports/                      # Adapters to outside services (S3, GitHub, OpenRouter, clock)
+│   ├── model_gateway.py       # Model gateway port and its in-memory fake
+│   ├── openrouter_model_gateway.py  # The model gateway on OpenRouter
+│   └── ...                    # Other ports
 ├── templates/                  # HTML templates
 │   └── documentation.html     # API documentation page
 ├── samples/                    # Sample JSON files
@@ -269,6 +285,7 @@ backend/
 - **Arena Model Pool:** Admins hand-pick OpenRouter models
 - **Battles:** Two anonymous models translate a signed-in user's text; one Vote, then the reveal
 - **Limits:** One Open Battle per user and a Daily Battle Limit
+- **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
 - **Arena Leaderboard:** Elo Ratings per Arena Challenge
 
 ### Leaderboards

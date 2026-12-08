@@ -10,7 +10,7 @@ States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
 
 import enum
 import uuid
-from typing import Optional
+from typing import Literal, Optional, Tuple
 
 from sqlalchemy import (
     CheckConstraint,
@@ -32,6 +32,10 @@ from models.columns import EnumString, one_of
 from ports.model_gateway import Usage
 
 INPUT_TEXT_MAX_CHARACTERS = 2000
+
+Side = Literal["a", "b"]
+"""Model A's or Model B's side of a Battle; it names that side's columns."""
+SIDES: Tuple[Side, Side] = ("a", "b")
 """The longest input text a Battle accepts."""
 
 
@@ -113,8 +117,8 @@ class Battle(Base):
     arena_model_a = relationship("ArenaModel", foreign_keys=[model_a])
     arena_model_b = relationship("ArenaModel", foreign_keys=[model_b])
 
-    def usage(self, side: str) -> Optional[Usage]:
-        """What side ``"a"`` or ``"b"`` used, or None before it answered."""
+    def usage(self, side: Side) -> Optional[Usage]:
+        """What ``side`` used, or None before it answered."""
         if getattr(self, f"prompt_tokens_{side}") is None:
             return None
         return Usage(
@@ -125,8 +129,8 @@ class Battle(Base):
             provider=getattr(self, f"provider_{side}"),
         )
 
-    def record_side(self, side: str, output: str, usage: Usage) -> None:
-        """Store side ``"a"`` or ``"b"``'s output and what its call used."""
+    def record_side(self, side: Side, output: str, usage: Usage) -> None:
+        """Store ``side``'s output and what its call used."""
         setattr(self, f"output_{side}", output)
         setattr(self, f"prompt_tokens_{side}", usage.prompt_tokens)
         setattr(self, f"completion_tokens_{side}", usage.completion_tokens)

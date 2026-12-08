@@ -66,6 +66,33 @@ def _readable_battle_or_404(
     return battle
 
 
+def _refusal(exc: Exception) -> HTTPException:
+    """The answer to a refused start that carries only a detail."""
+    if isinstance(exc, battles.ArenaChallengeClosed):
+        return HTTPException(
+            status.HTTP_409_CONFLICT, detail="This Arena Challenge is Closed and accepts no new Battles."
+        )
+    if isinstance(exc, battles.InvalidInputText):
+        return HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if isinstance(exc, battles.NotEnoughArenaModels):
+        return HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The Arena needs at least two enabled Arena Models to start a Battle.",
+        )
+    raise TypeError(f"not a start refusal: {exc!r}")
+
+
+def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency) -> BattleStart:
+    """The start request once its Arena Challenge and input text pass. It
+    is resolved before the model gateway, so 401, 404, 409 and 400 come
+    before a 503 for a missing OpenRouter key, in the spec's order."""
+    try:
+        battles.check_start(db, start.arena_challenge_id, start.input_text)
+    except (battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
+        raise _refusal(exc) from None
+    return start
+
+
 @router.post(
     "",
     response_model=BattleStarted,
@@ -87,7 +114,7 @@ def _readable_battle_or_404(
     },
 )
 def start_battle(
-    start: BattleStart,
+    start: Annotated[BattleStart, Depends(_checked_start)],
     db: db_dependency,
     user: user_dependency,
     _gateway: Annotated[ModelGateway, Depends(get_model_gateway)],
@@ -101,19 +128,12 @@ def start_battle(
     now = clock()
     try:
         battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)
-    except battles.ArenaChallengeNotFound:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Arena Challenge not found") from None
-    except battles.ArenaChallengeClosed:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, detail="This Arena Challenge is Closed and accepts no new Battles."
-        ) from None
-    except battles.InvalidInputText as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
-    except battles.NotEnoughArenaModels:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The Arena needs at least two enabled Arena Models to start a Battle.",
-        ) from None
+    except (
+        battles.ArenaChallengeClosed,
+        battles.InvalidInputText,
+        battles.NotEnoughArenaModels,
+    ) as exc:
+        raise _refusal(exc) from None
     except battles.OpenBattleExists as exc:
         # Not an HTTPException: the body carries the Open Battle's id next to
         # the detail, so the page can take the user to it.
