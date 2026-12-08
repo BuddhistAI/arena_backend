@@ -3,7 +3,7 @@ and finishes it ``ready`` or ``failed``; one Battle going wrong never stops
 it from generating the next.
 
 Cancelling the other side when one fails, and the stuck-Battle sweep, are
-ticket 09's.
+in ``test_failed_battles.py``.
 """
 
 import threading

@@ -29,6 +29,7 @@ from ports.model_gateway import (
     GENERATION_SETTINGS,
     Completion,
     ModelGateway,
+    ModelGatewayCancelled,
     ModelGatewayError,
     ModelGatewayNotConfigured,
 )
@@ -63,6 +64,7 @@ class _Side:
 
     completion: Optional[Completion] = None
     error: Optional[str] = None
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,9 +186,11 @@ class BattleWorker:
                 settings=GENERATION_SETTINGS,
                 cancel=cancel,
             )
+        except ModelGatewayCancelled as exc:
+            return _Side(error=f"{model_id}: {exc}", cancelled=True)
         except ModelGatewayError as exc:
-            # Seam for cancelling the other side (ticket 09): set ``cancel``
-            # here, and its ``complete`` raises ModelGatewayCancelled.
+            # Nobody can vote on this Battle now: stop paying for the other side.
+            cancel.set()
             return _Side(error=f"{model_id}: {exc}")
         return _Side(completion=completion)
 
@@ -199,7 +203,10 @@ class BattleWorker:
         for side, outcome in sides.items():
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage)
-        errors = [f"Model {side.upper()} ({sides[side].error})" for side in SIDES if sides[side].error]
+        failed = [side for side in SIDES if sides[side].error]
+        # A side cancelled because the other failed is not the reason.
+        reasons = [side for side in failed if not sides[side].cancelled] or failed
+        errors = [f"Model {side.upper()} ({sides[side].error})" for side in reasons]
         if errors:
             battle.status = BattleStatus.FAILED
             battle.error_message = "; ".join(errors)
