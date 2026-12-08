@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from models.arena_model import ArenaModel
 from models.rating import Rating
-from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
+from models.arena_challenge import ArenaChallenge
 
 
 class ArenaChallengeNotFound(Exception):
@@ -37,7 +37,7 @@ def leaderboard(db: Session, arena_challenge_id: uuid.UUID) -> List[LeaderboardE
     Raises:
         ArenaChallengeNotFound.
     """
-    if db.get(ZeroShotArenaChallenge, arena_challenge_id) is None:
+    if db.get(ArenaChallenge, arena_challenge_id) is None:
         raise ArenaChallengeNotFound()
     rows = (
         db.query(Rating, ArenaModel.display_name)

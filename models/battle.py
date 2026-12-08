@@ -6,10 +6,6 @@ once by that user.
 
 States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
 ``failed``. An Open Battle is ``generating`` or ``ready``.
-
-Constraints and indexes are named without the Arena Challenge's temporary
-table name, so they still read right after the launch migration renames
-``arena_challenge_next`` (ticket 12).
 """
 
 import enum
@@ -86,7 +82,7 @@ class Battle(Base):
     # Not cascading: an Arena Challenge with Battles cannot be deleted.
     arena_challenge_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("arena_challenge_next.id", name="fk_battle_arena_challenge"),
+        ForeignKey("arena_challenge.id", name="fk_battle_arena_challenge"),
         nullable=False,
     )
     user_id = Column(String, ForeignKey("user.id", name="fk_battle_user"), nullable=False)

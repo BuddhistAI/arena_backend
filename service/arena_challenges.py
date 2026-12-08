@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.user import User
-from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
+from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from schemas.arena_challenges import ArenaChallengeCreate
 
@@ -28,7 +28,7 @@ class HasBattles(Exception):
     Ratings."""
 
 
-def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: datetime.datetime) -> ZeroShotArenaChallenge:
+def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: datetime.datetime) -> ArenaChallenge:
     """Store a new Arena Challenge, Live at once.
 
     Args:
@@ -40,7 +40,7 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
     Returns:
         The stored Arena Challenge.
     """
-    challenge = ZeroShotArenaChallenge(
+    challenge = ArenaChallenge(
         name=fields.name,
         source_language=fields.source_language,
         target_language=fields.target_language,
@@ -55,17 +55,17 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
     return challenge
 
 
-def list_all(db: Session) -> List[ZeroShotArenaChallenge]:
+def list_all(db: Session) -> List[ArenaChallenge]:
     """Every Arena Challenge, Live and Closed, newest first."""
-    return db.query(ZeroShotArenaChallenge).order_by(ZeroShotArenaChallenge.created_at.desc()).all()
+    return db.query(ArenaChallenge).order_by(ArenaChallenge.created_at.desc()).all()
 
 
-def get(db: Session, challenge_id: uuid.UUID) -> Optional[ZeroShotArenaChallenge]:
+def get(db: Session, challenge_id: uuid.UUID) -> Optional[ArenaChallenge]:
     """The Arena Challenge with this id, or None."""
-    return db.get(ZeroShotArenaChallenge, challenge_id)
+    return db.get(ArenaChallenge, challenge_id)
 
 
-def rename(db: Session, challenge: ZeroShotArenaChallenge, name: str) -> ZeroShotArenaChallenge:
+def rename(db: Session, challenge: ArenaChallenge, name: str) -> ArenaChallenge:
     """Change the display name, the one thing about an Arena Challenge that
     may change. Its Ratings are unaffected.
 
@@ -83,7 +83,7 @@ def rename(db: Session, challenge: ZeroShotArenaChallenge, name: str) -> ZeroSho
     return challenge
 
 
-def close(db: Session, challenge: ZeroShotArenaChallenge, now: datetime.datetime) -> ZeroShotArenaChallenge:
+def close(db: Session, challenge: ArenaChallenge, now: datetime.datetime) -> ArenaChallenge:
     """Close a Live Arena Challenge for good: no new Battles, its Arena
     Leaderboard stays. Nothing reopens it.
 
@@ -110,7 +110,7 @@ def close(db: Session, challenge: ZeroShotArenaChallenge, now: datetime.datetime
     return challenge
 
 
-def delete(db: Session, challenge: ZeroShotArenaChallenge) -> None:
+def delete(db: Session, challenge: ArenaChallenge) -> None:
     """Delete an Arena Challenge that has no Battles yet, e.g. one with a typo
     in its Arena Prompt.
 

@@ -1,10 +1,8 @@
 """The Zero-shot Arena's Arena Challenge (see GLOSSARY.md, RFC 4).
 
-Until launch the template Arena's ``ArenaChallenge`` and its ``arena_challenge``
-table still exist, so this one is ``ZeroShotArenaChallenge`` on the temporary
-table ``arena_challenge_next``. The launch migration (ticket 12) drops the old
-table and renames this one to ``arena_challenge``. Constraints and indexes are
-named without the temporary name, so they read right after the rename.
+Before launch this table was ``arena_challenge_next``, beside the template
+Arena's own ``arena_challenge``; the launch migration dropped that one and
+renamed this one (ADR 0003).
 """
 
 import enum
@@ -25,12 +23,12 @@ class ArenaChallengeStatus(str, enum.Enum):
     CLOSED = "closed"
 
 
-class ZeroShotArenaChallenge(Base):
+class ArenaChallenge(Base):
     """One language pair with one Arena Prompt, where people compare two
     anonymous Arena Models' translations. The Arena Prompt and the languages
     never change once it is created (ADR 0002)."""
 
-    __tablename__ = "arena_challenge_next"
+    __tablename__ = "arena_challenge"
     __table_args__ = (
         PrimaryKeyConstraint("id", name="pk_arena_challenge"),
         CheckConstraint(one_of("status", ArenaChallengeStatus), name="ck_arena_challenge_status"),

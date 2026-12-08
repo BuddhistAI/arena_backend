@@ -6,7 +6,7 @@ from typing import Annotated, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from models.zero_shot_arena_challenge import ArenaChallengeStatus
+from models.arena_challenge import ArenaChallengeStatus
 from ports.model_gateway import Completion, Usage
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

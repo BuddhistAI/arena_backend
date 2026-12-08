@@ -1,6 +1,7 @@
 """The Alembic migration that adds the Zero-shot Arena's Arena Challenge table,
 under its temporary name ``arena_challenge_next``, while the template Arena's
-``arena_challenge`` table stays."""
+``arena_challenge`` table stays. The launch migration later renames it to
+``arena_challenge`` (``test_zero_shot_arena_launch_migration.py``)."""
 
 import os
 
@@ -39,6 +40,18 @@ def _tables():
     return set(inspect(database.engine).get_table_names())
 
 
+def pre_launch_arena_challenge_table():
+    """The Arena Challenge model's table under its pre-launch name, in a
+    metadata of its own (with the user table it refers to)."""
+    from sqlalchemy import MetaData
+
+    from models import ArenaChallenge, User
+
+    metadata = MetaData()
+    User.__table__.to_metadata(metadata)
+    return ArenaChallenge.__table__.to_metadata(metadata, name=TABLE)
+
+
 def test_downgrade_drops_the_table_and_keeps_the_template_arenas(before_the_migration):
     assert TABLE not in _tables()
     assert "arena_challenge" in _tables()
@@ -54,22 +67,21 @@ def test_upgrade_creates_the_table_as_the_model_describes_it(before_the_migratio
     command.upgrade(alembic_cfg, REVISION)
 
     with database.engine.connect() as conn:
-        diffs = compare_metadata(MigrationContext.configure(conn), database.Base.metadata)
+        diffs = compare_metadata(MigrationContext.configure(conn), pre_launch_arena_challenge_table().metadata)
     # Quoted, so a later table's foreign key to it (e.g. battle's) is not a match.
     assert [d for d in diffs if f"'{TABLE}'" in repr(d)] == []
     assert "arena_challenge" in _tables()
 
 
-def test_upgrade_leaves_a_table_create_all_already_made(app, alembic_cfg):
-    """The app runs create_all at import, so it may have made the table before
-    the migration runs."""
+def test_upgrade_leaves_a_table_create_all_already_made(before_the_migration, alembic_cfg):
+    """Before launch the app ran create_all at import, so it may have made the
+    table before the migration ran."""
     from alembic import command
-    from alembic.script import ScriptDirectory
 
-    previous = ScriptDirectory.from_config(alembic_cfg).get_revision(REVISION).down_revision
-    command.stamp(alembic_cfg, previous)
+    import database
+
+    pre_launch_arena_challenge_table().create(database.engine)
 
     command.upgrade(alembic_cfg, REVISION)
 
     assert TABLE in _tables()
-    command.upgrade(alembic_cfg, "head")

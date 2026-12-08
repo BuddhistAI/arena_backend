@@ -3,9 +3,7 @@ GLOSSARY.md, RFC 4), with how many Votes moved it.
 
 A Rating row is created by the first Vote on a Battle between its Arena
 Model and another in that Arena Challenge, starting at ``START_RATING``.
-Only ``service/rating.py`` changes it. Constraint names do not mention the
-Arena Challenge's temporary table name, so they still read right after the
-launch migration renames ``arena_challenge_next`` (ticket 12).
+Only ``service/rating.py`` changes it.
 """
 
 import datetime
@@ -31,7 +29,7 @@ class Rating(Base):
     # be deleted; Arena Models are never deleted.
     arena_challenge_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("arena_challenge_next.id", name="fk_arena_rating_arena_challenge"),
+        ForeignKey("arena_challenge.id", name="fk_arena_rating_arena_challenge"),
         nullable=False,
     )
     arena_model_id = Column(

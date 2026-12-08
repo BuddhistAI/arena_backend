@@ -49,9 +49,10 @@ def test_upgrading_keeps_an_arena_model_table_the_app_already_created(alembic_cf
     from alembic import command
 
     import database
+    from models import ArenaModel
 
     command.downgrade(alembic_cfg, PREVIOUS_REVISION)
-    database.Base.metadata.create_all(bind=database.engine)
+    ArenaModel.__table__.create(database.engine)
 
     command.upgrade(alembic_cfg, "head")
 

@@ -1,8 +1,4 @@
-"""``/arena/challenges``: the Zero-shot Arena's Arena Challenges.
-
-The plural prefix never matches the template Arena's ``/arena/challenge``
-routes, so both Arenas run side by side until launch.
-"""
+"""``/arena/challenges``: the Zero-shot Arena's Arena Challenges."""
 
 import uuid
 from typing import Annotated, List
@@ -13,7 +9,7 @@ from sqlalchemy.orm import Session
 from auth import require_admin
 from database import get_db
 from models.user import User
-from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
+from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, get_clock
 from ports.model_gateway import (
     COMPLETION_TIMEOUT_SECONDS,
@@ -42,7 +38,7 @@ ARENA_CHALLENGE_NOT_FOUND = "Arena Challenge not found"
 def _arena_challenge_or_404(
     db: db_dependency,
     challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
-) -> ZeroShotArenaChallenge:
+) -> ArenaChallenge:
     challenge = arena_challenges.get(db, challenge_id)
     if challenge is None:
         raise HTTPException(status_code=404, detail=ARENA_CHALLENGE_NOT_FOUND)
@@ -111,7 +107,7 @@ def rename_arena_challenge(
     change: ArenaChallengeRename,
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only the name changes. The Arena Prompt, the languages and the status
     are refused (ADR 0002); Close has its own route."""
@@ -127,7 +123,7 @@ def rename_arena_challenge(
 def close_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
     clock: Clock = Depends(get_clock),
 ):
     """A Closed Arena Challenge accepts no new Battles and keeps its Arena
@@ -147,7 +143,7 @@ def close_arena_challenge(
 def delete_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only while it has no Battles, so Votes and Ratings never vanish."""
     try:

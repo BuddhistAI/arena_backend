@@ -1,8 +1,7 @@
 """The Rating module: a Vote moves its two Arena Models' Ratings in the
 Battle's Arena Challenge (see GLOSSARY.md, RFC 4).
 
-The Elo calculation is the template Arena's, copied unchanged from
-``routers/translate_v2.py`` (which ticket 12 deletes): K 32, ``both_worst``
+The Elo calculation is the template Arena's, kept unchanged: K 32, ``both_worst``
 scored as both losing against an expected 0.7, floor 1,000, rounded to two
 decimals. Ratings start at 1,000.
 """

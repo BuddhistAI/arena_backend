@@ -29,11 +29,6 @@ from routers import (
     model, 
     file_upload, 
     tools, 
-    arena_challenge, 
-    template_v2, 
-    translate_v2, 
-    arena_ranking,
-    text_category,
     scorer,
     leaderboard,
     arena_challenges,
@@ -192,11 +187,6 @@ app.include_router(tools.router)
 app.include_router(file_upload.router) # for testing. you can comment out.
 
 
-app.include_router(arena_challenge.router)
-app.include_router(template_v2.router)
-app.include_router(translate_v2.router)
-app.include_router(arena_ranking.router)
-app.include_router(text_category.router)
 app.include_router(scorer.router)
 app.include_router(arena_challenges.router)
 app.include_router(arena_models.router)

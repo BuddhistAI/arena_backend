@@ -30,7 +30,7 @@ from models.battle import (
     VoteResult,
 )
 from models.user import ADMIN_ROLE, User
-from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
+from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from service import rating
 
 
@@ -133,12 +133,12 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
         raise OpenBattleExists(open_battle.id) from exc
 
 
-def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ZeroShotArenaChallenge:
+def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaChallenge:
     # Shared lock: a Close waits for this start to finish, and vice versa, so
     # no Battle starts in an Arena Challenge Closed a moment before.
     challenge = (
-        db.query(ZeroShotArenaChallenge)
-        .filter(ZeroShotArenaChallenge.id == arena_challenge_id)
+        db.query(ArenaChallenge)
+        .filter(ArenaChallenge.id == arena_challenge_id)
         .with_for_update(read=True)
         .one_or_none()
     )
@@ -279,7 +279,7 @@ def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List
     Raises:
         ArenaChallengeNotFound.
     """
-    if db.get(ZeroShotArenaChallenge, arena_challenge_id) is None:
+    if db.get(ArenaChallenge, arena_challenge_id) is None:
         raise ArenaChallengeNotFound()
     return (
         db.query(Battle)
