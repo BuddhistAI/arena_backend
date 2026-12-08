@@ -35,6 +35,7 @@ from routers import (
     text_category,
     scorer,
     leaderboard,
+    arena_challenges,
 )
 
 # Templates setup
@@ -190,6 +191,7 @@ app.include_router(translate_v2.router)
 app.include_router(arena_ranking.router)
 app.include_router(text_category.router)
 app.include_router(scorer.router)
+app.include_router(arena_challenges.router)
 
 
 if __name__ == "__main__":

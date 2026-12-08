@@ -1,0 +1,82 @@
+"""Arena Challenges: an admin creates one for a language pair with its Arena
+Prompt, and it is Live at once. The admin can rename it, Close it for good, or
+delete it while it has no Battles. The Arena Prompt and the languages never
+change (ADR 0002). Anyone can list the Live and Closed Arena Challenges."""
+
+import datetime
+
+import pytest
+
+PROMPT = "Translate the Tibetan text into English. Answer with the translation only."
+
+
+def arena_challenge_fields(**overrides):
+    fields = {
+        "name": "Tibetan to English",
+        "source_language": "bo",
+        "target_language": "en",
+        "prompt": PROMPT,
+    }
+    fields.update(overrides)
+    return fields
+
+
+def create_arena_challenge(client, headers, **overrides):
+    return client.post("/arena/challenges", json=arena_challenge_fields(**overrides), headers=headers)
+
+
+@pytest.fixture
+def arena_challenge(client, admin_headers):
+    """A Live Arena Challenge, as the create endpoint returns it."""
+    response = create_arena_challenge(client, admin_headers)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def listed(client):
+    response = client.get("/arena/challenges")
+    assert response.status_code == 200, response.text
+    return {challenge["id"]: challenge for challenge in response.json()}
+
+
+def test_admin_creates_a_live_arena_challenge_with_its_prompt_languages_and_creator(
+    client, make_user, headers_for, clock
+):
+    admin = make_user("admin")
+    clock.set(datetime.datetime(2026, 12, 8, 9, 30))
+
+    response = create_arena_challenge(client, headers_for(admin))
+
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["name"] == "Tibetan to English"
+    assert created["source_language"] == "bo"
+    assert created["target_language"] == "en"
+    assert created["prompt"] == PROMPT
+    assert created["status"] == "live"
+    assert created["created_by"] == admin.id
+    assert created["created_at"] == "2026-12-08T09:30:00"
+    assert created["closed_at"] is None
+    assert listed(client)[created["id"]] == created
+
+
+def test_signed_in_non_admin_cannot_create_an_arena_challenge(client, user_headers):
+    response = create_arena_challenge(client, user_headers)
+
+    assert response.status_code == 403, response.text
+    assert listed(client) == {}
+
+
+def test_anonymous_visitor_cannot_create_an_arena_challenge(client):
+    response = create_arena_challenge(client, {})
+
+    assert response.status_code in (401, 403), response.text
+    assert listed(client) == {}
+
+
+@pytest.mark.parametrize("field", ["name", "source_language", "target_language", "prompt"])
+def test_an_arena_challenge_needs_every_field(client, admin_headers, field):
+    response = create_arena_challenge(client, admin_headers, **{field: "  " if field != "prompt" else ""})
+
+    assert response.status_code == 422, response.text
+    assert listed(client) == {}
