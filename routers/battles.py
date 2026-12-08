@@ -68,8 +68,6 @@ def _readable_battle_or_404(
 
 def _refusal(exc: Exception) -> HTTPException:
     """The answer to a refused start that carries only a detail."""
-    if isinstance(exc, battles.ArenaChallengeNotFound):
-        return HTTPException(status.HTTP_404_NOT_FOUND, detail="Arena Challenge not found")
     if isinstance(exc, battles.ArenaChallengeClosed):
         return HTTPException(
             status.HTTP_409_CONFLICT, detail="This Arena Challenge is Closed and accepts no new Battles."
@@ -90,7 +88,7 @@ def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency
     before a 503 for a missing OpenRouter key, in the spec's order."""
     try:
         battles.check_start(db, start.arena_challenge_id, start.input_text)
-    except (battles.ArenaChallengeNotFound, battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
+    except (battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
         raise _refusal(exc) from None
     return start
 
@@ -131,7 +129,6 @@ def start_battle(
     try:
         battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)
     except (
-        battles.ArenaChallengeNotFound,
         battles.ArenaChallengeClosed,
         battles.InvalidInputText,
         battles.NotEnoughArenaModels,

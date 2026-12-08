@@ -19,6 +19,11 @@ from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from schemas.arena_challenges import ArenaChallengeCreate
 
 
+class ArenaChallengeNotFound(Exception):
+    """No Arena Challenge has this id. The API answers it with 404 "Arena
+    Challenge not found" wherever it is raised (``main.py``)."""
+
+
 class AlreadyClosed(Exception):
     """The Arena Challenge is Closed already; Closing is final."""
 

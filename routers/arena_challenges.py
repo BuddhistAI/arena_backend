@@ -32,7 +32,6 @@ router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 db_dependency = Annotated[Session, Depends(get_db)]
 NOT_ADMIN = {403: {"description": "The signed-in user is not an admin."}}
 NOT_FOUND = {404: {"description": "No Arena Challenge has this id."}}
-ARENA_CHALLENGE_NOT_FOUND = "Arena Challenge not found"
 
 
 def _arena_challenge_or_404(
@@ -41,7 +40,7 @@ def _arena_challenge_or_404(
 ) -> ArenaChallenge:
     arena_challenge = arena_challenges.get(db, arena_challenge_id)
     if arena_challenge is None:
-        raise HTTPException(status_code=404, detail=ARENA_CHALLENGE_NOT_FOUND)
+        raise arena_challenges.ArenaChallengeNotFound()
     return arena_challenge
 
 

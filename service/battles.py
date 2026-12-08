@@ -32,10 +32,7 @@ from models.battle import (
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from service import rating
-
-
-class ArenaChallengeNotFound(Exception):
-    """No Arena Challenge has this id."""
+from service.arena_challenges import ArenaChallengeNotFound
 
 
 class ArenaChallengeClosed(Exception):

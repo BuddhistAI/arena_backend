@@ -38,6 +38,7 @@ from routers import battles
 from routers import battle_oversight
 from routers import arena_leaderboard
 from ports.model_gateway import ModelGatewayNotConfigured
+from service.arena_challenges import ArenaChallengeNotFound
 
 # Templates setup
 templates = Jinja2Templates(directory="templates")
@@ -193,6 +194,12 @@ app.include_router(arena_models.router)
 app.include_router(battles.router)
 app.include_router(battle_oversight.router)
 app.include_router(arena_leaderboard.router)
+
+
+@app.exception_handler(ArenaChallengeNotFound)
+async def arena_challenge_not_found(request: Request, exc: ArenaChallengeNotFound):
+    """One 404 for every Arena route given an unknown Arena Challenge id."""
+    return JSONResponse(status_code=404, content={"detail": "Arena Challenge not found"})
 
 
 @app.exception_handler(ModelGatewayNotConfigured)
