@@ -36,7 +36,7 @@ def arena_challenge(client, admin_headers):
 def listed(client):
     response = client.get("/arena/challenges")
     assert response.status_code == 200, response.text
-    return {challenge["id"]: challenge for challenge in response.json()}
+    return {arena_challenge["id"]: arena_challenge for arena_challenge in response.json()}
 
 
 def test_admin_creates_a_live_arena_challenge_with_its_prompt_languages_and_creator(
@@ -82,8 +82,8 @@ def test_an_arena_challenge_needs_every_field(client, admin_headers, field):
     assert listed(client) == {}
 
 
-def rename(client, headers, challenge_id, body):
-    return client.patch(f"/arena/challenges/{challenge_id}", json=body, headers=headers)
+def rename(client, headers, arena_challenge_id, body):
+    return client.patch(f"/arena/challenges/{arena_challenge_id}", json=body, headers=headers)
 
 
 def test_admin_renames_an_arena_challenge(client, admin_headers, arena_challenge):
@@ -124,8 +124,8 @@ def test_renaming_an_unknown_arena_challenge_answers_404(client, admin_headers):
     assert response.status_code == 404, response.text
 
 
-def close(client, headers, challenge_id):
-    return client.post(f"/arena/challenges/{challenge_id}/close", headers=headers)
+def close(client, headers, arena_challenge_id):
+    return client.post(f"/arena/challenges/{arena_challenge_id}/close", headers=headers)
 
 
 def test_admin_closes_an_arena_challenge_and_it_stays_listed_as_closed(
@@ -179,8 +179,8 @@ def test_closing_an_unknown_arena_challenge_answers_404(client, admin_headers):
     assert response.status_code == 404, response.text
 
 
-def delete(client, headers, challenge_id):
-    return client.delete(f"/arena/challenges/{challenge_id}", headers=headers)
+def delete(client, headers, arena_challenge_id):
+    return client.delete(f"/arena/challenges/{arena_challenge_id}", headers=headers)
 
 
 def test_admin_deletes_an_arena_challenge_without_battles(client, admin_headers, arena_challenge):

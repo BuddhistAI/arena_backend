@@ -181,9 +181,9 @@ class BattleWorker:
         if battle is None or battle.status is not BattleStatus.GENERATING:
             logger.info("Battle worker %s: Battle %s is not generating", self.worker_id, battle_id)
             return None
-        challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
+        arena_challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
         return _Request(
-            prompt=challenge.prompt,
+            prompt=arena_challenge.prompt,
             input_text=battle.input_text,
             models={"a": battle.model_a, "b": battle.model_b},
         )

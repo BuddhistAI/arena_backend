@@ -94,7 +94,7 @@ def start(
         NotEnoughArenaModels, OpenBattleExists, DailyBattleLimitReached.
     """
     try:
-        challenge = _live_arena_challenge(db, arena_challenge_id)
+        arena_challenge = _live_arena_challenge(db, arena_challenge_id)
         _check_input_text(input_text)
         enabled = _enabled_model_ids(db)
         if len(enabled) < 2:
@@ -102,7 +102,7 @@ def start(
         _reserve(db, user, now, daily_battle_limit)
         model_a, model_b = random.sample(enabled, 2)
         battle = Battle(
-            arena_challenge_id=challenge.id,
+            arena_challenge_id=arena_challenge.id,
             user_id=user.id,
             input_text=input_text,
             model_a=model_a,
@@ -152,21 +152,21 @@ def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> 
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaChallenge:
     # Shared lock: a Close waits for this start to finish, and vice versa, so
     # no Battle starts in an Arena Challenge Closed a moment before.
-    challenge = (
+    arena_challenge = (
         db.query(ArenaChallenge)
         .filter(ArenaChallenge.id == arena_challenge_id)
         .with_for_update(read=True)
         .one_or_none()
     )
-    return _check_live(challenge)
+    return _check_live(arena_challenge)
 
 
-def _check_live(challenge: Optional[ArenaChallenge]) -> ArenaChallenge:
-    if challenge is None:
+def _check_live(arena_challenge: Optional[ArenaChallenge]) -> ArenaChallenge:
+    if arena_challenge is None:
         raise ArenaChallengeNotFound()
-    if challenge.status is ArenaChallengeStatus.CLOSED:
+    if arena_challenge.status is ArenaChallengeStatus.CLOSED:
         raise ArenaChallengeClosed()
-    return challenge
+    return arena_challenge
 
 
 def _check_input_text(input_text: str) -> None:

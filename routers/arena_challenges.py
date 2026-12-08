@@ -37,12 +37,12 @@ ARENA_CHALLENGE_NOT_FOUND = "Arena Challenge not found"
 
 def _arena_challenge_or_404(
     db: db_dependency,
-    challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
+    arena_challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
 ) -> ArenaChallenge:
-    challenge = arena_challenges.get(db, challenge_id)
-    if challenge is None:
+    arena_challenge = arena_challenges.get(db, arena_challenge_id)
+    if arena_challenge is None:
         raise HTTPException(status_code=404, detail=ARENA_CHALLENGE_NOT_FOUND)
-    return challenge
+    return arena_challenge
 
 
 @router.get("", response_model=List[ArenaChallengeRead], summary="List the Live and Closed Arena Challenges")
@@ -98,7 +98,7 @@ def try_arena_prompt(
 
 
 @router.patch(
-    "/{challenge_id}",
+    "/{arena_challenge_id}",
     response_model=ArenaChallengeRead,
     summary="Rename an Arena Challenge (admin)",
     responses={**NOT_ADMIN, **NOT_FOUND, 422: {"description": "A field other than the name was sent."}},
@@ -107,15 +107,15 @@ def rename_arena_challenge(
     change: ArenaChallengeRename,
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only the name changes. The Arena Prompt, the languages and the status
     are refused (ADR 0002); Close has its own route."""
-    return arena_challenges.rename(db, challenge, change.name)
+    return arena_challenges.rename(db, arena_challenge, change.name)
 
 
 @router.post(
-    "/{challenge_id}/close",
+    "/{arena_challenge_id}/close",
     response_model=ArenaChallengeRead,
     summary="Close an Arena Challenge for good (admin)",
     responses={**NOT_ADMIN, **NOT_FOUND, 409: {"description": "It is Closed already."}},
@@ -123,19 +123,19 @@ def rename_arena_challenge(
 def close_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
     clock: Clock = Depends(get_clock),
 ):
     """A Closed Arena Challenge accepts no new Battles and keeps its Arena
     Leaderboard. Closing is final: there is no way to reopen it."""
     try:
-        return arena_challenges.close(db, challenge, clock())
+        return arena_challenges.close(db, arena_challenge, clock())
     except arena_challenges.AlreadyClosed:
         raise HTTPException(status_code=409, detail="This Arena Challenge is Closed already.")
 
 
 @router.delete(
-    "/{challenge_id}",
+    "/{arena_challenge_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete an Arena Challenge that has no Battles (admin)",
     responses={**NOT_ADMIN, **NOT_FOUND, 409: {"description": "It has Battles; Close it instead."}},
@@ -143,11 +143,11 @@ def close_arena_challenge(
 def delete_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_admin),
-    challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
 ):
     """Only while it has no Battles, so Votes and Ratings never vanish."""
     try:
-        arena_challenges.delete(db, challenge)
+        arena_challenges.delete(db, arena_challenge)
     except arena_challenges.HasBattles:
         raise HTTPException(
             status_code=409,
