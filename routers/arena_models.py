@@ -15,6 +15,7 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from schemas.arena_model import (
     ArenaModelCreate,
     ArenaModelRead,
+    ArenaModelUpdate,
     OpenRouterListRead,
     OpenRouterModelRead,
     price_per_million,
@@ -91,3 +92,17 @@ def add_model(body: ArenaModelCreate, db: db_dependency, admin: admin_dependency
         ) from None
     except ModelGatewayError as exc:
         raise _gateway_failed(exc) from None
+
+
+@router.patch("/{model_id:path}", response_model=ArenaModelRead)
+def update_model(model_id: str, body: ArenaModelUpdate, db: db_dependency, _admin: admin_dependency):
+    """Change an Arena Model's display name or enabled flag. There is no
+    delete: Arena Models stay so every Rating keeps a name."""
+    try:
+        return arena_model_pool.update_model(
+            db, model_id, display_name=body.display_name, enabled=body.enabled
+        )
+    except arena_model_pool.NotInPool:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail=f"{model_id} is not in the Arena Model Pool."
+        ) from None

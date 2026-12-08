@@ -6,7 +6,7 @@ pick them from OpenRouter's live list, newest first.
 """
 
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,6 +22,10 @@ class ModelNotOffered(Exception):
 
 class AlreadyInPool(Exception):
     """The model is already in the Arena Model Pool."""
+
+
+class NotInPool(Exception):
+    """No Arena Model has this id."""
 
 
 @dataclass(frozen=True)
@@ -72,5 +76,27 @@ def add_model(db: Session, gateway: ModelGateway, model_id: str, admin: User) ->
     except IntegrityError:  # another admin added it a moment ago
         db.rollback()
         raise AlreadyInPool(model_id) from None
+    db.refresh(arena_model)
+    return arena_model
+
+
+def update_model(
+    db: Session, model_id: str, *, display_name: Optional[str] = None, enabled: Optional[bool] = None
+) -> ArenaModel:
+    """Change an Arena Model's display name or enabled flag; ``None`` leaves
+    a field as it is. Disabling takes the model out of new Battles only: its
+    Ratings and past Battles stay.
+
+    Raises:
+        NotInPool: no Arena Model has the id.
+    """
+    arena_model = db.get(ArenaModel, model_id)
+    if arena_model is None:
+        raise NotInPool(model_id)
+    if display_name is not None:
+        arena_model.display_name = display_name
+    if enabled is not None:
+        arena_model.enabled = enabled
+    db.commit()
     db.refresh(arena_model)
     return arena_model

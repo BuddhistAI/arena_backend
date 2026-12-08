@@ -1,8 +1,8 @@
 import datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 TOKENS_PER_MILLION = Decimal(1_000_000)
 
@@ -39,6 +39,18 @@ class OpenRouterListRead(BaseModel):
 
 class ArenaModelCreate(BaseModel):
     id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
+
+
+class ArenaModelUpdate(BaseModel):
+    """What an admin can change about an Arena Model. Fields left out stay
+    as they are."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]] = Field(
+        None, description="Name shown on the Arena Leaderboard"
+    )
+    enabled: Optional[bool] = Field(None, description="Whether new Battles can draw the model")
 
 
 class ArenaModelRead(BaseModel):
