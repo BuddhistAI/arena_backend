@@ -47,13 +47,15 @@ def test_downgrade_drops_the_battle_table_only(before_the_migration):
 
 
 def test_upgrade_creates_the_table_as_the_model_describes_it(before_the_migration, alembic_cfg):
+    """Compared at head: the model describes the table after the launch
+    migration renamed the Arena Challenge table its foreign key points at."""
     from alembic import command
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
 
     import database
 
-    command.upgrade(alembic_cfg, REVISION)
+    command.upgrade(alembic_cfg, "head")
 
     with database.engine.connect() as conn:
         diffs = compare_metadata(MigrationContext.configure(conn), database.Base.metadata)

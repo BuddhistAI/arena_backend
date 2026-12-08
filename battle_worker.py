@@ -32,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.battle import Battle, BattleStatus
-from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
+from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
 from ports.model_gateway import (
     GENERATION_SETTINGS,
@@ -199,7 +199,7 @@ class BattleWorker:
         if battle is None or battle.status is not BattleStatus.GENERATING:
             logger.info("Battle worker %s: Battle %s is not generating", self.worker_id, battle_id)
             return None
-        challenge = db.get(ZeroShotArenaChallenge, battle.arena_challenge_id)
+        challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
         return _Request(
             prompt=challenge.prompt,
             input_text=battle.input_text,
