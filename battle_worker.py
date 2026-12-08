@@ -27,12 +27,12 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models.battle import Battle, BattleStatus
+from models.battle import SIDES, Battle, BattleStatus, Side
 from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
 from ports.model_gateway import (
@@ -47,7 +47,6 @@ from ports.model_gateway import (
 logger = logging.getLogger(__name__)
 
 QUEUE_POLL_TIMEOUT_SECONDS = 5
-SIDES = ("a", "b")
 STUCK_BATTLE_AFTER = timedelta(minutes=10)
 """A Battle still generating this long after it started is failed by the
 sweep: its task was lost, e.g. to a server restart."""
@@ -91,7 +90,7 @@ class _Request:
 
     prompt: str
     input_text: str
-    models: dict  # side -> Arena Model id
+    models: Dict[Side, str]  # Arena Model ids
 
 
 class BattleWorker:
@@ -188,11 +187,11 @@ class BattleWorker:
             models={"a": battle.model_a, "b": battle.model_b},
         )
 
-    def _generate(self, request: _Request) -> dict:
+    def _generate(self, request: _Request) -> Dict[Side, _Side]:
         """Both sides at the same time, sharing one cancel event.
 
         Returns:
-            side -> ``_Side``.
+            Each side's outcome.
         """
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=len(SIDES), thread_name_prefix="BattleSide") as pool:
@@ -218,7 +217,7 @@ class BattleWorker:
             return _Side(error=f"{model_id}: {exc}")
         return _Side(completion=completion)
 
-    def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: dict) -> None:
+    def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> None:
         battle = db.get(Battle, battle_id, with_for_update=True)
         if battle is None or battle.status is not BattleStatus.GENERATING:
             # E.g. the stuck-Battle sweep failed it meanwhile; keep that.

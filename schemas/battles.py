@@ -13,7 +13,7 @@ from typing import Optional, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from models.arena_model import ArenaModel
-from models.battle import Battle, BattleStatus, VoteResult
+from models.battle import Battle, BattleStatus, Side, VoteResult
 from models.user import ADMIN_ROLE, User
 from schemas.model_usage import UsageRead
 
@@ -153,6 +153,6 @@ def _model(model: ArenaModel) -> BattleModelRead:
     return BattleModelRead(id=model.id, display_name=model.display_name)
 
 
-def _usage(battle: Battle, side: str) -> Optional[UsageRead]:
+def _usage(battle: Battle, side: Side) -> Optional[UsageRead]:
     usage = battle.usage(side)
     return None if usage is None else UsageRead.from_usage(usage)
