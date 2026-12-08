@@ -52,7 +52,10 @@ STUCK_BATTLE_AFTER = timedelta(minutes=10)
 """A Battle still generating this long after it started is failed by the
 sweep: its task was lost, e.g. to a server restart."""
 SWEEP_INTERVAL_SECONDS = 60
-STUCK_BATTLE_ERROR = "Still generating more than 10 minutes after it started (e.g. the server restarted)"
+STUCK_BATTLE_ERROR = (
+    f"Still generating more than {STUCK_BATTLE_AFTER.total_seconds() / 60:g} minutes after it started "
+    "(e.g. the server restarted)"
+)
 
 
 @dataclass
