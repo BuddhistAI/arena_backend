@@ -8,9 +8,15 @@ the input text as the user message, ``GENERATION_SETTINGS``), and sets the
 Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
 Nothing here depends on the HTTP request that started the Battle.
 
-In production ``start_battle_workers`` runs workers on daemon threads. Tests
-hand the API a fresh queue and call ``BattleWorker.drain``, which generates
-every queued Battle on the calling thread.
+If one side fails or times out, the other side's call is cancelled and the
+Battle fails. ``BattleWorker.sweep_stuck_battles`` fails Battles still
+generating more than 10 minutes (by the clock port) after they started, e.g.
+because a restart lost their task.
+
+In production ``start_battle_workers`` runs workers on daemon threads, plus
+a thread that sweeps at startup and every minute. Tests hand the API a fresh
+queue and call ``BattleWorker.drain``, which generates every queued Battle
+on the calling thread, and call the sweep directly with a fake clock.
 """
 
 import logging
@@ -19,16 +25,20 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Callable, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.battle import Battle, BattleStatus
 from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
+from ports.clock import Clock, utc_now
 from ports.model_gateway import (
     GENERATION_SETTINGS,
     Completion,
     ModelGateway,
+    ModelGatewayCancelled,
     ModelGatewayError,
     ModelGatewayNotConfigured,
 )
@@ -37,6 +47,11 @@ logger = logging.getLogger(__name__)
 
 QUEUE_POLL_TIMEOUT_SECONDS = 5
 SIDES = ("a", "b")
+STUCK_BATTLE_AFTER = timedelta(minutes=10)
+"""A Battle still generating this long after it started is failed by the
+sweep: its task was lost, e.g. to a server restart."""
+SWEEP_INTERVAL_SECONDS = 60
+STUCK_BATTLE_ERROR = "Still generating more than 10 minutes after it started (e.g. the server restarted)"
 
 
 @dataclass
@@ -63,6 +78,7 @@ class _Side:
 
     completion: Optional[Completion] = None
     error: Optional[str] = None
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,11 +100,13 @@ class BattleWorker:
         battle_queue: BattleQueue,
         session_factory: Callable[[], Session],
         gateway: ModelGateway,
+        clock: Clock = utc_now,
         worker_id: int = 1,
     ) -> None:
         self.battle_queue = battle_queue
         self.session_factory = session_factory
         self.gateway = gateway
+        self.clock = clock
         self.worker_id = worker_id
         self.is_running = False
 
@@ -124,6 +142,32 @@ class BattleWorker:
 
     def stop(self) -> None:
         self.is_running = False
+
+    def sweep_stuck_battles(self) -> int:
+        """Fail every Battle that has been generating for more than
+        ``STUCK_BATTLE_AFTER`` by the clock. A Battle a worker is finishing
+        right now (its row locked) is skipped; the next sweep sees it.
+
+        Returns:
+            How many Battles were failed.
+        """
+        cutoff = self.clock() - STUCK_BATTLE_AFTER
+        db = self.session_factory()
+        try:
+            stuck = db.scalars(
+                select(Battle)
+                .where(Battle.status == BattleStatus.GENERATING, Battle.created_at < cutoff)
+                .with_for_update(skip_locked=True)
+            ).all()
+            for battle in stuck:
+                battle.status = BattleStatus.FAILED
+                battle.error_message = STUCK_BATTLE_ERROR
+            db.commit()
+        finally:
+            db.close()
+        if stuck:
+            logger.warning("Battle sweep failed %s stuck Battles", len(stuck))
+        return len(stuck)
 
     def _process_and_mark(self, task: BattleTask) -> None:
         try:
@@ -184,9 +228,11 @@ class BattleWorker:
                 settings=GENERATION_SETTINGS,
                 cancel=cancel,
             )
+        except ModelGatewayCancelled as exc:
+            return _Side(error=f"{model_id}: {exc}", cancelled=True)
         except ModelGatewayError as exc:
-            # Seam for cancelling the other side (ticket 09): set ``cancel``
-            # here, and its ``complete`` raises ModelGatewayCancelled.
+            # Nobody can vote on this Battle now: stop paying for the other side.
+            cancel.set()
             return _Side(error=f"{model_id}: {exc}")
         return _Side(completion=completion)
 
@@ -199,7 +245,10 @@ class BattleWorker:
         for side, outcome in sides.items():
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage)
-        errors = [f"Model {side.upper()} ({sides[side].error})" for side in SIDES if sides[side].error]
+        failed = [side for side in SIDES if sides[side].error]
+        # A side cancelled because the other failed is not the reason.
+        reasons = [side for side in failed if not sides[side].cancelled] or failed
+        errors = [f"Model {side.upper()} ({sides[side].error})" for side in reasons]
         if errors:
             battle.status = BattleStatus.FAILED
             battle.error_message = "; ".join(errors)
@@ -221,6 +270,7 @@ class BattleWorker:
 battle_queue = BattleQueue()
 _workers: List[BattleWorker] = []
 _worker_threads: List[threading.Thread] = []
+_stop_sweeping = threading.Event()
 
 
 def get_battle_queue() -> BattleQueue:
@@ -256,11 +306,32 @@ def start_battle_workers(num_workers: int = 2) -> None:
         _workers.append(worker)
         _worker_threads.append(thread)
         thread.start()
+    _start_sweeping(_workers[0])
     logger.info("Started %s Battle workers", num_workers)
 
 
+def _start_sweeping(worker: BattleWorker, interval_seconds: float = SWEEP_INTERVAL_SECONDS) -> None:
+    """Run ``worker``'s stuck-Battle sweep at startup and then every
+    ``interval_seconds`` on a daemon thread, so Battles whose task was lost
+    in a restart are failed."""
+
+    def loop() -> None:
+        while not _stop_sweeping.is_set():
+            try:
+                worker.sweep_stuck_battles()
+            except Exception:
+                logger.exception("Battle sweep failed")
+            _stop_sweeping.wait(interval_seconds)
+
+    _stop_sweeping.clear()
+    thread = threading.Thread(target=loop, daemon=True, name="BattleSweep")
+    _worker_threads.append(thread)
+    thread.start()
+
+
 def stop_battle_workers() -> None:
-    """Stop every Battle worker."""
+    """Stop every Battle worker and the sweep."""
+    _stop_sweeping.set()
     for worker in _workers:
         battle_queue.tasks.put(None)
         worker.stop()
