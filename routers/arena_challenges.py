@@ -15,7 +15,20 @@ from database import get_db
 from models.user import User
 from models.zero_shot_arena_challenge import ZeroShotArenaChallenge
 from ports.clock import Clock, get_clock
-from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeRead, ArenaChallengeRename
+from ports.model_gateway import (
+    COMPLETION_TIMEOUT_SECONDS,
+    ModelGateway,
+    ModelGatewayError,
+    ModelGatewayTimeout,
+    get_model_gateway,
+)
+from schemas.arena_challenges import (
+    ArenaChallengeCreate,
+    ArenaChallengeRead,
+    ArenaChallengeRename,
+    TryPrompt,
+    TryPromptRead,
+)
 from service import arena_challenges
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
@@ -57,6 +70,35 @@ def create_arena_challenge(
 ):
     """The languages and the Arena Prompt can never be changed afterwards."""
     return arena_challenges.create(db, fields, admin, clock())
+
+
+@router.post(
+    "/try-prompt",
+    response_model=TryPromptRead,
+    summary="Run a draft Arena Prompt on one Arena Model with sample text (admin)",
+    responses={
+        **NOT_ADMIN,
+        502: {"description": "The model call failed."},
+        503: {"description": "OPENROUTER_API_KEY is not set."},
+        504: {"description": "The model did not answer in time."},
+    },
+)
+def try_arena_prompt(
+    attempt: TryPrompt,
+    admin: User = Depends(require_admin),
+    gateway: ModelGateway = Depends(get_model_gateway),
+):
+    """The model's output and usage (tokens and cost). Nothing is stored, it
+    counts toward no limit and no Rating moves."""
+    try:
+        completion = arena_challenges.try_prompt(gateway, attempt.model_id, attempt.prompt, attempt.text)
+    except ModelGatewayTimeout:
+        raise HTTPException(
+            status_code=504, detail=f"The model did not answer within {COMPLETION_TIMEOUT_SECONDS} seconds."
+        ) from None
+    except ModelGatewayError as exc:
+        raise HTTPException(status_code=502, detail=f"The model call failed: {exc}") from None
+    return TryPromptRead.from_completion(completion)
 
 
 @router.patch(

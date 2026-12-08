@@ -1,5 +1,5 @@
-"""Arena Challenges of the Zero-shot Arena: create, list, rename, Close and
-delete (see GLOSSARY.md, RFC 4).
+"""Arena Challenges of the Zero-shot Arena: create, list, rename, Close,
+delete, and Try prompt (see GLOSSARY.md, RFC 4).
 
 This module owns the rule that an Arena Challenge's Arena Prompt and languages
 never change (ADR 0002): nothing here writes them after ``create``.
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from models.user import User
 from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
+from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from schemas.arena_challenges import ArenaChallengeCreate
 
 
@@ -132,3 +133,15 @@ def delete(db: Session, challenge: ZeroShotArenaChallenge) -> None:
         if isinstance(exc.orig, ForeignKeyViolation):
             raise HasBattles() from exc
         raise
+
+
+def try_prompt(gateway: ModelGateway, model_id: str, prompt: str, text: str) -> Completion:
+    """Run a draft Arena Prompt once on ``model_id`` with sample ``text``,
+    exactly as a Battle side would run it. Stores nothing, counts toward no
+    limit and moves no Rating.
+
+    Raises:
+        ModelGatewayTimeout: The model did not answer in time.
+        ModelGatewayError: The call failed.
+    """
+    return gateway.complete(model_id, system=prompt, user=text, settings=GENERATION_SETTINGS)
