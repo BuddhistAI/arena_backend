@@ -7,9 +7,11 @@ Operations:
   and output types, prices and release date. Filtering (text models only, no
   ``:free`` variants) is the Arena Model Pool's rule, not the gateway's.
 
-A "complete" operation (one system message, one user message, the fixed
-generation settings; output text and usage back) joins the protocol, the
-fake and the OpenRouter implementation with Try prompt.
+- ``complete(model_id, system, user, settings, cancel=None)``: one system
+  message (the Arena Prompt), one user message (the text) and the generation
+  settings, which are always ``GENERATION_SETTINGS``; the output text and its
+  ``Usage`` come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
+  Failure, timeout and cancellation are distinct ``ModelGatewayError``s.
 
 In production ``get_model_gateway`` returns ``OpenRouterModelGateway``,
 configured from the environment. Without ``OPENROUTER_API_KEY`` it raises
@@ -18,11 +20,12 @@ backend starts and everything else keeps working. Tests override the
 dependency with ``InMemoryModelGateway``.
 """
 
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
-from typing import List, Protocol, Sequence, Tuple
+from typing import Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
 FREE_VARIANT_SUFFIX = ":free"
 
@@ -60,8 +63,75 @@ class GatewayModel:
         return "text" in self.input_modalities and tuple(self.output_modalities) == ("text",)
 
 
+@dataclass(frozen=True)
+class GenerationSettings:
+    """How a model generates. ``reasoning_effort`` None leaves it at the
+    model's default."""
+
+    temperature: float
+    max_tokens: int
+    exclude_reasoning: bool
+    reasoning_effort: Optional[str] = None
+
+
+GENERATION_SETTINGS = GenerationSettings(temperature=0, max_tokens=4096, exclude_reasoning=True)
+"""The one set of generation settings of the Arena: every model, both sides
+of every Battle, and Try prompt. ``require_parameters`` is never sent, so
+OpenRouter drops a setting a model does not support."""
+
+
+COMPLETION_TIMEOUT_SECONDS = 120
+"""How long one ``complete`` call may take before ``ModelGatewayTimeout``.
+There are no retries."""
+
+
+@dataclass(frozen=True)
+class Usage:
+    """What one completion used, as OpenRouter accounted it.
+
+    Attributes:
+        prompt_tokens: Tokens read.
+        completion_tokens: Tokens written (reasoning tokens included).
+        cost_usd: What OpenRouter charged, in USD.
+        served_model: The model that actually answered, e.g. a dated snapshot.
+        provider: The provider OpenRouter routed the call to, e.g. ``OpenAI``.
+    """
+
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: Decimal
+    served_model: str
+    provider: str
+
+
+@dataclass(frozen=True)
+class Completion:
+    """A model's answer: the output text and its usage."""
+
+    output: str
+    usage: Usage
+
+
+@dataclass(frozen=True)
+class CompletionCall:
+    """One ``complete`` call, as the fake records it."""
+
+    model_id: str
+    system: str
+    user: str
+    settings: GenerationSettings
+
+
 class ModelGatewayError(Exception):
     """The gateway could not answer (OpenRouter outage, bad response, ...)."""
+
+
+class ModelGatewayTimeout(ModelGatewayError):
+    """The model did not answer within ``COMPLETION_TIMEOUT_SECONDS``."""
+
+
+class ModelGatewayCancelled(ModelGatewayError):
+    """The caller cancelled the call before the model answered."""
 
 
 class ModelGatewayNotConfigured(RuntimeError):
@@ -72,13 +142,54 @@ class ModelGateway(Protocol):
     def list_models(self) -> List[GatewayModel]:
         """Every model OpenRouter lists now. Raises ``ModelGatewayError``."""
 
+    def complete(
+        self,
+        model_id: str,
+        system: str,
+        user: str,
+        settings: GenerationSettings,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        """``model_id``'s answer to ``user`` under the ``system`` message.
+
+        Safe to call from several threads at once. Makes one attempt (no
+        retries) and gives up after ``COMPLETION_TIMEOUT_SECONDS``.
+
+        Args:
+            cancel: Set it from another thread to stop waiting for the
+                model, e.g. when the other side of a Battle has failed.
+
+        Raises:
+            ModelGatewayTimeout: No answer within ``COMPLETION_TIMEOUT_SECONDS``.
+            ModelGatewayCancelled: ``cancel`` was set before the answer came.
+            ModelGatewayError: Any other failure.
+        """
+
+
+_HANG = "hang"
+
 
 class InMemoryModelGateway:
-    """Fake for tests. ``models`` is what ``list_models`` returns;
-    ``fail_next(n)`` makes the next n calls raise ``ModelGatewayError``."""
+    """Fake for tests.
+
+    ``models`` is what ``list_models`` returns; ``fail_next(n)`` makes the
+    next n ``list_models`` calls raise ``ModelGatewayError``.
+
+    ``complete`` answers as ``script`` says per model id, and records every
+    call in ``calls`` and every cancelled call's model id in ``cancelled``.
+    Safe to call from several threads at once.
+    """
+
+    HANG_LIMIT_SECONDS = 5.0
+    """How long a hanging model waits for ``cancel`` before it times out, so
+    a test that forgets to cancel fails instead of hanging."""
 
     def __init__(self, models: Sequence[GatewayModel] = ()) -> None:
         self.models: List[GatewayModel] = list(models)
+        self.calls: List[CompletionCall] = []
+        self.cancelled: List[str] = []
+        self._scripts: Dict[str, Union[Completion, ModelGatewayError, str]] = {}
+        self._lock = threading.Lock()
         self._failures_left = 0
         self._failure_message = ""
 
@@ -94,6 +205,76 @@ class InMemoryModelGateway:
     def list_models(self) -> List[GatewayModel]:
         self._maybe_fail()
         return list(self.models)
+
+    def script(
+        self,
+        model_id: str,
+        *,
+        output: Optional[str] = None,
+        usage: Optional[Usage] = None,
+        fail: Optional[str] = None,
+        timeout: bool = False,
+        hang: bool = False,
+    ) -> None:
+        """Say how ``model_id`` answers ``complete`` from now on; exactly one of:
+
+        Args:
+            output: Answer with this text, and ``usage`` (or a default usage).
+            fail: Raise ``ModelGatewayError(fail)``.
+            timeout: Raise ``ModelGatewayTimeout`` at once.
+            hang: Answer nothing until the call's ``cancel`` is set, then raise
+                ``ModelGatewayCancelled``.
+
+        A model with no script answers ``"<model_id> translation of: <user>"``.
+        """
+        if sum((output is not None, fail is not None, timeout, hang)) != 1:
+            raise ValueError("script exactly one of output, fail, timeout or hang")
+        if hang:
+            scripted: Union[Completion, ModelGatewayError, str] = _HANG
+        elif timeout:
+            scripted = ModelGatewayTimeout(f"{model_id} did not answer in time")
+        elif fail is not None:
+            scripted = ModelGatewayError(fail)
+        else:
+            scripted = Completion(output=output, usage=usage or _default_completion(model_id, "").usage)
+        with self._lock:
+            self._scripts[model_id] = scripted
+
+    def complete(
+        self,
+        model_id: str,
+        system: str,
+        user: str,
+        settings: GenerationSettings,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        with self._lock:
+            self.calls.append(CompletionCall(model_id=model_id, system=system, user=user, settings=settings))
+            scripted = self._scripts.get(model_id) or _default_completion(model_id, user)
+        if scripted is _HANG:
+            if cancel is None or not cancel.wait(self.HANG_LIMIT_SECONDS):
+                raise ModelGatewayTimeout(f"{model_id} hung and was never cancelled")
+        if cancel is not None and cancel.is_set():
+            with self._lock:
+                self.cancelled.append(model_id)
+            raise ModelGatewayCancelled(f"{model_id}: cancelled")
+        if isinstance(scripted, ModelGatewayError):
+            raise type(scripted)(*scripted.args)
+        return scripted
+
+
+def _default_completion(model_id: str, user: str) -> Completion:
+    """What a model the fake has no script for answers."""
+    return Completion(
+        output=f"{model_id} translation of: {user}",
+        usage=Usage(
+            prompt_tokens=10,
+            completion_tokens=10,
+            cost_usd=Decimal("0.0001"),
+            served_model=model_id,
+            provider="Fake",
+        ),
+    )
 
 
 @lru_cache()
