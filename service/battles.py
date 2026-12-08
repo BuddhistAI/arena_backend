@@ -18,9 +18,10 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from models.arena_model import ArenaModel
-from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle, BattleStatus
+from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle, BattleStatus, VoteResult
 from models.user import ADMIN_ROLE, User
 from models.zero_shot_arena_challenge import ArenaChallengeStatus, ZeroShotArenaChallenge
+from service import rating
 
 
 class ArenaChallengeNotFound(Exception):
@@ -125,6 +126,51 @@ def _enabled_model_ids(db: Session) -> List[str]:
     """Battles draw from these, uniformly: ``random.sample`` picks two
     different ones in random order, so A and B are assigned at random too."""
     return [row.id for row in db.query(ArenaModel.id).filter(ArenaModel.enabled.is_(True))]
+
+
+class NotTheStarter(Exception):
+    """Only the user who started a Battle may vote on it."""
+
+
+class NotReadyToVote(Exception):
+    """The Battle is not ``ready``: still generating, failed, or already voted."""
+
+
+def vote(db: Session, user: User, battle_id: uuid.UUID, result: VoteResult, now: datetime.datetime) -> Battle:
+    """Record ``user``'s Vote on their ready Battle, set it ``voted`` and, in
+    the same transaction, move both Arena Models' Ratings (``service.rating``).
+
+    Args:
+        db: The session; committed here. Nothing changes on refusal.
+        user: The voter; must be the Battle's starter.
+        battle_id: The Battle voted on (it must exist).
+        result: What the user voted.
+        now: The vote time, naive UTC.
+
+    Returns:
+        The voted Battle.
+
+    Raises:
+        NotTheStarter, NotReadyToVote.
+    """
+    try:
+        # Locked, so two Votes at once on the same Battle are taken one
+        # after the other and the second finds it voted.
+        battle = db.query(Battle).filter(Battle.id == battle_id).with_for_update().one()
+        if battle.user_id != user.id:
+            raise NotTheStarter()
+        if battle.status is not BattleStatus.READY:
+            raise NotReadyToVote()
+        battle.status = BattleStatus.VOTED
+        battle.result = result
+        battle.voted_at = now
+        rating.apply_vote(db, battle, now)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(battle)
+    return battle
 
 
 def get(db: Session, battle_id: uuid.UUID) -> Optional[Battle]:
