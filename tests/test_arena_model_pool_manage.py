@@ -116,3 +116,57 @@ def test_arena_models_can_never_be_deleted(client, gpt5_in_pool, admin_headers):
 
     assert response.status_code == 405
     assert pool_entry(client, admin_headers, "openai/gpt-5") == gpt5_in_pool
+
+
+def test_the_openrouter_list_reports_pool_entries_openrouter_no_longer_lists(
+    client, model_gateway, admin_headers
+):
+    model_gateway.models = [
+        openrouter_model("openai/gpt-5", "OpenAI: GPT-5"),
+        openrouter_model("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5"),
+        openrouter_model("google/gemini-3-pro", "Google: Gemini 3 Pro"),
+    ]
+    for model_id in ("openai/gpt-5", "anthropic/claude-sonnet-4.5", "google/gemini-3-pro"):
+        client.post("/arena/models", json={"id": model_id}, headers=admin_headers)
+    client.patch("/arena/models/google/gemini-3-pro", json={"enabled": False}, headers=admin_headers)
+    model_gateway.models = [openrouter_model("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5")]
+
+    response = client.get("/arena/models/openrouter", headers=admin_headers)
+
+    assert response.status_code == 200
+    removed = response.json()["removed_by_openrouter"]
+    assert [(m["id"], m["display_name"], m["enabled"]) for m in removed] == [
+        ("google/gemini-3-pro", "Google: Gemini 3 Pro", False),
+        ("openai/gpt-5", "OpenAI: GPT-5", True),
+    ]
+    assert [m["id"] for m in response.json()["models"]] == ["anthropic/claude-sonnet-4.5"]
+
+
+def test_nothing_about_a_pool_entry_changes_when_openrouter_drops_or_renames_it(
+    client, model_gateway, admin_headers
+):
+    model_gateway.models = [
+        openrouter_model("openai/gpt-5", "OpenAI: GPT-5"),
+        openrouter_model("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5"),
+    ]
+    for model_id in ("openai/gpt-5", "anthropic/claude-sonnet-4.5"):
+        client.post("/arena/models", json={"id": model_id}, headers=admin_headers)
+    pool_before = client.get("/arena/models", headers=admin_headers).json()
+    model_gateway.models = [openrouter_model("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5 (renamed)")]
+
+    for _ in range(2):
+        assert client.get("/arena/models/openrouter", headers=admin_headers).status_code == 200
+
+    assert client.get("/arena/models", headers=admin_headers).json() == pool_before
+
+
+def test_a_disabled_model_openrouter_lists_again_stays_disabled(client, gpt5_in_pool, model_gateway, admin_headers):
+    client.patch("/arena/models/openai/gpt-5", json={"enabled": False}, headers=admin_headers)
+    model_gateway.models = []
+    client.get("/arena/models/openrouter", headers=admin_headers)
+    model_gateway.models = [openrouter_model("openai/gpt-5", "OpenAI: GPT-5")]
+
+    listing = client.get("/arena/models/openrouter", headers=admin_headers).json()
+
+    assert listing["removed_by_openrouter"] == []
+    assert pool_entry(client, admin_headers, "openai/gpt-5")["enabled"] is False

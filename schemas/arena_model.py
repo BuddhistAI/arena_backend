@@ -31,12 +31,6 @@ class OpenRouterModelRead(BaseModel):
     in_pool: bool = Field(..., description="Whether the model is already in the Arena Model Pool")
 
 
-class OpenRouterListRead(BaseModel):
-    """OpenRouter's text models that are not ``:free`` variants, newest first."""
-
-    models: List[OpenRouterModelRead]
-
-
 class ArenaModelCreate(BaseModel):
     id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
 
@@ -65,3 +59,14 @@ class ArenaModelRead(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class OpenRouterListRead(BaseModel):
+    """OpenRouter's text models that are not ``:free`` variants, newest
+    first, and, from the same fetch, the pool entries OpenRouter no longer
+    lists."""
+
+    models: List[OpenRouterModelRead]
+    removed_by_openrouter: List[ArenaModelRead] = Field(
+        ..., description="Arena Models OpenRouter no longer lists, by display name; an admin decides what to do"
+    )

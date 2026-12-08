@@ -49,7 +49,8 @@ def _gateway_failed(exc: ModelGatewayError) -> HTTPException:
 @router.get("/openrouter", response_model=OpenRouterListRead)
 def list_openrouter_models(db: db_dependency, _admin: admin_dependency, gateway: gateway_dependency):
     """OpenRouter's text models that are not ``:free`` variants, newest
-    first, each marked in the pool or not. Fetched live on every call."""
+    first, each marked in the pool or not, and the pool entries OpenRouter no
+    longer lists. Fetched live on every call."""
     try:
         listing = arena_model_pool.openrouter_listing(db, gateway)
     except ModelGatewayError as exc:
@@ -64,8 +65,9 @@ def list_openrouter_models(db: db_dependency, _admin: admin_dependency, gateway:
                 completion_price_per_million=price_per_million(entry.model.completion_price),
                 in_pool=entry.in_pool,
             )
-            for entry in listing
-        ]
+            for entry in listing.models
+        ],
+        removed_by_openrouter=listing.removed_by_openrouter,
     )
 
 

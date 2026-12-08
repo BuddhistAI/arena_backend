@@ -40,13 +40,35 @@ def _can_join_the_pool(model: GatewayModel) -> bool:
     return model.is_text_model and not model.is_free_variant
 
 
-def openrouter_listing(db: Session, gateway: ModelGateway) -> List[OpenRouterListing]:
+@dataclass(frozen=True)
+class PoolAgainstOpenRouter:
+    """One live OpenRouter fetch, read against the pool.
+
+    Attributes:
+        models: what the admin can pick, newest first, each marked in the
+            pool or not.
+        removed_by_openrouter: pool entries OpenRouter no longer lists at all,
+            by display name. Nothing happens to them unless an admin acts.
+    """
+
+    models: List[OpenRouterListing]
+    removed_by_openrouter: List[ArenaModel]
+
+
+def openrouter_listing(db: Session, gateway: ModelGateway) -> PoolAgainstOpenRouter:
     """OpenRouter's text models that are not ``:free`` variants, newest
-    first, each marked in the pool or not. Raises ``ModelGatewayError``."""
-    candidates = [model for model in gateway.list_models() if _can_join_the_pool(model)]
+    first, each marked in the pool or not, and the pool entries OpenRouter no
+    longer lists. Raises ``ModelGatewayError``."""
+    listed = gateway.list_models()
+    candidates = [model for model in listed if _can_join_the_pool(model)]
     candidates.sort(key=lambda model: (-model.released_at.timestamp(), model.id))
-    pool_ids = {model_id for (model_id,) in db.query(ArenaModel.id)}
-    return [OpenRouterListing(model=model, in_pool=model.id in pool_ids) for model in candidates]
+    entries = pool(db)
+    pool_ids = {entry.id for entry in entries}
+    listed_ids = {model.id for model in listed}
+    return PoolAgainstOpenRouter(
+        models=[OpenRouterListing(model=model, in_pool=model.id in pool_ids) for model in candidates],
+        removed_by_openrouter=[entry for entry in entries if entry.id not in listed_ids],
+    )
 
 
 def pool(db: Session) -> List[ArenaModel]:
