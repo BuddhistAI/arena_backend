@@ -9,6 +9,8 @@ import datetime
 import uuid
 from typing import List, Optional
 
+from psycopg2.errors import ForeignKeyViolation
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.user import User
@@ -18,6 +20,11 @@ from schemas.arena_challenges import ArenaChallengeCreate
 
 class AlreadyClosed(Exception):
     """The Arena Challenge is Closed already; Closing is final."""
+
+
+class HasBattles(Exception):
+    """The Arena Challenge has Battles, so deleting it would lose Votes and
+    Ratings."""
 
 
 def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: datetime.datetime) -> ZeroShotArenaChallenge:
@@ -100,3 +107,28 @@ def close(db: Session, challenge: ZeroShotArenaChallenge, now: datetime.datetime
     db.commit()
     db.refresh(challenge)
     return challenge
+
+
+def delete(db: Session, challenge: ZeroShotArenaChallenge) -> None:
+    """Delete an Arena Challenge that has no Battles yet, e.g. one with a typo
+    in its Arena Prompt.
+
+    The database decides whether it has Battles: Battles (and Ratings)
+    reference their Arena Challenge with a foreign key that does not cascade,
+    so the delete fails while any exist, even one started a moment ago.
+
+    Args:
+        db: The session; committed here, or rolled back on refusal.
+        challenge: The Arena Challenge to delete.
+
+    Raises:
+        HasBattles: A Battle (or anything else) still references it.
+    """
+    db.delete(challenge)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if isinstance(exc.orig, ForeignKeyViolation):
+            raise HasBattles() from exc
+        raise

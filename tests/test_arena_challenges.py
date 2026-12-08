@@ -177,3 +177,27 @@ def test_closing_an_unknown_arena_challenge_answers_404(client, admin_headers):
     response = close(client, admin_headers, "00000000-0000-0000-0000-000000000000")
 
     assert response.status_code == 404, response.text
+
+
+def delete(client, headers, challenge_id):
+    return client.delete(f"/arena/challenges/{challenge_id}", headers=headers)
+
+
+def test_admin_deletes_an_arena_challenge_without_battles(client, admin_headers, arena_challenge):
+    response = delete(client, admin_headers, arena_challenge["id"])
+
+    assert response.status_code == 204, response.text
+    assert listed(client) == {}
+
+
+def test_signed_in_non_admin_cannot_delete(client, user_headers, arena_challenge):
+    response = delete(client, user_headers, arena_challenge["id"])
+
+    assert response.status_code == 403, response.text
+    assert arena_challenge["id"] in listed(client)
+
+
+def test_deleting_an_unknown_arena_challenge_answers_404(client, admin_headers):
+    response = delete(client, admin_headers, "00000000-0000-0000-0000-000000000000")
+
+    assert response.status_code == 404, response.text

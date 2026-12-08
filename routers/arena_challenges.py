@@ -94,3 +94,24 @@ def close_arena_challenge(
         return arena_challenges.close(db, challenge, clock())
     except arena_challenges.AlreadyClosed:
         raise HTTPException(status_code=409, detail="This Arena Challenge is Closed already.")
+
+
+@router.delete(
+    "/{challenge_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an Arena Challenge that has no Battles (admin)",
+    responses={**NOT_ADMIN, **NOT_FOUND, 409: {"description": "It has Battles; Close it instead."}},
+)
+def delete_arena_challenge(
+    db: db_dependency,
+    admin: User = Depends(require_admin),
+    challenge: ZeroShotArenaChallenge = Depends(_arena_challenge_or_404),
+):
+    """Only while it has no Battles, so Votes and Ratings never vanish."""
+    try:
+        arena_challenges.delete(db, challenge)
+    except arena_challenges.HasBattles:
+        raise HTTPException(
+            status_code=409,
+            detail="This Arena Challenge has Battles and cannot be deleted. Close it instead.",
+        )
