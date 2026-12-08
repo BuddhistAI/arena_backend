@@ -35,6 +35,33 @@ class BattleStarted(BaseModel):
     status: BattleStatus
 
 
+def utc_timestamp(moment: datetime.datetime) -> str:
+    """A naive UTC time as ``YYYY-MM-DDTHH:MM:SSZ``, as the daily Submission
+    limit gives its reset time."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class BattleQuotaRead(BaseModel):
+    """The user's Daily Battle Limit today. Admins are ``exempt``: never
+    refused, whatever ``used`` says."""
+
+    limit: int = Field(..., description="Battles a user may start per UTC day")
+    used: int = Field(..., description="Battles started today, Failed Battles aside")
+    remaining: int = Field(..., description="Battles left today, never below 0")
+    resets_at: str = Field(..., description="When the count resets: the next 00:00 UTC")
+    exempt: bool = Field(..., description="True for admins, who have no limit")
+
+    @classmethod
+    def from_quota(cls, quota) -> "BattleQuotaRead":
+        return cls(
+            limit=quota.limit,
+            used=quota.used,
+            remaining=quota.remaining,
+            resets_at=utc_timestamp(quota.resets_at),
+            exempt=quota.exempt,
+        )
+
+
 class BattleVote(BaseModel):
     """A Vote: "a" (A is better), "b" (B is better), "draw" (Tie) or
     "both_worst" (Both bad)."""

@@ -6,15 +6,17 @@ enabled Arena Models at random and stores the Battle ``generating``. The
 Battle generation worker (``battle_worker.py``) does the rest.
 
 Other Battle operations live next to these: the Open Battle check (one per
-user) and the Daily Battle Limit (ticket 10) run inside ``_reserve``; Vote
-and the admin list get their own functions.
+user) and the Daily Battle Limit run inside ``_reserve``; the quota, Vote and
+the admin list get their own functions.
 """
 
 import datetime
 import random
 import uuid
+from dataclasses import dataclass
 from typing import List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -56,12 +58,23 @@ class OpenBattleExists(Exception):
         self.battle_id = battle_id
 
 
+class DailyBattleLimitReached(Exception):
+    """The user has started ``limit`` Battles today (Failed Battles aside)."""
+
+    def __init__(self, limit: int, used: int, resets_at: datetime.datetime):
+        super().__init__(f"{used} of {limit} Battles used; resets at {resets_at}")
+        self.limit = limit
+        self.used = used
+        self.resets_at = resets_at
+
+
 def start(
     db: Session,
     user: User,
     arena_challenge_id: uuid.UUID,
     input_text: str,
     now: datetime.datetime,
+    daily_battle_limit: int,
 ) -> Battle:
     """Store a new Battle, ``generating``, for the worker to generate.
 
@@ -71,13 +84,14 @@ def start(
         arena_challenge_id: The Live Arena Challenge to battle in.
         input_text: The text to translate, kept exactly as given.
         now: The start time, naive UTC; the Battle counts on its UTC day.
+        daily_battle_limit: Battles a non-admin may start per UTC day.
 
     Returns:
         The stored Battle, with Model A and Model B drawn.
 
     Raises:
         ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText,
-        NotEnoughArenaModels, OpenBattleExists.
+        NotEnoughArenaModels, OpenBattleExists, DailyBattleLimitReached.
     """
     try:
         challenge = _live_arena_challenge(db, arena_challenge_id)
@@ -85,7 +99,7 @@ def start(
         enabled = _enabled_model_ids(db)
         if len(enabled) < 2:
             raise NotEnoughArenaModels()
-        _reserve(db, user, now)
+        _reserve(db, user, now, daily_battle_limit)
         model_a, model_b = random.sample(enabled, 2)
         battle = Battle(
             arena_challenge_id=challenge.id,
@@ -145,15 +159,55 @@ def _check_input_text(input_text: str) -> None:
         )
 
 
-def _reserve(db: Session, user: User, now: datetime.datetime) -> None:
+def _reserve(db: Session, user: User, now: datetime.datetime, daily_battle_limit: int) -> None:
     """Lock the user's row for the rest of the transaction, so two starts at
     once by the same user are checked one after the other, then refuse the
-    start if the user may not have another Battle yet. The Daily Battle Limit
-    (ticket 10) checks here too."""
+    start if the user may not have another Battle yet: an Open Battle first
+    (409), then the Daily Battle Limit (429)."""
     db.query(User).filter(User.id == user.id).with_for_update().one()
     open_battle = open_battle_of(db, user)
     if open_battle is not None:
         raise OpenBattleExists(open_battle.id)
+    today = quota(db, user, now, daily_battle_limit)
+    if not today.exempt and today.remaining == 0:
+        raise DailyBattleLimitReached(today.limit, today.used, today.resets_at)
+
+
+@dataclass(frozen=True)
+class BattleQuota:
+    """A user's Daily Battle Limit on one UTC day. ``exempt`` users (admins)
+    are never refused; their ``used`` is counted all the same."""
+
+    limit: int
+    used: int
+    remaining: int
+    resets_at: datetime.datetime
+    exempt: bool
+
+
+def quota(db: Session, user: User, now: datetime.datetime, daily_battle_limit: int) -> BattleQuota:
+    """How many Battles ``user`` has started on ``now``'s UTC day, Failed
+    Battles aside, and when the count resets (the next 00:00 UTC). A Battle
+    counts on the day it was started, whenever it is voted on."""
+    day_start = datetime.datetime.combine(now.date(), datetime.time())
+    resets_at = day_start + datetime.timedelta(days=1)
+    used = (
+        db.query(func.count(Battle.id))
+        .filter(
+            Battle.user_id == user.id,
+            Battle.created_at >= day_start,
+            Battle.created_at < resets_at,
+            Battle.status != BattleStatus.FAILED,
+        )
+        .scalar()
+    )
+    return BattleQuota(
+        limit=daily_battle_limit,
+        used=used,
+        remaining=max(daily_battle_limit - used, 0),
+        resets_at=resets_at,
+        exempt=user.role == ADMIN_ROLE,
+    )
 
 
 def open_battle_of(db: Session, user: User) -> Optional[Battle]:
