@@ -268,6 +268,12 @@ def test_the_leaderboard_names_its_scorer_and_how_to_show_its_numbers(client, ch
         "direction": "lower_is_better",
         "display_format": {"style": "percent", "decimals": 2},
         "public_summary": [
+            {"key": "median", "label": "Median CER", "format": {"style": "percent", "decimals": 2}},
+            {
+                "key": "catastrophic_rate",
+                "label": "Catastrophic pages (CER > 50%)",
+                "format": {"style": "percent", "decimals": 2},
+            },
             {"key": "corpus", "label": "Corpus CER", "format": {"style": "percent", "decimals": 2}}
         ],
     }

@@ -16,6 +16,7 @@ def test_signed_in_user_sees_every_scorer_with_its_direction(client, user_header
         "span_f1": "higher_is_better",
         "toc": "higher_is_better",
         "mcq_accuracy": "higher_is_better",
+        "gemba_da": "higher_is_better",
     }
 
 
@@ -48,6 +49,7 @@ def test_each_scorer_says_how_its_headline_metric_is_displayed(client, user_head
         "span_f1": {"style": "decimal", "decimals": 3},
         "toc": {"style": "decimal", "decimals": 3},
         "mcq_accuracy": {"style": "percent", "decimals": 1},
+        "gemba_da": {"style": "decimal", "decimals": 1},
     }
 
 
@@ -57,7 +59,13 @@ def test_each_scorer_lists_its_public_summary_declaration(client, user_headers):
     scorers = _scorers_by_name(client.get("/scorers", headers=user_headers))
 
     assert scorers["cer"]["public_summary"] == [
-        {"key": "corpus", "label": "Corpus CER", "format": {"style": "percent", "decimals": 2}}
+        {"key": "median", "label": "Median CER", "format": {"style": "percent", "decimals": 2}},
+            {
+                "key": "catastrophic_rate",
+                "label": "Catastrophic pages (CER > 50%)",
+                "format": {"style": "percent", "decimals": 2},
+            },
+            {"key": "corpus", "label": "Corpus CER", "format": {"style": "percent", "decimals": 2}}
     ]
     assert [entry["key"] for entry in scorers["span_f1"]["public_summary"]] == [
         "precision",

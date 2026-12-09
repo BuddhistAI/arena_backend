@@ -91,6 +91,13 @@ def test_a_prompts_metadata_names_its_preferred_model_and_license(
         "scorer_name": "cer",
         "headline_metric": 0.0,
         "public_summary": [
+            {"key": "median", "label": "Median CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}},
+            {
+                "key": "catastrophic_rate",
+                "label": "Catastrophic pages (CER > 50%)",
+                "value": 0.0,
+                "format": {"style": "percent", "decimals": 2},
+            },
             {"key": "corpus", "label": "Corpus CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}}
         ],
         "preferred_model": "gemini-2.5-pro",
@@ -182,6 +189,13 @@ def test_a_skills_metadata_names_its_preferred_model_and_license(challenge, scor
         "scorer_name": "cer",
         "headline_metric": 0.0,
         "public_summary": [
+            {"key": "median", "label": "Median CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}},
+            {
+                "key": "catastrophic_rate",
+                "label": "Catastrophic pages (CER > 50%)",
+                "value": 0.0,
+                "format": {"style": "percent", "decimals": 2},
+            },
             {"key": "corpus", "label": "Corpus CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}}
         ],
         "preferred_model": "claude-sonnet-4-5",
