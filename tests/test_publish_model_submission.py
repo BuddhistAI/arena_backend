@@ -64,6 +64,13 @@ def test_a_scored_model_submission_is_published_as_its_submission_json(
         "scorer_name": "cer",
         "headline_metric": 0.0,
         "public_summary": [
+            {"key": "median", "label": "Median CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}},
+            {
+                "key": "catastrophic_rate",
+                "label": "Catastrophic pages (CER > 50%)",
+                "value": 0.0,
+                "format": {"style": "percent", "decimals": 2},
+            },
             {"key": "corpus", "label": "Corpus CER", "value": 0.0, "format": {"style": "percent", "decimals": 2}}
         ],
         "preferred_model": None,
