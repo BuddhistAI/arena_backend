@@ -10,8 +10,8 @@ user id, so ``headers_for(user)`` signs a request in as that user;
 request without headers comes from an anonymous visitor.
 
 The outside world is faked: ``storage`` (object storage), ``repo_host``
-(Challenge Repos) and ``clock`` (now). Background work runs only when a test
-drains ``sync_worker`` or ``submission_worker``.
+(Challenge Repos), ``model_gateway`` (OpenRouter) and ``clock`` (now). Background work runs only when a test
+drains ``sync_worker``, ``submission_worker`` or ``battle_worker``.
 """
 
 import os
@@ -78,7 +78,7 @@ def db(app):
 
 def _test_client(app):
     """Starlette 0.32's TestClient passes ``app=`` to httpx.Client, which
-    httpx 0.28 (required by google-genai) no longer accepts. A mixin placed
+    httpx 0.28 (pinned in requirements.txt) no longer accepts. A mixin placed
     between the two in the MRO drops that argument."""
     import httpx
     from fastapi.testclient import TestClient
@@ -107,6 +107,15 @@ def repo_host():
     from ports.repo_host import InMemoryRepoHost
 
     return InMemoryRepoHost()
+
+
+@pytest.fixture
+def model_gateway():
+    """The in-memory model gateway the API asks instead of OpenRouter during
+    a test. Set ``model_gateway.models`` to the models OpenRouter lists."""
+    from ports.model_gateway import InMemoryModelGateway
+
+    return InMemoryModelGateway()
 
 
 @pytest.fixture
@@ -141,14 +150,39 @@ def submission_worker(app, submission_queue, storage):
 
 
 @pytest.fixture
-def client(app, storage, repo_host, submission_queue, clock):
+def battle_queue():
+    """The queue the API puts started Battles on during a test. Nothing
+    generates them until the test drains ``battle_worker``."""
+    from battle_worker import BattleQueue
+
+    return BattleQueue()
+
+
+@pytest.fixture
+def battle_worker(app, battle_queue, model_gateway, clock):
+    """The Battle generation worker, asking the in-memory model gateway and
+    reading the test's clock. Tests call ``battle_worker.drain()`` to
+    generate every queued Battle on the test's thread, and
+    ``battle_worker.sweep_stuck_battles()`` to run the stuck-Battle sweep."""
+    import database
+    from battle_worker import BattleWorker
+
+    return BattleWorker(
+        battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=model_gateway, clock=clock
+    )
+
+
+@pytest.fixture
+def client(app, storage, repo_host, model_gateway, submission_queue, battle_queue, clock):
     from fastapi import Depends, HTTPException
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
     import auth
+    from battle_worker import get_battle_queue
     from database import get_db
     from models.user import User
     from ports.clock import get_clock
+    from ports.model_gateway import get_model_gateway
     from ports.object_storage import get_object_storage
     from ports.repo_host import get_repo_host
     from submission_worker import get_submission_queue
@@ -172,7 +206,9 @@ def client(app, storage, repo_host, submission_queue, clock):
     app.dependency_overrides[auth.get_optional_user] = optional_user_by_id
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_repo_host] = lambda: repo_host
+    app.dependency_overrides[get_model_gateway] = lambda: model_gateway
     app.dependency_overrides[get_submission_queue] = lambda: submission_queue
+    app.dependency_overrides[get_battle_queue] = lambda: battle_queue
     app.dependency_overrides[get_clock] = lambda: clock
     # Not used as a context manager, so startup hooks (background workers,
     # cache cleanup) do not run during tests.

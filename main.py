@@ -2,13 +2,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.security import HTTPBearer
 from fastapi.openapi.utils import get_openapi
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, FileResponse,RedirectResponse
+from fastapi.responses import HTMLResponse, FileResponse,RedirectResponse, JSONResponse
 from fastapi import Request
 
 from database import create_table
 from submission_cache import start_cache_cleanup
 from submission_worker import start_submission_workers
 from sync_worker import start_sync_worker
+from battle_worker import start_battle_workers
 import uvicorn
 
 from dotenv import load_dotenv
@@ -28,14 +29,17 @@ from routers import (
     model, 
     file_upload, 
     tools, 
-    arena_challenge, 
-    template_v2, 
-    translate_v2, 
-    arena_ranking,
-    text_category,
     scorer,
     leaderboard,
+    arena_challenges,
 )
+from routers import arena_models
+from routers import arena_model_pool
+from routers import battles
+from routers import battle_oversight
+from routers import arena_leaderboard
+from ports.model_gateway import ModelGatewayNotConfigured
+from service.arena_challenges import ArenaChallengeNotFound
 
 # Templates setup
 templates = Jinja2Templates(directory="templates")
@@ -69,6 +73,7 @@ async def startup_event():
     start_cache_cleanup()  # Start cache cleanup task
     start_submission_workers()  # Start worker threads
     start_sync_worker()  # Publish pending Challenges to their repos
+    start_battle_workers()  # Sweep stuck Battles; generate started ones (needs OPENROUTER_API_KEY)
     
 
 def custom_openapi():
@@ -184,12 +189,28 @@ app.include_router(tools.router)
 app.include_router(file_upload.router) # for testing. you can comment out.
 
 
-app.include_router(arena_challenge.router)
-app.include_router(template_v2.router)
-app.include_router(translate_v2.router)
-app.include_router(arena_ranking.router)
-app.include_router(text_category.router)
 app.include_router(scorer.router)
+app.include_router(arena_challenges.router)
+app.include_router(arena_models.router)
+app.include_router(arena_model_pool.router)
+app.include_router(battles.router)
+app.include_router(battle_oversight.router)
+app.include_router(arena_leaderboard.router)
+
+
+@app.exception_handler(ArenaChallengeNotFound)
+async def arena_challenge_not_found(request: Request, exc: ArenaChallengeNotFound):
+    """One 404 for every Arena route given an unknown Arena Challenge id."""
+    return JSONResponse(status_code=404, content={"detail": "Arena Challenge not found"})
+
+
+@app.exception_handler(ModelGatewayNotConfigured)
+async def model_gateway_not_configured(request: Request, exc: ModelGatewayNotConfigured):
+    """Without OPENROUTER_API_KEY the Arena cannot reach models; everything else still works."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The Arena cannot reach models: OPENROUTER_API_KEY is not set on the server."},
+    )
 
 
 if __name__ == "__main__":

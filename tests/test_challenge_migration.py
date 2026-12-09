@@ -25,12 +25,13 @@ def alembic_cfg(app):
 @pytest.fixture
 def legacy_database(app, db, alembic_cfg):
     """The test database at the previous revision, holding a legacy Challenge
-    with a Submission and a Result, next to an Arena Challenge, a user, a
-    model and a category. Upgraded back to head afterwards."""
+    with a Submission and a Result, next to a user, a model and a category.
+    Upgraded back to head afterwards. (The template Arena's tables, which the
+    launch migration drops, are in ``test_zero_shot_arena_launch_migration.py``.)"""
     from alembic import command
 
     import database
-    from models import ArenaChallenge, Category, Model, TextCategory, User
+    from models import Category, Model, User
 
     command.stamp(alembic_cfg, "head")
     command.downgrade(alembic_cfg, PREVIOUS_REVISION)
@@ -38,18 +39,7 @@ def legacy_database(app, db, alembic_cfg):
         user = User(id="auth0|legacy", username="legacy", email="legacy@example.org", role="admin")
         category = Category(name="OCR", created_by=user.id, updated_by=user.id)
         model = Model(name="legacy-ocr-model", created_by=user.id, updated_by=user.id)
-        text_category = TextCategory(name="Sutra")
-        db.add_all([user, category, model, text_category])
-        db.flush()
-        db.add(
-            ArenaChallenge(
-                text_category_id=text_category.id,
-                user_id=user.id,
-                challenge_name="Translate the Heart Sutra",
-                from_language="bo",
-                to_language="en",
-            )
-        )
+        db.add_all([user, category, model])
         db.commit()
 
         challenge_id, submission_id = uuid.uuid4(), uuid.uuid4()
@@ -79,6 +69,10 @@ def legacy_database(app, db, alembic_cfg):
                 ),
                 {"id": uuid.uuid4(), "user": user.id, "sub": submission_id},
             )
+        # Reading the ids above began a transaction that holds locks on
+        # "user" and others; it would block DDL in the tests' downgrades
+        # (dropping a table with a foreign key to "user").
+        db.rollback()
         yield
     finally:
         db.rollback()
@@ -104,12 +98,11 @@ def test_upgrade_deletes_legacy_challenges_with_their_submissions_and_results(
     assert _count("result") == 0
 
 
-def test_upgrade_leaves_arena_challenges_users_models_and_categories(legacy_database, alembic_cfg):
+def test_upgrade_leaves_users_models_and_categories(legacy_database, alembic_cfg):
     from alembic import command
 
     command.upgrade(alembic_cfg, "head")
 
-    assert _count("arena_challenge") == 1
     assert _count("user") == 1
     assert _count("model") == 1
     assert _count("category") == 1

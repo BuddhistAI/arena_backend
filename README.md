@@ -1,6 +1,6 @@
 <h1 align="center"> <br> <a href="https://openpecha.org"><img src="https://avatars.githubusercontent.com/u/82142807?s=400&u=19e108a15566f3a1449bafb03b8dd706a72aebcd&v=4" alt="OpenPecha" width="150"></a> <br> </h1> <h1 align="center">Buddhist AI Arena - Backend API</h1>
 
-A robust FastAPI-based backend service for the Buddhist AI Arena evaluation platform, providing authentication, challenge management, model evaluation, and real-time translation services.
+A robust FastAPI-based backend service for the Buddhist AI Arena evaluation platform, providing authentication, challenge management, model evaluation, and the zero-shot translation Arena.
 
 ## 🚀 Tech Stack
 
@@ -11,7 +11,7 @@ A robust FastAPI-based backend service for the Buddhist AI Arena evaluation plat
 - **Migrations:** Alembic 1.12+
 - **File Storage:** AWS S3 with aioboto3
 - **Background Tasks:** Threading with queue-based workers
-- **AI Providers:** OpenAI, Anthropic, Google Gemini, DeepSeek
+- **Arena models:** OpenRouter (one API key for every model)
 - **Evaluation:** Hugging Face datasets & evaluate library
 - **Server:** Uvicorn with auto-reload
 
@@ -22,7 +22,7 @@ A robust FastAPI-based backend service for the Buddhist AI Arena evaluation plat
 - Redis server (local or remote)
 - AWS account with S3 bucket (for file storage)
 - Auth0 account and application credentials
-- API keys for AI providers (OpenAI, Anthropic, Google, DeepSeek)
+- An OpenRouter API key (for the Arena)
 
 ## 🔧 Installation
 
@@ -120,23 +120,14 @@ AUTH0_AUDIENCE=your-api-audience
 # CORS Origins (Required for frontend connection)
 ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173
 
-# AI API Keys for Translation (Required for translation features)
-OPENAI_API_KEY=sk-your-openai-api-key
-ANTHROPIC_API_KEY=sk-ant-your-anthropic-api-key
-GOOGLE_API_KEY=your-google-api-key
-DEEPSEEK_API_KEY=session_your-novita-ai-session-key
+# OpenRouter (Required for the Arena's Battles and Try prompt)
+OPENROUTER_API_KEY=your-openrouter-api-key
 
 # AWS S3 Configuration (Required for file uploads)
 AWS_ACCESS_KEY_ID=your-aws-access-key
 AWS_SECRET_ACCESS_KEY=your-aws-secret-key
 AWS_BUCKET_NAME=your-bucket-name
 AWS_REGION=us-east-1
-
-# System Prompt (Optional - has default)
-SYSTEM_PROMPT=You are a professional translation engine. Translate the given text accurately while preserving meaning, tone, and context. Output only the translated text without any additional commentary.
-
-# Model Providers (Required - JSON format)
-MODEL_PROVIDERS={"claude-3-5-sonnet-20241022": "anthropic", "claude-3-5-haiku-20241022": "anthropic", "claude-3-opus-20240229": "anthropic", "gemini-1.5-pro": "google", "gemini-1.5-flash": "google", "gpt-4o-mini": "openai", "gpt-4o": "openai", "gpt-4": "openai", "gpt-3.5-turbo": "openai", "deepseek/deepseek-v3.1": "deepseek-v3"}
 
 # Pecha Studio Link (Optional)
 STUDIO_LINK=https://studio.pecha.ai
@@ -212,41 +203,58 @@ backend/
 │   ├── submission.py          # Submission model
 │   ├── model.py               # AI Model model
 │   ├── result.py              # Result model
-│   ├── arena_challenge.py     # Arena challenge model
-│   ├── arena_rating.py        # Arena rating model
+│   ├── arena_challenge.py     # Arena Challenge model
+│   ├── arena_model.py         # Arena Model (OpenRouter id, display name)
+│   ├── arena_model_pool.py    # Arena Model Pool membership per Arena Challenge
+│   ├── battle.py              # Battle model
+│   ├── rating.py              # Arena Rating model
 │   └── ...                    # Other models
 ├── routers/                    # API route handlers
 │   ├── user.py                # User endpoints
 │   ├── challenge.py           # Challenge endpoints
 │   ├── submission.py          # Submission endpoints
-│   ├── arena_challenge.py     # Arena challenge endpoints
-│   ├── arena_ranking.py       # Ranking/leaderboard endpoints
-│   ├── translate_v2.py        # Translation endpoints
-│   ├── template_v2.py         # Template management
+│   ├── arena_challenges.py    # Arena Challenge endpoints (+ Try prompt)
+│   ├── arena_models.py        # OpenRouter's model list, Arena Model rename
+│   ├── arena_model_pool.py    # An Arena Challenge's Arena Model Pool endpoints
+│   ├── battles.py             # Battle start, read, vote, quota
+│   ├── battle_oversight.py    # Admin list of an Arena Challenge's Battles
+│   ├── arena_leaderboard.py   # Arena Leaderboard
 │   ├── tools.py               # Utility tools
 │   └── ...                    # Other routers
 ├── schemas/                    # Pydantic schemas
 │   ├── user.py                # User schemas
 │   ├── challenge.py           # Challenge schemas
 │   ├── submission.py          # Submission schemas
+│   ├── arena_challenges.py    # Arena Challenge and Try prompt schemas
+│   ├── arena_model.py         # Arena Model and Arena Model Pool schemas
+│   ├── battles.py             # Battle schemas (starter and admin views)
+│   ├── model_usage.py         # A model call's tokens, cost and provider
+│   ├── arena_leaderboard.py   # Arena Leaderboard schema
 │   └── ...                    # Other schemas
 ├── service/                    # Business logic services
-│   └── translate_v2_service.py
+│   ├── arena_challenges.py    # Arena Challenges and Try prompt
+│   ├── arena_model_pool.py    # Arena Model Pools (one per Arena Challenge)
+│   ├── battles.py             # Battle start, read, vote, quota, oversight
+│   ├── arena_limits.py        # Daily Battle Limit setting
+│   ├── rating.py              # Ratings (Elo) moved by Votes
+│   ├── arena_leaderboard.py   # Arena Leaderboard
+│   └── ...                    # Other services
+├── ports/                      # Adapters to outside services (S3, GitHub, OpenRouter, clock)
+│   ├── model_gateway.py       # Model gateway port and its in-memory fake
+│   ├── openrouter_model_gateway.py  # The model gateway on OpenRouter
+│   └── ...                    # Other ports
 ├── templates/                  # HTML templates
 │   └── documentation.html     # API documentation page
 ├── samples/                    # Sample JSON files
 │   ├── ocr challenge.json
 │   └── ocr submission.json
-├── commentaries_and_sanskrit/  # Buddhist texts data
-│   ├── choejuk.json
-│   ├── dorjee_choepa.json
-│   └── ...
 ├── main.py                     # FastAPI application entry point
 ├── database.py                 # Database configuration
 ├── auth.py                     # Auth0 JWT authentication
 ├── redis_client.py             # Redis caching client
 ├── submission_worker.py        # Background worker for submissions
 ├── submission_cache.py         # Submission progress caching
+├── battle_worker.py            # Background worker that generates Battles
 ├── requirements.txt            # Python dependencies
 ├── alembic.ini                 # Alembic configuration
 ├── .env                        # Environment variables (create this)
@@ -264,8 +272,6 @@ backend/
 ### Challenge Management
 
 - **Create & Manage Challenges:** OCR, translation, and custom evaluation tasks
-- **Arena Challenges:** Head-to-head model comparisons
-- **Template System:** Reusable challenge templates
 - **Category Organization:** Group challenges by type and domain
 
 ### Submission Processing
@@ -275,19 +281,18 @@ backend/
 - **Automatic Evaluation:** Integrated evaluation metrics (BLEU, WER, etc.)
 - **S3 File Storage:** Secure file upload and management
 
-### Translation Services
+### Zero-shot Arena
 
-- **Multi-provider Support:** OpenAI, Anthropic, Google, DeepSeek
-- **Streaming Responses:** Real-time translation output
-- **Model Comparison:** Side-by-side translation comparison
-- **Custom Templates:** Configurable prompt templates
+- **Arena Challenges:** A language pair with one fixed Arena Prompt, tested with Try prompt
+- **Arena Model Pool:** Each Arena Challenge has its own; admins hand-pick its OpenRouter models (at least two when creating it) and can add or remove them while it is Live
+- **Battles:** Two anonymous models translate a signed-in user's text; one Vote, then the reveal
+- **Limits:** One Open Battle per user and a Daily Battle Limit
+- **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
+- **Arena Leaderboard:** Elo Ratings per Arena Challenge
 
-### Leaderboard & Rankings
+### Leaderboards
 
-- **ELO Rating System:** Arena-style model rankings
-- **Score-based Leaderboards:** Performance metrics tracking
-- **Vote Counting:** User voting and preferences
-- **Real-time Updates:** Live ranking calculations
+- **Score-based Leaderboards:** Performance metrics tracking per Challenge
 
 ### Caching & Performance
 
@@ -306,19 +311,18 @@ backend/
 | `AUTH0_CLIENT_ID`       | Yes      | -              | Auth0 application client ID      |
 | `AUTH0_AUDIENCE`        | Yes      | -              | Auth0 API audience identifier    |
 | `ALLOWED_ORIGINS`       | Yes      | localhost URLs | Comma-separated CORS origins     |
-| `OPENAI_API_KEY`        | Yes*     | -              | OpenAI API key for GPT models    |
-| `ANTHROPIC_API_KEY`     | Yes*     | -              | Anthropic API key for Claude     |
-| `GOOGLE_API_KEY`        | Yes*     | -              | Google API key for Gemini        |
-| `DEEPSEEK_API_KEY`      | Yes*     | -              | DeepSeek API key                 |
+| `OPENROUTER_API_KEY`    | Yes*     | -              | OpenRouter key for Arena models  |
+| `OPENROUTER_BASE_URL`   | No       | `https://openrouter.ai/api/v1` | OpenRouter API base URL |
+| `OPENROUTER_APP_TITLE`  | No       | `BuddhistAI Arena` | App name shown in OpenRouter |
+| `OPENROUTER_APP_URL`    | No       | -              | App URL sent as HTTP-Referer     |
+| `ARENA_DAILY_BATTLE_LIMIT` | No    | `10`           | Battles per user per UTC day     |
 | `AWS_ACCESS_KEY_ID`     | Yes      | -              | AWS access key for S3            |
 | `AWS_SECRET_ACCESS_KEY` | Yes      | -              | AWS secret key for S3            |
 | `AWS_BUCKET_NAME`       | Yes      | -              | S3 bucket name for file storage  |
 | `AWS_REGION`            | Yes      | `us-east-1`  | AWS region for S3 bucket         |
-| `SYSTEM_PROMPT`         | No       | Default prompt | System prompt for translations   |
-| `MODEL_PROVIDERS`       | Yes      | -              | JSON mapping models to providers |
 | `STUDIO_LINK`           | No       | -              | Link to Pecha Studio             |
 
-**Note:** AI API keys marked with * are required only if you plan to use translation features with those specific providers.
+**Note:** Without `OPENROUTER_API_KEY` the backend still starts, but the Arena's model endpoints answer 503.
 
 ## 🗄️ Database Management
 
@@ -400,15 +404,13 @@ Once the server is running, access the interactive API documentation:
 
 **Arena**
 
-- `GET /arena-challenges` - List arena challenges
-- `POST /arena-challenge/{id}/vote` - Vote on model comparison
-- `GET /arena-rankings` - Get model rankings
-
-**Translation**
-
-- `POST /translate-v2/chat` - Chat-based translation (streaming)
-- `POST /translate-v2/compare` - Compare multiple models
-- `GET /templates-v2` - List available templates
+- `GET /arena/challenges` - List Arena Challenges (admins create, rename, close and delete them)
+- `GET /arena/challenges/{id}/models` - An Arena Challenge's Arena Model Pool (admin; `POST` adds, `DELETE /{model_id}` removes, `GET /openrouter` lists OpenRouter's models against it)
+- `GET /arena/challenges/{id}/leaderboard` - Arena Leaderboard of an Arena Challenge
+- `POST /arena/battles` - Start a Battle (signed in)
+- `GET /arena/battles/{id}` - Read a Battle
+- `POST /arena/battles/{id}/vote` - Vote on a Battle
+- `GET /arena/models/openrouter` - OpenRouter's text models, for Try prompt and a new Arena Challenge (admin; `PATCH /arena/models/{model_id}` renames an Arena Model)
 
 **Tools**
 
@@ -495,7 +497,7 @@ Once the server is running, access the interactive API documentation:
 - [ ] Redis connection tested and working
 - [ ] S3 bucket configured with proper permissions
 - [ ] Auth0 application configured with production URLs
-- [ ] AI API keys have sufficient credits
+- [ ] OpenRouter key set, with a credit limit
 - [ ] CORS origins include production frontend URL
 
 ### Deployment Platforms
@@ -525,6 +527,41 @@ RUN pip install -r requirements.txt
 COPY . .
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
+
+### Launching the Zero-shot Arena
+
+The release that launches the zero-shot Arena deletes the template Arena
+after a backup, without migrating its data (ADR 0003): its migration `f4c8e2a6d0b3` drops the template Arena's tables and renames
+`arena_challenge_next` to `arena_challenge`. The backup below is the only record
+of what the template Arena rated. Do the steps in this order:
+
+1. **Back up the template Arena's tables, before migrating.** With the release's
+   environment loaded (`DATABASE_URL`, AWS credentials, `S3_BUCKET_NAME`):
+
+   ```bash
+   BACKUP=template-arena-$(date -u +%Y%m%d).dump
+   pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges \
+     --table=public.arena_challenge --table=public.template_v2 --table=public.battle_result \
+     --table=public.elo_rating_by_template --table=public.elo_rating_by_model \
+     --table=public.elo_rating_by_model_and_template --table=public.text_category \
+     --table=public.model_version --table=public.translation_job \
+     --table=public.translation_output --table=public.vote \
+     --file="$BACKUP"
+   pg_restore --list "$BACKUP" | grep "TABLE DATA"   # expect all 11 tables
+   aws s3 cp "$BACKUP" "s3://$S3_BUCKET_NAME/evalai/private/backups/$BACKUP"
+   ```
+
+   Keep the file under `evalai/private/backups/` in the Arena's S3 bucket (never
+   under `evalai/public/`, which the bucket serves to anyone). It must run before
+   the migration: afterwards `arena_challenge` is the new Arena Challenge table.
+2. **Migrate before starting the new code:** `alembic upgrade head`.
+3. **Deploy and start the backend**, then the frontend (the Arena is at `/arena`).
+
+To read the backup later, restore it into a scratch database:
+`createdb template_arena_backup && pg_restore --no-owner --section=pre-data --section=data -d template_arena_backup template-arena-YYYYMMDD.dump`
+(the sections leave out the foreign keys to `user`, which is not in the dump).
+`alembic downgrade e2a7c5f9b3d1` brings the template Arena's tables back empty;
+it does not restore their rows.
 
 ### Database Backups
 
@@ -576,23 +613,11 @@ http http://localhost:8000/challenges
 
 ### How to Get API Keys
 
-**OpenAI:**
+**OpenRouter:**
 
-1. Sign up at https://platform.openai.com
-2. Navigate to API Keys section
-3. Create new secret key
-
-**Anthropic:**
-
-1. Sign up at https://console.anthropic.com
-2. Go to API Keys
-3. Generate new key
-
-**Google Gemini:**
-
-1. Visit https://makersuite.google.com/app/apikey
-2. Create API key
-3. Enable Gemini API
+1. Sign up at https://openrouter.ai
+2. Create an API key under Keys
+3. Set a credit limit on the key: it is the real cap on the Arena's spending
 
 **AWS S3:**
 

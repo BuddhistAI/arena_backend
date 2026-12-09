@@ -1,0 +1,103 @@
+import datetime
+from decimal import Decimal
+from typing import Annotated, List, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+TOKENS_PER_MILLION = Decimal(1_000_000)
+
+
+def price_per_million(price_per_token: Decimal) -> Optional[str]:
+    """USD per million tokens, without trailing zeros (``"1.25"``, ``"10"``),
+    or None for OpenRouter's -1, the price of a router that picks a model per
+    request."""
+    if price_per_token < 0:
+        return None
+    return format((price_per_token * TOKENS_PER_MILLION).normalize(), "f")
+
+
+class OpenRouterModelRead(BaseModel):
+    """A text model OpenRouter lists that can join an Arena Model Pool."""
+
+    id: str = Field(..., description="OpenRouter's model id, e.g. anthropic/claude-sonnet-4.5")
+    name: str = Field(..., description="OpenRouter's name for the model")
+    released_at: datetime.datetime = Field(..., description="When OpenRouter added the model (UTC)")
+    prompt_price_per_million: Optional[str] = Field(
+        ..., description="USD per million prompt tokens, as a decimal; null when the price varies per request"
+    )
+    completion_price_per_million: Optional[str] = Field(
+        ..., description="USD per million completion tokens, as a decimal; null when the price varies per request"
+    )
+
+    @classmethod
+    def from_model(cls, model, **extra) -> "OpenRouterModelRead":
+        return cls(
+            id=model.id,
+            name=model.name,
+            released_at=model.released_at,
+            prompt_price_per_million=price_per_million(model.prompt_price),
+            completion_price_per_million=price_per_million(model.completion_price),
+            **extra,
+        )
+
+
+class OpenRouterListRead(BaseModel):
+    """OpenRouter's text models that are not ``:free`` variants, newest
+    first."""
+
+    models: List[OpenRouterModelRead]
+
+
+class OpenRouterPoolModelRead(OpenRouterModelRead):
+    """A model OpenRouter lists, read against one Arena Challenge's pool."""
+
+    in_pool: bool = Field(..., description="Whether the model is already in this Arena Challenge's pool")
+
+
+class ArenaModelAdd(BaseModel):
+    id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
+
+
+class ArenaModelRename(BaseModel):
+    """What an admin can change about an Arena Model: its display name, shared
+    by every Arena Model Pool and Arena Leaderboard."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = Field(
+        ..., description="Name shown in the pools and on the Arena Leaderboards"
+    )
+
+
+class ArenaModelRead(BaseModel):
+    """An Arena Model."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str = Field(..., description="OpenRouter's model id")
+    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
+    added_by: str = Field(..., description="Id of the admin who first added the model to a pool")
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
+
+
+class PoolMemberRead(BaseModel):
+    """An Arena Model in one Arena Challenge's Arena Model Pool."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str = Field(..., description="OpenRouter's model id")
+    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
+    added_by: str = Field(..., description="Id of the admin who added it to this pool")
+    added_at: datetime.datetime = Field(..., description="When it joined this pool (UTC)")
+
+
+class OpenRouterPoolListRead(BaseModel):
+    """OpenRouter's text models that are not ``:free`` variants, newest
+    first, each marked in one Arena Challenge's pool or not, and, from the
+    same fetch, that pool's members OpenRouter no longer lists."""
+
+    models: List[OpenRouterPoolModelRead]
+    removed_by_openrouter: List[PoolMemberRead] = Field(
+        ..., description="Pool members OpenRouter no longer lists, by display name; an admin decides what to do"
+    )

@@ -1,0 +1,350 @@
+"""Battle generation: the queue and worker that translate a started Battle.
+
+Starting a Battle stores it ``generating`` and puts a ``BattleTask`` on the
+``BattleQueue`` that routes get from ``Depends(get_battle_queue)``, then
+answers at once. A ``BattleWorker`` takes the task, runs both sides at the
+same time through the model gateway (the Arena Prompt as the system message,
+the input text as the user message, ``GENERATION_SETTINGS``), and sets the
+Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
+Nothing here depends on the HTTP request that started the Battle.
+
+If one side fails or times out, the other side's call is cancelled and the
+Battle fails. ``BattleWorker.sweep_stuck_battles`` fails Battles still
+generating more than 10 minutes (by the clock port) after they started, e.g.
+because a restart lost their task.
+
+In production ``start_battle_workers`` runs workers on daemon threads (only
+with ``OPENROUTER_API_KEY``) plus a thread that sweeps at startup and every
+minute (always). Tests hand the API a fresh
+queue and call ``BattleWorker.drain``, which generates every queued Battle
+on the calling thread, and call the sweep directly with a fake clock.
+"""
+
+import logging
+import queue
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Callable, Dict, List, Optional
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from models.battle import SIDES, Battle, BattleStatus, Side
+from models.arena_challenge import ArenaChallenge
+from ports.clock import Clock, utc_now
+from ports.model_gateway import (
+    GENERATION_SETTINGS,
+    Completion,
+    ModelGateway,
+    ModelGatewayCancelled,
+    ModelGatewayError,
+    ModelGatewayNotConfigured,
+)
+
+logger = logging.getLogger(__name__)
+
+QUEUE_POLL_TIMEOUT_SECONDS = 5
+STUCK_BATTLE_AFTER = timedelta(minutes=10)
+"""A Battle still generating this long after it started is failed by the
+sweep: its task was lost, e.g. to a server restart."""
+SWEEP_INTERVAL_SECONDS = 60
+STUCK_BATTLE_ERROR = (
+    f"Still generating more than {STUCK_BATTLE_AFTER.total_seconds() / 60:g} minutes after it started "
+    "(e.g. the server restarted)"
+)
+
+
+@dataclass
+class BattleTask:
+    """A stored Battle waiting to be generated."""
+
+    battle_id: uuid.UUID
+
+
+class BattleQueue:
+    """The Battles waiting for a worker."""
+
+    def __init__(self) -> None:
+        self.tasks: "queue.Queue[Optional[BattleTask]]" = queue.Queue()
+
+    def add_task(self, task: BattleTask) -> None:
+        self.tasks.put(task)
+        logger.info("Battle queued: %s (queue size: %s)", task.battle_id, self.tasks.qsize())
+
+
+@dataclass(frozen=True)
+class _Side:
+    """What one side's call came back with: a completion, or why it failed."""
+
+    completion: Optional[Completion] = None
+    error: Optional[str] = None
+    cancelled: bool = False
+
+
+@dataclass(frozen=True)
+class _Request:
+    """What both sides of a Battle are asked, read before any call is made."""
+
+    prompt: str
+    input_text: str
+    models: Dict[Side, str]  # Arena Model ids
+
+
+class BattleWorker:
+    """Generates Battles from a ``BattleQueue``, one Battle at a time, both
+    sides of it at once."""
+
+    def __init__(
+        self,
+        *,
+        battle_queue: BattleQueue,
+        session_factory: Callable[[], Session],
+        gateway: ModelGateway,
+        clock: Clock = utc_now,
+        worker_id: int = 1,
+    ) -> None:
+        self.battle_queue = battle_queue
+        self.session_factory = session_factory
+        self.gateway = gateway
+        self.clock = clock
+        self.worker_id = worker_id
+        self.is_running = False
+
+    def drain(self) -> int:
+        """Generate queued Battles on the calling thread until none is left.
+
+        Returns:
+            How many Battles were processed.
+        """
+        processed = 0
+        while True:
+            try:
+                task = self.battle_queue.tasks.get_nowait()
+            except queue.Empty:
+                return processed
+            self._process_and_mark(task)
+            processed += 1
+
+    def run(self) -> None:
+        """The worker thread's loop; stops on a ``None`` task."""
+        self.is_running = True
+        logger.info("Battle worker %s started", self.worker_id)
+        while self.is_running:
+            try:
+                task = self.battle_queue.tasks.get(timeout=QUEUE_POLL_TIMEOUT_SECONDS)
+            except queue.Empty:
+                continue
+            if task is None:
+                self.battle_queue.tasks.task_done()
+                break
+            self._process_and_mark(task)
+        logger.info("Battle worker %s stopped", self.worker_id)
+
+    def stop(self) -> None:
+        self.is_running = False
+
+    def sweep_stuck_battles(self) -> int:
+        """``sweep_stuck_battles`` with this worker's session factory and clock."""
+        return sweep_stuck_battles(self.session_factory, self.clock)
+
+    def _process_and_mark(self, task: BattleTask) -> None:
+        try:
+            self.process_battle(task)
+        finally:
+            self.battle_queue.tasks.task_done()
+
+    def process_battle(self, task: BattleTask) -> None:
+        """Generate one Battle and record the outcome on it. Never raises:
+        whatever goes wrong fails that Battle, and the worker goes on."""
+        db = self.session_factory()
+        try:
+            request = self._request(db, task.battle_id)
+            if request is None:
+                return
+            # The transaction is not held open while the models answer.
+            db.commit()
+            sides = self._generate(request)
+            self._finish(db, task.battle_id, request, sides)
+        except Exception as exc:  # noqa: BLE001  one bad Battle must not stop the worker
+            logger.exception("Battle worker %s: unexpected error on %s", self.worker_id, task.battle_id)
+            db.rollback()
+            self._fail(db, task.battle_id, f"Unexpected generation error: {exc}")
+        finally:
+            db.close()
+
+    def _request(self, db: Session, battle_id: uuid.UUID) -> Optional[_Request]:
+        battle = db.get(Battle, battle_id)
+        if battle is None or battle.status is not BattleStatus.GENERATING:
+            logger.info("Battle worker %s: Battle %s is not generating", self.worker_id, battle_id)
+            return None
+        arena_challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
+        return _Request(
+            prompt=arena_challenge.prompt,
+            input_text=battle.input_text,
+            models={"a": battle.model_a, "b": battle.model_b},
+        )
+
+    def _generate(self, request: _Request) -> Dict[Side, _Side]:
+        """Both sides at the same time, sharing one cancel event.
+
+        Returns:
+            Each side's outcome.
+        """
+        cancel = threading.Event()
+        with ThreadPoolExecutor(max_workers=len(SIDES), thread_name_prefix="BattleSide") as pool:
+            futures = {
+                side: pool.submit(self._run_side, request, request.models[side], cancel) for side in SIDES
+            }
+            return {side: future.result() for side, future in futures.items()}
+
+    def _run_side(self, request: _Request, model_id: str, cancel: threading.Event) -> _Side:
+        try:
+            completion = self.gateway.complete(
+                model_id,
+                system=request.prompt,
+                user=request.input_text,
+                settings=GENERATION_SETTINGS,
+                cancel=cancel,
+            )
+        except ModelGatewayCancelled as exc:
+            return _Side(error=f"{model_id}: {exc}", cancelled=True)
+        except ModelGatewayError as exc:
+            # Nobody can vote on this Battle now: stop paying for the other side.
+            cancel.set()
+            return _Side(error=f"{model_id}: {exc}")
+        return _Side(completion=completion)
+
+    def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> None:
+        battle = db.get(Battle, battle_id, with_for_update=True)
+        if battle is None or battle.status is not BattleStatus.GENERATING:
+            # E.g. the stuck-Battle sweep failed it meanwhile; keep that.
+            db.rollback()
+            return
+        for side, outcome in sides.items():
+            if outcome.completion is not None:
+                battle.record_side(side, outcome.completion.output, outcome.completion.usage)
+        failed = [side for side in SIDES if sides[side].error]
+        # A side cancelled because the other failed is not the reason.
+        reasons = [side for side in failed if not sides[side].cancelled] or failed
+        errors = [f"Model {side.upper()} ({sides[side].error})" for side in reasons]
+        if errors:
+            battle.status = BattleStatus.FAILED
+            battle.error_message = "; ".join(errors)
+        else:
+            battle.status = BattleStatus.READY
+        db.commit()
+        logger.info("Battle worker %s: Battle %s is %s", self.worker_id, battle_id, battle.status.value)
+
+    def _fail(self, db: Session, battle_id: uuid.UUID, error: str) -> None:
+        """Mark the Battle failed with ``error``, unless it already left
+        ``generating``."""
+        battle = db.get(Battle, battle_id, with_for_update=True)
+        if battle is not None and battle.status is BattleStatus.GENERATING:
+            battle.status = BattleStatus.FAILED
+            battle.error_message = error
+        db.commit()
+
+
+def sweep_stuck_battles(session_factory: Callable[[], Session], clock: Clock = utc_now) -> int:
+    """Fail every Battle that has been generating for more than
+    ``STUCK_BATTLE_AFTER`` by ``clock``. A Battle a worker is finishing
+    right now (its row locked) is skipped; the next sweep sees it. Needs no
+    model gateway, so it runs even without ``OPENROUTER_API_KEY``.
+
+    Returns:
+        How many Battles were failed.
+    """
+    cutoff = clock() - STUCK_BATTLE_AFTER
+    db = session_factory()
+    try:
+        stuck = db.scalars(
+            select(Battle)
+            .where(Battle.status == BattleStatus.GENERATING, Battle.created_at < cutoff)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for battle in stuck:
+            battle.status = BattleStatus.FAILED
+            battle.error_message = STUCK_BATTLE_ERROR
+        db.commit()
+    finally:
+        db.close()
+    if stuck:
+        logger.warning("Battle sweep failed %s stuck Battles", len(stuck))
+    return len(stuck)
+
+
+battle_queue = BattleQueue()
+_workers: List[BattleWorker] = []
+_worker_threads: List[threading.Thread] = []
+_stop_sweeping = threading.Event()
+
+
+def get_battle_queue() -> BattleQueue:
+    """FastAPI dependency for the queue that started Battles go on.
+
+    Returns:
+        The process-wide queue the worker threads read.
+    """
+    return battle_queue
+
+
+def start_battle_workers(num_workers: int = 2) -> None:
+    """Start the stuck-Battle sweep and worker threads that generate
+    Battles. Without ``OPENROUTER_API_KEY`` only the sweep starts (and the
+    log says why): Battle starts then answer 503, so nothing is queued, but
+    Battles left generating by an earlier run are still failed.
+
+    Args:
+        num_workers: How many Battles may generate at once.
+    """
+    import database
+    from ports.model_gateway import get_model_gateway
+
+    _start_sweeping(lambda: sweep_stuck_battles(database.SessionLocal))
+    try:
+        gateway = get_model_gateway()
+    except ModelGatewayNotConfigured as exc:
+        logger.warning("Battle workers not started: %s", exc)
+        return
+    for i in range(num_workers):
+        worker = BattleWorker(
+            battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=gateway, worker_id=i + 1
+        )
+        thread = threading.Thread(target=worker.run, daemon=True, name=f"BattleWorker-{i + 1}")
+        _workers.append(worker)
+        _worker_threads.append(thread)
+        thread.start()
+    logger.info("Started %s Battle workers", num_workers)
+
+
+def _start_sweeping(sweep: Callable[[], int], interval_seconds: float = SWEEP_INTERVAL_SECONDS) -> None:
+    """Run ``sweep`` at startup and then every ``interval_seconds`` on a
+    daemon thread, so Battles whose task was lost in a restart are failed."""
+
+    def loop() -> None:
+        while not _stop_sweeping.is_set():
+            try:
+                sweep()
+            except Exception:
+                logger.exception("Battle sweep failed")
+            _stop_sweeping.wait(interval_seconds)
+
+    _stop_sweeping.clear()
+    thread = threading.Thread(target=loop, daemon=True, name="BattleSweep")
+    _worker_threads.append(thread)
+    thread.start()
+
+
+def stop_battle_workers() -> None:
+    """Stop every Battle worker and the sweep."""
+    _stop_sweeping.set()
+    for worker in _workers:
+        battle_queue.tasks.put(None)
+        worker.stop()
+    for thread in _worker_threads:
+        thread.join(timeout=10)
+    _workers.clear()
+    _worker_threads.clear()

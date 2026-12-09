@@ -1,0 +1,249 @@
+"""``/arena/battles``: the Zero-shot Arena's Battles.
+
+Everything here needs a signed-in user (401 otherwise). A Battle is read
+through ``schemas.battles.battle_read``, which hides the models from its
+starter until the Battle is voted on. Battle ids use the ``uuid`` path
+converter, so fixed paths such as ``/open`` or ``/quota`` never match
+``/{battle_id}``.
+"""
+
+import uuid
+from typing import Annotated, Optional, Union
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from auth import get_optional_user
+from battle_worker import BattleQueue, BattleTask, get_battle_queue
+from database import get_db
+from models.battle import Battle
+from models.user import User
+from ports.clock import Clock, get_clock
+from ports.model_gateway import ModelGateway, get_model_gateway
+from schemas.battles import (
+    BattleAdminRead,
+    BattleQuotaRead,
+    BattleRead,
+    BattleStart,
+    BattleStarted,
+    BattleVote,
+    battle_read,
+    starter_read,
+    utc_timestamp,
+)
+from service import battles
+from service.arena_limits import arena_daily_battle_limit
+
+router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
+
+db_dependency = Annotated[Session, Depends(get_db)]
+BATTLE_NOT_FOUND = "Battle not found"
+NOT_SIGNED_IN = {401: {"description": "Not signed in."}}
+NOT_FOUND = {404: {"description": "No Battle has this id, or it is someone else's."}}
+
+
+def require_signed_in_user(user: Optional[User] = Depends(get_optional_user)) -> User:
+    """The signed-in user, or 401 without a token."""
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Sign in to battle.")
+    return user
+
+
+user_dependency = Annotated[User, Depends(require_signed_in_user)]
+
+
+def _readable_battle_or_404(
+    db: db_dependency,
+    user: user_dependency,
+    battle_id: uuid.UUID = Path(..., description="The Battle's id"),
+) -> Battle:
+    """The Battle, for its starter or an admin; 404 for anyone else, so
+    other people's Battles are not even known to exist."""
+    battle = battles.get(db, battle_id)
+    if battle is None or not battles.can_read(battle, user):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=BATTLE_NOT_FOUND)
+    return battle
+
+
+def _refusal(exc: Exception) -> HTTPException:
+    """The answer to a refused start that carries only a detail."""
+    if isinstance(exc, battles.ArenaChallengeClosed):
+        return HTTPException(
+            status.HTTP_409_CONFLICT, detail="This Arena Challenge is Closed and accepts no new Battles."
+        )
+    if isinstance(exc, battles.InvalidInputText):
+        return HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if isinstance(exc, battles.NotEnoughArenaModels):
+        return HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="This Arena Challenge needs at least two Arena Models in its Arena Model Pool to start a Battle.",
+        )
+    raise TypeError(f"not a start refusal: {exc!r}")
+
+
+def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency) -> BattleStart:
+    """The start request once its Arena Challenge and input text pass. It
+    is resolved before the model gateway, so 401, 404, 409 and 400 come
+    before a 503 for a missing OpenRouter key, in the spec's order."""
+    try:
+        battles.check_start(db, start.arena_challenge_id, start.input_text)
+    except (battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
+        raise _refusal(exc) from None
+    return start
+
+
+@router.post(
+    "",
+    response_model=BattleStarted,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start a Battle",
+    responses={
+        **NOT_SIGNED_IN,
+        400: {"description": "The input text is empty or longer than 2,000 characters."},
+        404: {"description": "No Arena Challenge has this id."},
+        409: {
+            "description": "The Arena Challenge is Closed, or the user has an Open Battle; then the body "
+            "also carries its `battle_id`."
+        },
+        429: {
+            "description": "The user has reached the Daily Battle Limit; the body also carries `limit`, "
+            "`used` and `resets_at` (the next 00:00 UTC)."
+        },
+        503: {
+            "description": "OPENROUTER_API_KEY is not set, or the Arena Challenge's Arena Model Pool has fewer "
+            "than two Arena Models."
+        },
+    },
+)
+def start_battle(
+    start: Annotated[BattleStart, Depends(_checked_start)],
+    db: db_dependency,
+    user: user_dependency,
+    _gateway: Annotated[ModelGateway, Depends(get_model_gateway)],
+    battle_queue: Annotated[BattleQueue, Depends(get_battle_queue)],
+    clock: Annotated[Clock, Depends(get_clock)],
+    daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
+):
+    """Draws two different Arena Models at random from the Arena Challenge's
+    Arena Model Pool as Model A and Model B, stores the Battle ``generating``
+    and queues it. Generation goes on without this request; poll the Battle
+    until it is ``ready``."""
+    now = clock()
+    try:
+        battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)
+    except (
+        battles.ArenaChallengeClosed,
+        battles.InvalidInputText,
+        battles.NotEnoughArenaModels,
+    ) as exc:
+        raise _refusal(exc) from None
+    except battles.OpenBattleExists as exc:
+        # Not an HTTPException: the body carries the Open Battle's id next to
+        # the detail, so the page can take the user to it.
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": "Vote on your Open Battle before starting another.", "battle_id": str(exc.battle_id)},
+        )
+    except battles.DailyBattleLimitReached as exc:
+        return _daily_limit_response(exc, now)
+    battle_queue.add_task(BattleTask(battle_id=battle.id))
+    return BattleStarted(id=battle.id, status=battle.status)
+
+
+def _daily_limit_response(exc: battles.DailyBattleLimitReached, now) -> JSONResponse:
+    """429 with the limit, the number used and when it resets, plus
+    Retry-After in seconds, as for the daily Submission limit."""
+    retry_after = max(int((exc.resets_at - now).total_seconds()), 0)
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={
+            "detail": f"You have used your {exc.limit} Battles for today. "
+            f"The limit resets at {exc.resets_at:%Y-%m-%d %H:%M} UTC.",
+            "limit": exc.limit,
+            "used": exc.used,
+            "resets_at": utc_timestamp(exc.resets_at),
+        },
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+@router.get(
+    "/open",
+    response_model=BattleRead,
+    summary="Read your Open Battle",
+    responses={**NOT_SIGNED_IN, 204: {"description": "You have no Open Battle."}},
+)
+def read_open_battle(db: db_dependency, user: user_dependency):
+    """Your Battle that is generating or ready, so the Arena page can resume
+    it; 204 when there is none. Never names the models, not even for
+    admins: it is not voted on yet."""
+    battle = battles.open_battle_of(db, user)
+    if battle is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return starter_read(battle)
+
+
+@router.get(
+    "/quota",
+    response_model=BattleQuotaRead,
+    summary="Read your Daily Battle Limit for today",
+    responses={**NOT_SIGNED_IN},
+)
+def read_quota(
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
+):
+    """Battles started today (UTC) and left, Failed Battles aside, and when
+    the count resets. Admins are ``exempt`` and never refused for the limit."""
+    return BattleQuotaRead.from_quota(battles.quota(db, user, clock(), daily_battle_limit))
+
+
+@router.get(
+    "/{battle_id:uuid}",
+    response_model=Union[BattleAdminRead, BattleRead],
+    summary="Read a Battle (its starter or an admin)",
+    responses={**NOT_SIGNED_IN, **NOT_FOUND},
+)
+def read_battle(user: user_dependency, battle: Battle = Depends(_readable_battle_or_404)):
+    """Input, status and, once ready, both outputs. Model ids and names are
+    included only once the Battle is voted on; admins always see them, with
+    each side's usage and the error of a Failed Battle."""
+    return battle_read(battle, user)
+
+
+@router.post(
+    "/{battle_id:uuid}/vote",
+    response_model=Union[BattleAdminRead, BattleRead],
+    summary="Vote on a ready Battle (its starter only)",
+    responses={
+        **NOT_SIGNED_IN,
+        **NOT_FOUND,
+        403: {"description": "Only the Battle's starter may vote (an admin reading it is refused)."},
+        409: {"description": "The Battle is not ready: still generating, failed, or already voted."},
+    },
+)
+def vote_on_battle(
+    vote: BattleVote,
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Accepted once, while the Battle is ready, even if one of its Arena
+    Models was disabled or its Arena Challenge Closed meanwhile. Moves both
+    Arena Models' Ratings in the Arena Challenge. Answers with the voted
+    Battle, which now names both models; Rating changes are never returned."""
+    try:
+        voted = battles.vote(db, user, battle.id, vote.result, clock())
+    except battles.NotTheStarter:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can vote on it."
+        ) from None
+    except battles.NotReadyToVote:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="This Battle cannot be voted on: it is not ready, or already voted."
+        ) from None
+    return battle_read(voted, user)

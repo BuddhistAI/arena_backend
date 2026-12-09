@@ -1,0 +1,139 @@
+"""Battle: one comparison in the Zero-shot Arena (see GLOSSARY.md, RFC 4).
+
+A signed-in user's input text, translated by two different Arena Models
+(Model A and Model B) with the Arena Challenge's Arena Prompt, then voted on
+once by that user.
+
+States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
+``failed``. An Open Battle is ``generating`` or ``ready``.
+"""
+
+import enum
+import uuid
+from typing import Literal, Optional, Tuple
+
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    PrimaryKeyConstraint,
+    String,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
+
+from database import Base
+from models.columns import EnumString, one_of
+from ports.model_gateway import Usage
+
+INPUT_TEXT_MAX_CHARACTERS = 2000
+
+Side = Literal["a", "b"]
+"""Model A's or Model B's side of a Battle; it names that side's columns."""
+SIDES: Tuple[Side, Side] = ("a", "b")
+"""The longest input text a Battle accepts."""
+
+
+class BattleStatus(str, enum.Enum):
+    GENERATING = "generating"
+    READY = "ready"
+    VOTED = "voted"
+    FAILED = "failed"
+
+
+OPEN_BATTLE_STATUSES = (BattleStatus.GENERATING, BattleStatus.READY)
+"""An Open Battle is one of these: its user must vote before starting
+another."""
+
+
+OPEN_BATTLE_PER_USER_INDEX = "uq_battle_open_per_user"
+"""The partial unique index that allows each user one Open Battle."""
+
+
+class VoteResult(str, enum.Enum):
+    """What the user voted: A is better, B is better, a tie, or both bad."""
+
+    A = "a"
+    B = "b"
+    DRAW = "draw"
+    BOTH_WORST = "both_worst"
+
+
+class Battle(Base):
+    __tablename__ = "battle"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_battle"),
+        CheckConstraint(one_of("status", BattleStatus), name="ck_battle_status"),
+        CheckConstraint(one_of("result", VoteResult), name="ck_battle_result"),
+        CheckConstraint("model_a <> model_b", name="ck_battle_two_models"),
+        # The Daily Battle Limit counts a user's Battles by day.
+        Index("ix_battle_user_created_at", "user_id", "created_at"),
+        # One Open Battle per user, even if a start skipped the API's check.
+        Index(
+            OPEN_BATTLE_PER_USER_INDEX,
+            "user_id",
+            unique=True,
+            postgresql_where=text(one_of("status", OPEN_BATTLE_STATUSES)),
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)
+    # Not cascading: an Arena Challenge with Battles cannot be deleted.
+    arena_challenge_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("arena_challenge.id", name="fk_battle_arena_challenge"),
+        nullable=False,
+    )
+    user_id = Column(String, ForeignKey("user.id", name="fk_battle_user"), nullable=False)
+    input_text = Column(String, nullable=False)
+    model_a = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_a"), nullable=False)
+    model_b = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_b"), nullable=False)
+    output_a = Column(String, nullable=True)
+    output_b = Column(String, nullable=True)
+    status = Column(EnumString(BattleStatus), nullable=False, default=BattleStatus.GENERATING)
+    result = Column(EnumString(VoteResult), nullable=True)
+    # Why generation failed; for admins only (it can name the models).
+    error_message = Column(String, nullable=True)
+    # What each side's model call used (see ``Usage``), null until it answered.
+    prompt_tokens_a = Column(Integer, nullable=True)
+    completion_tokens_a = Column(Integer, nullable=True)
+    cost_usd_a = Column(Numeric, nullable=True)
+    served_model_a = Column(String, nullable=True)
+    provider_a = Column(String, nullable=True)
+    prompt_tokens_b = Column(Integer, nullable=True)
+    completion_tokens_b = Column(Integer, nullable=True)
+    cost_usd_b = Column(Numeric, nullable=True)
+    served_model_b = Column(String, nullable=True)
+    provider_b = Column(String, nullable=True)
+    # Naive UTC from the clock port.
+    created_at = Column(DateTime, nullable=False)
+    voted_at = Column(DateTime, nullable=True)
+
+    arena_model_a = relationship("ArenaModel", foreign_keys=[model_a])
+    arena_model_b = relationship("ArenaModel", foreign_keys=[model_b])
+
+    def usage(self, side: Side) -> Optional[Usage]:
+        """What ``side`` used, or None before it answered."""
+        if getattr(self, f"prompt_tokens_{side}") is None:
+            return None
+        return Usage(
+            prompt_tokens=getattr(self, f"prompt_tokens_{side}"),
+            completion_tokens=getattr(self, f"completion_tokens_{side}"),
+            cost_usd=getattr(self, f"cost_usd_{side}"),
+            served_model=getattr(self, f"served_model_{side}"),
+            provider=getattr(self, f"provider_{side}"),
+        )
+
+    def record_side(self, side: Side, output: str, usage: Usage) -> None:
+        """Store ``side``'s output and what its call used."""
+        setattr(self, f"output_{side}", output)
+        setattr(self, f"prompt_tokens_{side}", usage.prompt_tokens)
+        setattr(self, f"completion_tokens_{side}", usage.completion_tokens)
+        setattr(self, f"cost_usd_{side}", usage.cost_usd)
+        setattr(self, f"served_model_{side}", usage.served_model)
+        setattr(self, f"provider_{side}", usage.provider)
