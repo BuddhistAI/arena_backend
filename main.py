@@ -52,8 +52,8 @@ AUTH0_AUDIENCE = os.getenv("AUTH0_AUDIENCE")
 security = HTTPBearer()
 
 app = FastAPI(
-    title="OpenPecha EvalAI API",
-    description="API for OpenPecha evaluation challenges with Auth0 JWT authentication",
+    title="BuddhistAI API",
+    description="API for BuddhistAI evaluation challenges with Auth0 JWT authentication",
     version="1.0.0",
     docs_url="/docs",  # Enable default docs
     redoc_url="/redoc",  # Enable default redoc
