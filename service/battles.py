@@ -2,7 +2,8 @@
 
 Starting a Battle validates (Arena Challenge, input text, pool), then
 reserves in one transaction that locks the user's row, draws two different
-enabled Arena Models at random and stores the Battle ``generating``. The
+Arena Models at random from the Arena Challenge's Arena Model Pool and stores
+the Battle ``generating``. The
 Battle generation worker (``battle_worker.py``) does the rest.
 
 Other Battle operations live next to these: the Open Battle check (one per
@@ -20,7 +21,6 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models.arena_model import ArenaModel
 from models.battle import (
     INPUT_TEXT_MAX_CHARACTERS,
     OPEN_BATTLE_PER_USER_INDEX,
@@ -31,7 +31,7 @@ from models.battle import (
 )
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
-from service import rating
+from service import arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
 
@@ -44,7 +44,8 @@ class InvalidInputText(Exception):
 
 
 class NotEnoughArenaModels(Exception):
-    """Fewer than two Arena Models are enabled, so no Battle can be drawn."""
+    """The Arena Challenge's Arena Model Pool has fewer than two Arena Models,
+    so no Battle can be drawn."""
 
 
 class OpenBattleExists(Exception):
@@ -93,11 +94,13 @@ def start(
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
         _check_input_text(input_text)
-        enabled = _enabled_model_ids(db)
-        if len(enabled) < 2:
+        # Drawn uniformly: ``random.sample`` picks two different ones in
+        # random order, so A and B are assigned at random too.
+        pool = arena_model_pool.pool_model_ids(db, arena_challenge.id)
+        if len(pool) < 2:
             raise NotEnoughArenaModels()
         _reserve(db, user, now, daily_battle_limit)
-        model_a, model_b = random.sample(enabled, 2)
+        model_a, model_b = random.sample(pool, 2)
         battle = Battle(
             arena_challenge_id=arena_challenge.id,
             user_id=user.id,
@@ -235,12 +238,6 @@ def open_battle_of(db: Session, user: User) -> Optional[Battle]:
         .filter(Battle.user_id == user.id, Battle.status.in_(OPEN_BATTLE_STATUSES))
         .one_or_none()
     )
-
-
-def _enabled_model_ids(db: Session) -> List[str]:
-    """Battles draw from these, uniformly: ``random.sample`` picks two
-    different ones in random order, so A and B are assigned at random too."""
-    return [row.id for row in db.query(ArenaModel.id).filter(ArenaModel.enabled.is_(True))]
 
 
 class NotTheStarter(Exception):

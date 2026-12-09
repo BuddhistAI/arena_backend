@@ -1,4 +1,4 @@
-"""The Alembic migration that adds the Arena Model Pool's table."""
+"""The Alembic migration that adds the Arena Model table (`arena_model`)."""
 
 import os
 

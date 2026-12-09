@@ -204,7 +204,8 @@ backend/
 │   ├── model.py               # AI Model model
 │   ├── result.py              # Result model
 │   ├── arena_challenge.py     # Arena Challenge model
-│   ├── arena_model.py         # Arena Model Pool entry
+│   ├── arena_model.py         # Arena Model (OpenRouter id, display name)
+│   ├── arena_model_pool.py    # Arena Model Pool membership per Arena Challenge
 │   ├── battle.py              # Battle model
 │   ├── rating.py              # Arena Rating model
 │   └── ...                    # Other models
@@ -213,7 +214,8 @@ backend/
 │   ├── challenge.py           # Challenge endpoints
 │   ├── submission.py          # Submission endpoints
 │   ├── arena_challenges.py    # Arena Challenge endpoints (+ Try prompt)
-│   ├── arena_models.py        # Arena Model Pool endpoints
+│   ├── arena_models.py        # OpenRouter's model list, Arena Model rename
+│   ├── arena_model_pool.py    # An Arena Challenge's Arena Model Pool endpoints
 │   ├── battles.py             # Battle start, read, vote, quota
 │   ├── battle_oversight.py    # Admin list of an Arena Challenge's Battles
 │   ├── arena_leaderboard.py   # Arena Leaderboard
@@ -224,14 +226,14 @@ backend/
 │   ├── challenge.py           # Challenge schemas
 │   ├── submission.py          # Submission schemas
 │   ├── arena_challenges.py    # Arena Challenge and Try prompt schemas
-│   ├── arena_model.py         # Arena Model Pool schemas
+│   ├── arena_model.py         # Arena Model and Arena Model Pool schemas
 │   ├── battles.py             # Battle schemas (starter and admin views)
 │   ├── model_usage.py         # A model call's tokens, cost and provider
 │   ├── arena_leaderboard.py   # Arena Leaderboard schema
 │   └── ...                    # Other schemas
 ├── service/                    # Business logic services
 │   ├── arena_challenges.py    # Arena Challenges and Try prompt
-│   ├── arena_model_pool.py    # Arena Model Pool
+│   ├── arena_model_pool.py    # Arena Model Pools (one per Arena Challenge)
 │   ├── battles.py             # Battle start, read, vote, quota, oversight
 │   ├── arena_limits.py        # Daily Battle Limit setting
 │   ├── rating.py              # Ratings (Elo) moved by Votes
@@ -282,7 +284,7 @@ backend/
 ### Zero-shot Arena
 
 - **Arena Challenges:** A language pair with one fixed Arena Prompt, tested with Try prompt
-- **Arena Model Pool:** Admins hand-pick OpenRouter models
+- **Arena Model Pool:** Each Arena Challenge has its own; admins hand-pick its OpenRouter models (at least two when creating it) and can add or remove them while it is Live
 - **Battles:** Two anonymous models translate a signed-in user's text; one Vote, then the reveal
 - **Limits:** One Open Battle per user and a Daily Battle Limit
 - **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
@@ -403,11 +405,12 @@ Once the server is running, access the interactive API documentation:
 **Arena**
 
 - `GET /arena/challenges` - List Arena Challenges (admins create, rename, close and delete them)
+- `GET /arena/challenges/{id}/models` - An Arena Challenge's Arena Model Pool (admin; `POST` adds, `DELETE /{model_id}` removes, `GET /openrouter` lists OpenRouter's models against it)
 - `GET /arena/challenges/{id}/leaderboard` - Arena Leaderboard of an Arena Challenge
 - `POST /arena/battles` - Start a Battle (signed in)
 - `GET /arena/battles/{id}` - Read a Battle
 - `POST /arena/battles/{id}/vote` - Vote on a Battle
-- `GET /arena/models` - Arena Model Pool (admin)
+- `GET /arena/models/openrouter` - OpenRouter's text models, for Try prompt and a new Arena Challenge (admin; `PATCH /arena/models/{model_id}` renames an Arena Model)
 
 **Tools**
 

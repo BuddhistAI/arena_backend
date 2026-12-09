@@ -4,7 +4,7 @@ in or not.
 """
 
 from test_arena_challenges import arena_challenge, create_arena_challenge  # noqa: F401
-from test_battle_start import POOL, add_to_pool, pool  # noqa: F401
+from test_battle_start import POOL, add_to_pool, pool, remove_from_pool  # noqa: F401
 from test_battle_vote import CLAUDE, GPT, ready_battle, set_rating, vote_for
 
 
@@ -48,20 +48,19 @@ def test_arena_models_with_no_votes_in_the_arena_challenge_are_not_listed(
     client, model_gateway, pool, arena_challenge, user_headers, admin_headers, battle_worker
 ):
     voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
-    add_to_pool(client, model_gateway, admin_headers, {GEMINI: "Google: Gemini 3 Pro"})
+    add_to_pool(client, model_gateway, admin_headers, arena_challenge["id"], {GEMINI: "Google: Gemini 3 Pro"})
 
     listed = [entry["arena_model_id"] for entry in leaderboard(client, arena_challenge["id"])]
 
     assert listed == [GPT, CLAUDE]
 
 
-def test_disabled_arena_models_stay_on_the_leaderboard(
+def test_arena_models_removed_from_the_pool_stay_on_the_leaderboard(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker
 ):
     voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
 
-    disabled = client.patch(f"/arena/models/{GPT}", json={"enabled": False}, headers=admin_headers)
-    assert disabled.status_code == 200, disabled.text
+    remove_from_pool(client, admin_headers, arena_challenge["id"], GPT)
 
     assert leaderboard(client, arena_challenge["id"])[0] == {
         "arena_model_id": GPT,
@@ -69,6 +68,19 @@ def test_disabled_arena_models_stay_on_the_leaderboard(
         "rating": 1016.0,
         "vote_count": 1,
     }
+
+
+def test_an_arena_model_added_back_to_the_pool_keeps_its_rating(
+    client, model_gateway, pool, arena_challenge, user_headers, admin_headers, battle_worker
+):
+    voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
+    remove_from_pool(client, admin_headers, arena_challenge["id"], GPT)
+    add_to_pool(client, model_gateway, admin_headers, arena_challenge["id"], {GPT: POOL[GPT]})
+
+    voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
+
+    # 1016 beats 1000 again (expected 0.523): 1016 -> 1031.26.
+    assert standings(client, arena_challenge["id"]) == {GPT: (1031.26, 2), CLAUDE: (1000.0, 2)}
 
 
 def test_ratings_of_one_arena_challenge_never_appear_on_another_s_leaderboard(

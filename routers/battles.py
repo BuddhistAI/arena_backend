@@ -77,7 +77,7 @@ def _refusal(exc: Exception) -> HTTPException:
     if isinstance(exc, battles.NotEnoughArenaModels):
         return HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The Arena needs at least two enabled Arena Models to start a Battle.",
+            detail="This Arena Challenge needs at least two Arena Models in its Arena Model Pool to start a Battle.",
         )
     raise TypeError(f"not a start refusal: {exc!r}")
 
@@ -110,7 +110,10 @@ def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency
             "description": "The user has reached the Daily Battle Limit; the body also carries `limit`, "
             "`used` and `resets_at` (the next 00:00 UTC)."
         },
-        503: {"description": "OPENROUTER_API_KEY is not set, or fewer than two Arena Models are enabled."},
+        503: {
+            "description": "OPENROUTER_API_KEY is not set, or the Arena Challenge's Arena Model Pool has fewer "
+            "than two Arena Models."
+        },
     },
 )
 def start_battle(
@@ -122,9 +125,10 @@ def start_battle(
     clock: Annotated[Clock, Depends(get_clock)],
     daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
 ):
-    """Draws two different enabled Arena Models at random as Model A and
-    Model B, stores the Battle ``generating`` and queues it. Generation goes
-    on without this request; poll the Battle until it is ``ready``."""
+    """Draws two different Arena Models at random from the Arena Challenge's
+    Arena Model Pool as Model A and Model B, stores the Battle ``generating``
+    and queues it. Generation goes on without this request; poll the Battle
+    until it is ``ready``."""
     now = clock()
     try:
         battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)

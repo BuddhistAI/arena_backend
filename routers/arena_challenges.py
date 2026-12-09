@@ -18,6 +18,7 @@ from ports.model_gateway import (
     ModelGatewayTimeout,
     get_model_gateway,
 )
+from routers.arena_models import gateway_failed
 from schemas.arena_challenges import (
     ArenaChallengeCreate,
     ArenaChallengeRead,
@@ -25,7 +26,7 @@ from schemas.arena_challenges import (
     TryPrompt,
     TryPromptRead,
 )
-from service import arena_challenges
+from service import arena_challenges, arena_model_pool
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 
@@ -34,7 +35,7 @@ NOT_ADMIN = {403: {"description": "The signed-in user is not an admin."}}
 NOT_FOUND = {404: {"description": "No Arena Challenge has this id."}}
 
 
-def _arena_challenge_or_404(
+def arena_challenge_or_404(
     db: db_dependency,
     arena_challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
 ) -> ArenaChallenge:
@@ -54,17 +55,36 @@ def list_arena_challenges(db: db_dependency):
     "",
     response_model=ArenaChallengeRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Create an Arena Challenge, Live at once (admin)",
-    responses=NOT_ADMIN,
+    summary="Create an Arena Challenge, Live at once, with its starting Arena Model Pool (admin)",
+    responses={
+        **NOT_ADMIN,
+        400: {"description": "OpenRouter does not list a starting model as a text model that is not :free."},
+        422: {"description": "A field is missing or empty, or fewer than two different starting models."},
+        502: {"description": "OpenRouter failed."},
+        503: {"description": "OPENROUTER_API_KEY is not set."},
+    },
 )
 def create_arena_challenge(
     fields: ArenaChallengeCreate,
     db: db_dependency,
     admin: User = Depends(require_signed_in_admin),
+    gateway: ModelGateway = Depends(get_model_gateway),
     clock: Clock = Depends(get_clock),
 ):
-    """The languages and the Arena Prompt can never be changed afterwards."""
-    return arena_challenges.create(db, fields, admin, clock())
+    """The languages and the Arena Prompt can never be changed afterwards.
+    The starting models become its Arena Model Pool; nothing is stored if
+    OpenRouter does not offer any one of them."""
+    try:
+        return arena_challenges.create(db, gateway, fields, admin, clock())
+    except arena_model_pool.ModelNotOffered as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="OpenRouter does not list "
+            + ", ".join(exc.model_ids)
+            + " as a text model that can join an Arena Model Pool.",
+        ) from None
+    except ModelGatewayError as exc:
+        raise gateway_failed(exc) from None
 
 
 @router.post(
@@ -106,7 +126,7 @@ def rename_arena_challenge(
     change: ArenaChallengeRename,
     db: db_dependency,
     admin: User = Depends(require_signed_in_admin),
-    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
 ):
     """Only the name changes. The Arena Prompt, the languages and the status
     are refused (ADR 0002); Close has its own route."""
@@ -122,7 +142,7 @@ def rename_arena_challenge(
 def close_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_signed_in_admin),
-    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
     clock: Clock = Depends(get_clock),
 ):
     """A Closed Arena Challenge accepts no new Battles and keeps its Arena
@@ -142,7 +162,7 @@ def close_arena_challenge(
 def delete_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_signed_in_admin),
-    arena_challenge: ArenaChallenge = Depends(_arena_challenge_or_404),
+    arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
 ):
     """Only while it has no Battles, so Votes and Ratings never vanish."""
     try:
