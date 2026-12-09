@@ -36,3 +36,9 @@ class ScorerRead(BaseModel):
     parameter_schema: Dict[str, Any]
     display_format: DisplayFormat
     public_summary: List[PublicSummaryEntry]
+    input_schema: Dict[str, Any]
+    """JSON Schema of one Input value."""
+    reference_schema: Dict[str, Any]
+    """JSON Schema of one Reference value."""
+    prediction_schema: Dict[str, Any]
+    """JSON Schema of one Prediction value."""

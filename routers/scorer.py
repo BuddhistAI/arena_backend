@@ -1,10 +1,9 @@
-"""List Scorers: what the challenge form's Scorer dropdown is filled from."""
+"""List Scorers: what the challenge form's Scorer dropdown and the public Docs page are filled from."""
 
 from typing import List
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 
-from auth import get_current_active_user
 from schemas.scorer import ScorerRead
 from service import scorer_catalogue
 
@@ -15,9 +14,9 @@ router = APIRouter(prefix="/scorers", tags=["scorers"])
     "",
     response_model=List[ScorerRead],
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(get_current_active_user)],
 )
 def list_scorers():
     """Every Scorer with its name, label, Direction, parameter JSON schema (with defaults),
-    Headline Metric display format and Public Summary declaration."""
+    Headline Metric display format, Public Summary declaration and the JSON schemas of one
+    Input, Reference and Prediction value. Public: no sign-in needed."""
     return scorer_catalogue.list_scorers()

@@ -174,7 +174,6 @@ The API will be available at:
 - **API Base URL:** http://localhost:8000
 - **Interactive Docs (Swagger):** http://localhost:8000/docs
 - **Alternative Docs (ReDoc):** http://localhost:8000/redoc
-- **API Documentation:** http://localhost:8000/documentation
 
 ### Production Mode
 
@@ -243,11 +242,6 @@ backend/
 │   ├── model_gateway.py       # Model gateway port and its in-memory fake
 │   ├── openrouter_model_gateway.py  # The model gateway on OpenRouter
 │   └── ...                    # Other ports
-├── templates/                  # HTML templates
-│   └── documentation.html     # API documentation page
-├── samples/                    # Sample JSON files
-│   ├── ocr challenge.json
-│   └── ocr submission.json
 ├── main.py                     # FastAPI application entry point
 ├── database.py                 # Database configuration
 ├── auth.py                     # Auth0 JWT authentication
