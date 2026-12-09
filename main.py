@@ -1,8 +1,7 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.security import HTTPBearer
 from fastapi.openapi.utils import get_openapi
-from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, FileResponse,RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi import Request
 
 from database import create_table
@@ -40,9 +39,6 @@ from routers import battle_oversight
 from routers import arena_leaderboard
 from ports.model_gateway import ModelGatewayNotConfigured
 from service.arena_challenges import ArenaChallengeNotFound
-
-# Templates setup
-templates = Jinja2Templates(directory="templates")
 
 # Auth0 configuration
 AUTH0_DOMAIN = os.getenv("AUTH0_DOMAIN")
@@ -149,33 +145,6 @@ app.add_middleware(
 async def root():
     """Redirect to API docs"""
     return RedirectResponse(url="/docs")
-
-
-@app.get("/documentation", response_class=HTMLResponse)
-async def documentation(request: Request):
-    """API Documentation with examples and specifications"""
-    return templates.TemplateResponse("documentation.html", {"request": request})
-
-
-@app.get("/documentation/samples/{filename}")
-async def download_sample(filename: str):
-    """Download sample JSON files"""
-    allowed_files = ["ocr challenge.json", "ocr submission.json"]
-    
-    if filename not in allowed_files:
-        raise HTTPException(status_code=404, detail="File not found")
-    
-    file_path = f"samples/{filename}"
-    
-    try:
-        return FileResponse(
-            path=file_path,
-            filename=filename,
-            media_type="application/json"
-        )
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Sample file not found")
-
 
 
 app.include_router(user.router)

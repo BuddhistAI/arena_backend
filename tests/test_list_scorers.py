@@ -1,4 +1,4 @@
-"""List Scorers: any signed-in user sees every Scorer buddhist-eval registers."""
+"""List Scorers: anyone, signed in or not, sees every Scorer buddhist-eval registers."""
 
 
 def _scorers_by_name(response):
@@ -32,10 +32,28 @@ def test_each_scorer_lists_its_parameters_with_defaults(client, user_headers):
     assert scorers["mcq_accuracy"]["parameter_schema"]["properties"] == {}
 
 
-def test_listing_scorers_requires_sign_in(client):
-    response = client.get("/scorers")
+def test_anyone_can_list_scorers_without_signing_in(client, user_headers):
+    """The Docs page lists Scorers to visitors who are not signed in, and they
+    see exactly what a signed-in user sees."""
+    anonymous = client.get("/scorers")
 
-    assert response.status_code in (401, 403)
+    assert anonymous.status_code == 200, anonymous.text
+    assert anonymous.json() == client.get("/scorers", headers=user_headers).json()
+
+
+def test_each_scorer_describes_its_input_reference_and_prediction(client):
+    """Each Scorer gives the JSON Schema of one Input, Reference and Prediction
+    value, so the Docs page can show the shape a Predictions File must have."""
+    scorers = _scorers_by_name(client.get("/scorers"))
+
+    for name, scorer in scorers.items():
+        for field in ("input_schema", "reference_schema", "prediction_schema"):
+            assert isinstance(scorer[field], dict), (name, field)
+    assert scorers["cer"]["prediction_schema"] == {"type": "string"}
+    span = scorers["span_f1"]["prediction_schema"]
+    assert span["type"] == "array"
+    assert set(span["items"]["properties"]) == {"start", "end", "tag"}
+    assert scorers["gemba_da"]["input_schema"]["type"] == "string"
 
 
 def test_each_scorer_says_how_its_headline_metric_is_displayed(client, user_headers):
