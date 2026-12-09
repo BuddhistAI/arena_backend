@@ -1,5 +1,6 @@
-"""Arena Challenges of the Zero-shot Arena: create, list, rename, Close,
-delete, and Try prompt (see GLOSSARY.md, RFC 4).
+"""Arena Challenges of the Zero-shot Arena: create (with its starting Arena
+Model Pool), list, rename, Close, delete, and Try prompt (see GLOSSARY.md,
+RFC 4).
 
 This module owns the rule that an Arena Challenge's Arena Prompt and languages
 never change (ADR 0002): nothing here writes them after ``create``.
@@ -17,6 +18,7 @@ from models.user import User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from schemas.arena_challenges import ArenaChallengeCreate
+from service import arena_model_pool
 
 
 class ArenaChallengeNotFound(Exception):
@@ -33,18 +35,32 @@ class HasBattles(Exception):
     Ratings."""
 
 
-def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: datetime.datetime) -> ArenaChallenge:
-    """Store a new Arena Challenge, Live at once.
+def create(
+    db: Session,
+    gateway: ModelGateway,
+    fields: ArenaChallengeCreate,
+    creator: User,
+    now: datetime.datetime,
+) -> ArenaChallenge:
+    """Store a new Arena Challenge, Live at once, with its starting models as
+    its Arena Model Pool, so Battles can start in it straight away.
 
     Args:
-        db: The session; committed here.
-        fields: Name, languages and Arena Prompt.
+        db: The session; committed here. Nothing is stored on refusal.
+        gateway: OpenRouter, asked once whether it offers every starting model.
+        fields: Name, languages, Arena Prompt and starting models.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
 
     Returns:
         The stored Arena Challenge.
+
+    Raises:
+        arena_model_pool.ModelNotOffered: naming every starting model OpenRouter
+            does not offer as a text model that is not a ``:free`` variant.
+        ModelGatewayError: OpenRouter could not be asked.
     """
+    starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
     arena_challenge = ArenaChallenge(
         name=fields.name,
         source_language=fields.source_language,
@@ -54,8 +70,14 @@ def create(db: Session, fields: ArenaChallengeCreate, creator: User, now: dateti
         created_by=creator.id,
         created_at=now,
     )
-    db.add(arena_challenge)
-    db.commit()
+    try:
+        db.add(arena_challenge)
+        db.flush()
+        arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(arena_challenge)
     return arena_challenge
 

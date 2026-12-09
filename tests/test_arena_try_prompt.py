@@ -53,6 +53,18 @@ def test_admin_sees_the_models_output_and_usage(client, model_gateway, admin_hea
     }
 
 
+def test_any_openrouter_text_model_can_be_tried_even_in_no_arena_model_pool(client, db, model_gateway, admin_headers):
+    """The Arena Challenge, and so its pool, does not exist yet while its
+    Arena Prompt is being written."""
+    from models import ArenaModel
+
+    response = try_prompt(client, admin_headers, model_id="x-ai/grok-4")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["output"] == f"x-ai/grok-4 translation of: {TEXT}"
+    assert db.query(ArenaModel).count() == 0
+
+
 def test_the_prompt_is_the_system_message_and_the_text_the_user_message_under_the_arena_settings(
     client, model_gateway, admin_headers
 ):

@@ -286,12 +286,15 @@ def test_launch_leaves_the_challenges_tables_untouched(before_launch, alembic_cf
 
 @pytest.mark.parametrize("table", ["arena_challenge", "battle", "arena_rating", "arena_model"])
 def test_after_launch_the_arena_tables_match_the_models(before_launch, alembic_cfg, table):
+    """Compared at head: the per-Arena Challenge pool migration after launch
+    dropped ``arena_model.enabled``."""
+    from alembic import command
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
 
     import database
 
-    _upgrade(alembic_cfg)
+    command.upgrade(alembic_cfg, "head")
 
     with database.engine.connect() as conn:
         diffs = compare_metadata(MigrationContext.configure(conn), database.Base.metadata)

@@ -1,5 +1,6 @@
 """Starting a Battle: a signed-in user picks a Live Arena Challenge and enters
-a text; two different enabled Arena Models translate it with the Arena Prompt
+a text; two different Arena Models from that Arena Challenge's Arena Model
+Pool translate it with the Arena Prompt
 and nothing else. The start answers 202 at once; the Battle generation worker
 (drained by the test) runs both sides and sets the Battle to ready.
 
@@ -11,28 +12,38 @@ from decimal import Decimal
 import pytest
 
 from ports.model_gateway import GENERATION_SETTINGS, Usage
-from test_arena_challenges import PROMPT, arena_challenge  # noqa: F401
-from test_arena_model_pool import openrouter_model, openrouter_not_configured  # noqa: F401
+from test_arena_challenges import (  # noqa: F401  (arena_challenge is a fixture)
+    PROMPT,
+    STARTING_POOL,
+    arena_challenge,
+    create_arena_challenge,
+    openrouter_lists,
+)
+from test_arena_model_pool import openrouter_not_configured  # noqa: F401
 
-POOL = {
-    "openai/gpt-5": "OpenAI: GPT-5",
-    "anthropic/claude-sonnet-4.5": "Anthropic: Claude Sonnet 4.5",
-}
+POOL = STARTING_POOL
 TEXT = "བྱང་ཆུབ་སེམས་དཔའ།"
 
 
-def add_to_pool(client, model_gateway, admin_headers, models):
-    """Put ``models`` ({id: OpenRouter name}) in the Arena Model Pool, enabled."""
-    model_gateway.models = model_gateway.models + [openrouter_model(i, name) for i, name in models.items()]
+def add_to_pool(client, model_gateway, admin_headers, arena_challenge_id, models):
+    """Put ``models`` ({id: OpenRouter name}) in the Arena Challenge's Arena
+    Model Pool."""
+    openrouter_lists(model_gateway, models)
     for model_id in models:
-        response = client.post("/arena/models", json={"id": model_id}, headers=admin_headers)
+        response = client.post(
+            f"/arena/challenges/{arena_challenge_id}/models", json={"id": model_id}, headers=admin_headers
+        )
         assert response.status_code == 201, response.text
 
 
+def remove_from_pool(client, admin_headers, arena_challenge_id, model_id):
+    response = client.delete(f"/arena/challenges/{arena_challenge_id}/models/{model_id}", headers=admin_headers)
+    assert response.status_code == 204, response.text
+
+
 @pytest.fixture
-def pool(client, model_gateway, admin_headers):
-    """Two enabled Arena Models."""
-    add_to_pool(client, model_gateway, admin_headers, POOL)
+def pool(arena_challenge):
+    """The two Arena Models in ``arena_challenge``'s Arena Model Pool."""
     return POOL
 
 
@@ -251,23 +262,27 @@ def test_without_the_openrouter_key_earlier_refusals_still_come_first(
     assert response.status_code == expected, response.text
 
 
-def test_with_fewer_than_two_enabled_arena_models_a_start_answers_503(
+def test_with_fewer_than_two_arena_models_in_its_pool_a_start_answers_503(
     client, pool, arena_challenge, user_headers, admin_headers, battle_queue
 ):
-    client.patch("/arena/models/openai/gpt-5", json={"enabled": False}, headers=admin_headers)
+    remove_from_pool(client, admin_headers, arena_challenge["id"], "openai/gpt-5")
 
     response = start_battle(client, user_headers, arena_challenge["id"])
 
     assert response.status_code == 503, response.text
-    assert "two enabled Arena Models" in response.json()["detail"]
+    assert "two Arena Models in its Arena Model Pool" in response.json()["detail"]
     assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue)
 
 
-def test_two_different_enabled_arena_models_are_drawn_in_random_order(
+def test_two_different_arena_models_from_its_own_pool_are_drawn_in_random_order(
     client, pool, model_gateway, arena_challenge, make_user, headers_for, admin_headers
 ):
-    add_to_pool(client, model_gateway, admin_headers, {"google/gemini-3-pro": "Google: Gemini 3 Pro"})
-    client.patch("/arena/models/google/gemini-3-pro", json={"enabled": False}, headers=admin_headers)
+    add_to_pool(client, model_gateway, admin_headers, arena_challenge["id"], {"google/gemini-3-pro": "Gemini"})
+    remove_from_pool(client, admin_headers, arena_challenge["id"], "google/gemini-3-pro")
+    openrouter_lists(model_gateway, {"x-ai/grok-4": "Grok 4"})
+    create_arena_challenge(
+        client, admin_headers, name="Tibetan to Chinese", model_ids=["google/gemini-3-pro", "x-ai/grok-4"]
+    )
 
     pairs = []
     for _ in range(24):

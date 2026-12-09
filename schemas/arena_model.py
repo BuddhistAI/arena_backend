@@ -17,7 +17,7 @@ def price_per_million(price_per_token: Decimal) -> Optional[str]:
 
 
 class OpenRouterModelRead(BaseModel):
-    """A model OpenRouter lists that an admin can add to the Arena Model Pool."""
+    """A text model OpenRouter lists that can join an Arena Model Pool."""
 
     id: str = Field(..., description="OpenRouter's model id, e.g. anthropic/claude-sonnet-4.5")
     name: str = Field(..., description="OpenRouter's name for the model")
@@ -28,45 +28,76 @@ class OpenRouterModelRead(BaseModel):
     completion_price_per_million: Optional[str] = Field(
         ..., description="USD per million completion tokens, as a decimal; null when the price varies per request"
     )
-    in_pool: bool = Field(..., description="Whether the model is already in the Arena Model Pool")
 
-
-class ArenaModelCreate(BaseModel):
-    id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
-
-
-class ArenaModelUpdate(BaseModel):
-    """What an admin can change about an Arena Model. Fields left out stay
-    as they are."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    display_name: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]] = Field(
-        None, description="Name shown on the Arena Leaderboard"
-    )
-    enabled: Optional[bool] = Field(None, description="Whether new Battles can draw the model")
-
-
-class ArenaModelRead(BaseModel):
-    """An Arena Model in the Arena Model Pool."""
-
-    id: str = Field(..., description="OpenRouter's model id")
-    display_name: str = Field(..., description="Name shown on the Arena Leaderboard")
-    enabled: bool = Field(..., description="Whether new Battles can draw the model")
-    added_by: str = Field(..., description="Id of the admin who added the model")
-    created_at: datetime.datetime
-    updated_at: datetime.datetime
-
-    class Config:
-        from_attributes = True
+    @classmethod
+    def from_model(cls, model, **extra) -> "OpenRouterModelRead":
+        return cls(
+            id=model.id,
+            name=model.name,
+            released_at=model.released_at,
+            prompt_price_per_million=price_per_million(model.prompt_price),
+            completion_price_per_million=price_per_million(model.completion_price),
+            **extra,
+        )
 
 
 class OpenRouterListRead(BaseModel):
     """OpenRouter's text models that are not ``:free`` variants, newest
-    first, and, from the same fetch, the pool entries OpenRouter no longer
-    lists."""
+    first."""
 
     models: List[OpenRouterModelRead]
-    removed_by_openrouter: List[ArenaModelRead] = Field(
-        ..., description="Arena Models OpenRouter no longer lists, by display name; an admin decides what to do"
+
+
+class OpenRouterPoolModelRead(OpenRouterModelRead):
+    """A model OpenRouter lists, read against one Arena Challenge's pool."""
+
+    in_pool: bool = Field(..., description="Whether the model is already in this Arena Challenge's pool")
+
+
+class ArenaModelAdd(BaseModel):
+    id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
+
+
+class ArenaModelRename(BaseModel):
+    """What an admin can change about an Arena Model: its display name, shared
+    by every Arena Model Pool and Arena Leaderboard."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = Field(
+        ..., description="Name shown in the pools and on the Arena Leaderboards"
+    )
+
+
+class ArenaModelRead(BaseModel):
+    """An Arena Model."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str = Field(..., description="OpenRouter's model id")
+    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
+    added_by: str = Field(..., description="Id of the admin who first added the model to a pool")
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
+
+
+class PoolMemberRead(BaseModel):
+    """An Arena Model in one Arena Challenge's Arena Model Pool."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str = Field(..., description="OpenRouter's model id")
+    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
+    added_by: str = Field(..., description="Id of the admin who added it to this pool")
+    added_at: datetime.datetime = Field(..., description="When it joined this pool (UTC)")
+
+
+class OpenRouterPoolListRead(BaseModel):
+    """OpenRouter's text models that are not ``:free`` variants, newest
+    first, each marked in one Arena Challenge's pool or not, and, from the
+    same fetch, that pool's members OpenRouter no longer lists."""
+
+    models: List[OpenRouterPoolModelRead]
+    removed_by_openrouter: List[PoolMemberRead] = Field(
+        ..., description="Pool members OpenRouter no longer lists, by display name; an admin decides what to do"
     )

@@ -2,9 +2,9 @@
 
 import datetime
 import uuid
-from typing import Annotated, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from models.arena_challenge import ArenaChallengeStatus
 from ports.model_gateway import Completion
@@ -12,18 +12,35 @@ from schemas.model_usage import UsageRead
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
+MIN_STARTING_MODELS = 2
+"""A Battle needs two different Arena Models, so a new Arena Challenge
+starts with at least this many in its Arena Model Pool."""
+
 
 class ArenaChallengeCreate(BaseModel):
     """A new Arena Challenge. The languages and the Arena Prompt are fixed
     from here on (ADR 0002)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     name: NonEmpty = Field(..., description="Display name, e.g. 'Tibetan to English'")
     source_language: NonEmpty = Field(..., description="Language code of the input text, e.g. 'bo'")
     target_language: NonEmpty = Field(..., description="Language code of the translations, e.g. 'en'")
     # Not stripped: the Arena Prompt is given to the models exactly as written.
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
+    model_ids: List[NonEmpty] = Field(
+        ...,
+        description=f"OpenRouter ids of at least {MIN_STARTING_MODELS} different text models: the Arena Model "
+        "Pool it starts with",
+    )
+
+    @field_validator("model_ids")
+    @classmethod
+    def _at_least_two_different_models(cls, model_ids: List[str]) -> List[str]:
+        distinct = list(dict.fromkeys(model_ids))
+        if len(distinct) < MIN_STARTING_MODELS:
+            raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
+        return distinct
 
 
 class ArenaChallengeRename(BaseModel):

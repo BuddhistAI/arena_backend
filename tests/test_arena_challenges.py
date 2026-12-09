@@ -1,13 +1,63 @@
 """Arena Challenges: an admin creates one for a language pair with its Arena
-Prompt, and it is Live at once. The admin can rename it, Close it for good, or
-delete it while it has no Battles. The Arena Prompt and the languages never
-change (ADR 0002). Anyone can list the Live and Closed Arena Challenges."""
+Prompt and at least two starting Arena Models from OpenRouter, and it is Live
+at once with those models as its Arena Model Pool. The admin can rename it,
+Close it for good, or delete it while it has no Battles. The Arena Prompt and
+the languages never change (ADR 0002). Anyone can list the Live and Closed
+Arena Challenges.
+
+OpenRouter is the in-memory ``model_gateway``.
+"""
 
 import datetime
+from decimal import Decimal
 
 import pytest
 
+from ports.model_gateway import GatewayModel
+
 PROMPT = "Translate the Tibetan text into English. Answer with the translation only."
+STARTING_POOL = {
+    "openai/gpt-5": "OpenAI: GPT-5",
+    "anthropic/claude-sonnet-4.5": "Anthropic: Claude Sonnet 4.5",
+}
+"""The Arena Models (id: OpenRouter name) a new Arena Challenge starts with,
+unless a test says otherwise."""
+
+
+def openrouter_model(
+    model_id,
+    name=None,
+    released=datetime.datetime(2026, 6, 1),
+    input_modalities=("text",),
+    output_modalities=("text",),
+    prompt_price="0.000003",
+    completion_price="0.000015",
+):
+    """A model as OpenRouter lists it. Prices are USD per token."""
+    return GatewayModel(
+        id=model_id,
+        name=name or model_id,
+        input_modalities=tuple(input_modalities),
+        output_modalities=tuple(output_modalities),
+        prompt_price=Decimal(prompt_price),
+        completion_price=Decimal(completion_price),
+        released_at=released,
+    )
+
+
+def openrouter_lists(model_gateway, models):
+    """Make OpenRouter also list ``models`` ({id: name}) as text models."""
+    listed = {model.id for model in model_gateway.models}
+    model_gateway.models = model_gateway.models + [
+        openrouter_model(model_id, name) for model_id, name in models.items() if model_id not in listed
+    ]
+
+
+@pytest.fixture
+def openrouter(model_gateway):
+    """OpenRouter, listing the starting pool's models."""
+    openrouter_lists(model_gateway, STARTING_POOL)
+    return model_gateway
 
 
 def arena_challenge_fields(**overrides):
@@ -16,6 +66,7 @@ def arena_challenge_fields(**overrides):
         "source_language": "bo",
         "target_language": "en",
         "prompt": PROMPT,
+        "model_ids": list(STARTING_POOL),
     }
     fields.update(overrides)
     return fields
@@ -26,11 +77,20 @@ def create_arena_challenge(client, headers, **overrides):
 
 
 @pytest.fixture
-def arena_challenge(client, admin_headers):
-    """A Live Arena Challenge, as the create endpoint returns it."""
+def arena_challenge(client, admin_headers, model_gateway):
+    """A Live Arena Challenge with ``STARTING_POOL`` as its Arena Model Pool,
+    as the create endpoint returns it. OpenRouter lists those models."""
+    openrouter_lists(model_gateway, STARTING_POOL)
     response = create_arena_challenge(client, admin_headers)
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def pool_of(client, headers, arena_challenge_id):
+    """The Arena Challenge's Arena Model Pool, {model id: entry}."""
+    response = client.get(f"/arena/challenges/{arena_challenge_id}/models", headers=headers)
+    assert response.status_code == 200, response.text
+    return {entry["id"]: entry for entry in response.json()}
 
 
 def listed(client):
@@ -40,7 +100,7 @@ def listed(client):
 
 
 def test_admin_creates_a_live_arena_challenge_with_its_prompt_languages_and_creator(
-    client, make_user, headers_for, clock
+    client, openrouter, make_user, headers_for, clock
 ):
     admin = make_user("admin")
     clock.set(datetime.datetime(2026, 12, 8, 9, 30))
@@ -60,14 +120,38 @@ def test_admin_creates_a_live_arena_challenge_with_its_prompt_languages_and_crea
     assert listed(client)[created["id"]] == created
 
 
-def test_signed_in_non_admin_cannot_create_an_arena_challenge(client, user_headers):
+def test_a_new_arena_challenge_has_its_starting_models_as_its_pool(
+    client, openrouter, make_user, headers_for, clock
+):
+    admin = make_user("admin")
+    clock.set(datetime.datetime(2026, 12, 8, 9, 30))
+
+    created = create_arena_challenge(client, headers_for(admin)).json()
+
+    assert pool_of(client, headers_for(admin), created["id"]) == {
+        "anthropic/claude-sonnet-4.5": {
+            "id": "anthropic/claude-sonnet-4.5",
+            "display_name": "Anthropic: Claude Sonnet 4.5",
+            "added_by": admin.id,
+            "added_at": "2026-12-08T09:30:00",
+        },
+        "openai/gpt-5": {
+            "id": "openai/gpt-5",
+            "display_name": "OpenAI: GPT-5",
+            "added_by": admin.id,
+            "added_at": "2026-12-08T09:30:00",
+        },
+    }
+
+
+def test_signed_in_non_admin_cannot_create_an_arena_challenge(client, openrouter, user_headers):
     response = create_arena_challenge(client, user_headers)
 
     assert response.status_code == 403, response.text
     assert listed(client) == {}
 
 
-def test_anonymous_visitor_cannot_create_an_arena_challenge(client):
+def test_anonymous_visitor_cannot_create_an_arena_challenge(client, openrouter):
     response = create_arena_challenge(client, {})
 
     assert response.status_code in (401, 403), response.text
@@ -75,10 +159,60 @@ def test_anonymous_visitor_cannot_create_an_arena_challenge(client):
 
 
 @pytest.mark.parametrize("field", ["name", "source_language", "target_language", "prompt"])
-def test_an_arena_challenge_needs_every_field(client, admin_headers, field):
+def test_an_arena_challenge_needs_every_field(client, openrouter, admin_headers, field):
     response = create_arena_challenge(client, admin_headers, **{field: "  " if field != "prompt" else ""})
 
     assert response.status_code == 422, response.text
+    assert listed(client) == {}
+
+
+@pytest.mark.parametrize(
+    "model_ids",
+    [[], ["openai/gpt-5"], ["openai/gpt-5", "openai/gpt-5"], ["openai/gpt-5", "  "]],
+)
+def test_an_arena_challenge_needs_at_least_two_different_starting_models(
+    client, openrouter, admin_headers, model_ids
+):
+    response = create_arena_challenge(client, admin_headers, model_ids=model_ids)
+
+    assert response.status_code == 422, response.text
+    assert listed(client) == {}
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        "anthropic/claude-sonnet-4.6",  # not listed by OpenRouter
+        "google/gemini-2.5-flash-image",  # returns images
+        "meta-llama/llama-3.3-70b-instruct:free",  # a :free variant
+    ],
+)
+def test_creating_with_a_starting_model_openrouter_does_not_offer_stores_nothing(
+    client, openrouter, admin_headers, db, refused
+):
+    from models import ArenaModel
+
+    openrouter.models = openrouter.models + [
+        openrouter_model("google/gemini-2.5-flash-image", output_modalities=("image", "text")),
+        openrouter_model("meta-llama/llama-3.3-70b-instruct:free"),
+    ]
+
+    response = create_arena_challenge(client, admin_headers, model_ids=["openai/gpt-5", refused])
+
+    assert response.status_code == 400, response.text
+    assert refused in response.json()["detail"]
+    assert "openai/gpt-5" not in response.json()["detail"]
+    assert listed(client) == {}
+    assert db.query(ArenaModel).count() == 0
+
+
+def test_creating_answers_502_and_stores_nothing_when_openrouter_fails(client, openrouter, admin_headers):
+    openrouter.fail_next(1, "OpenRouter answered 500 to GET /models")
+
+    response = create_arena_challenge(client, admin_headers)
+
+    assert response.status_code == 502, response.text
+    assert "OpenRouter answered 500" in response.json()["detail"]
     assert listed(client) == {}
 
 

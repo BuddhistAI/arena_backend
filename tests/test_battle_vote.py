@@ -13,7 +13,15 @@ from sqlalchemy import text
 
 from models.rating import Rating
 from test_arena_challenges import arena_challenge  # noqa: F401
-from test_battle_start import POOL, TEXT, add_to_pool, pool, read_battle, start_battle  # noqa: F401
+from test_battle_start import (  # noqa: F401  (pool is a fixture)
+    POOL,
+    TEXT,
+    add_to_pool,
+    pool,
+    read_battle,
+    remove_from_pool,
+    start_battle,
+)
 
 
 def ready_battle(client, headers, arena_challenge_id, battle_worker):
@@ -235,8 +243,8 @@ def test_two_votes_at_once_that_share_an_arena_model_both_count(
     set_rating(db, arena_challenge["id"], GPT, 1100.0, 4)
     first, second = make_user(), make_user()
     gpt_vs_claude = ready_battle(client, headers_for(first), arena_challenge["id"], battle_worker)
-    add_to_pool(client, model_gateway, admin_headers, {GEMINI: "Google: Gemini 3 Pro"})
-    client.patch(f"/arena/models/{CLAUDE}", json={"enabled": False}, headers=admin_headers)
+    add_to_pool(client, model_gateway, admin_headers, arena_challenge["id"], {GEMINI: "Google: Gemini 3 Pro"})
+    remove_from_pool(client, admin_headers, arena_challenge["id"], CLAUDE)
     gpt_vs_gemini = ready_battle(client, headers_for(second), arena_challenge["id"], battle_worker)
     gpt_wins = {}
     for battle_id in (gpt_vs_claude, gpt_vs_gemini):
@@ -271,11 +279,11 @@ def test_two_votes_at_once_that_share_an_arena_model_both_count(
     }
 
 
-def test_a_vote_counts_when_one_of_its_arena_models_was_disabled_meanwhile(
+def test_a_vote_counts_when_one_of_its_arena_models_was_removed_from_the_pool_meanwhile(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker, db
 ):
     battle_id = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
-    client.patch(f"/arena/models/{GPT}", json={"enabled": False}, headers=admin_headers)
+    remove_from_pool(client, admin_headers, arena_challenge["id"], GPT)
 
     response = vote_for(client, user_headers, admin_headers, battle_id, "gpt")
 
