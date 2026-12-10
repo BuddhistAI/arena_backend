@@ -1,5 +1,7 @@
-"""Arena Models: ``/arena/models``. OpenRouter's live list of models that can
-join an Arena Model Pool (or run in Try prompt), and renaming an Arena Model.
+"""Arena Models: ``/arena/models``. The live list of models that can join an
+Arena Model Pool (or run in Try prompt), from OpenRouter and the inference
+providers configured besides it, and renaming an Arena Model. The routes keep
+their ``/openrouter`` paths.
 Each Arena Challenge's pool has its own routes (``routers/arena_model_pool.py``).
 
 Model ids contain ``/``, so routes that take one use a ``:path`` parameter.
@@ -25,14 +27,15 @@ gateway_dependency = Annotated[ModelGateway, Depends(get_model_gateway)]
 
 
 def gateway_failed(exc: ModelGatewayError) -> HTTPException:
-    return HTTPException(status.HTTP_502_BAD_GATEWAY, detail=f"OpenRouter failed: {exc}")
+    return HTTPException(status.HTTP_502_BAD_GATEWAY, detail=f"An inference provider failed: {exc}")
 
 
 @router.get("/openrouter", response_model=OpenRouterListRead)
 def list_openrouter_models(_admin: admin_dependency, gateway: gateway_dependency):
-    """OpenRouter's text models that are not ``:free`` variants, newest
-    first, fetched live on every call: what Try prompt and a new Arena
-    Challenge's starting pool can pick from."""
+    """The text models OpenRouter and the configured inference providers
+    list that are not ``:free`` variants, newest first, fetched live on
+    every call: what Try prompt and a new Arena Challenge's starting pool
+    can pick from."""
     try:
         models = arena_model_pool.offered_models(gateway)
     except ModelGatewayError as exc:

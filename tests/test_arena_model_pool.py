@@ -265,11 +265,14 @@ def test_anonymous_callers_are_asked_to_sign_in_on_every_pool_endpoint(
 
 
 @pytest.fixture
-def openrouter_not_configured(app, client, monkeypatch):
-    """The real gateway, with no ``OPENROUTER_API_KEY`` in the environment."""
+def no_inference_provider_configured(app, client, monkeypatch):
+    """The real gateway, with no inference provider's key in the
+    environment: neither ``OPENROUTER_API_KEY`` nor any configured
+    provider."""
     from ports import model_gateway
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("ARENA_MODEL_PROVIDERS", raising=False)
     model_gateway._model_gateway_from_env.cache_clear()
     app.dependency_overrides.pop(model_gateway.get_model_gateway)
     yield
@@ -288,8 +291,8 @@ def gateway_endpoints(arena_challenge_id):
 
 
 @pytest.mark.parametrize("endpoint", range(4))
-def test_listing_adding_and_creating_answer_503_without_an_openrouter_key(
-    client, arena_challenge, openrouter_not_configured, admin_headers, endpoint
+def test_listing_adding_and_creating_answer_503_without_any_inference_provider_key(
+    client, arena_challenge, no_inference_provider_configured, admin_headers, endpoint
 ):
     before = pool_of(client, admin_headers, arena_challenge["id"])
     method, path, body = gateway_endpoints(arena_challenge["id"])[endpoint]
@@ -297,13 +300,13 @@ def test_listing_adding_and_creating_answer_503_without_an_openrouter_key(
     response = client.request(method, path, json=body, headers=admin_headers)
 
     assert response.status_code == 503
-    assert "OPENROUTER_API_KEY" in response.json()["detail"]
+    assert "no inference provider configured" in response.json()["detail"]
     assert pool_of(client, admin_headers, arena_challenge["id"]) == before
     assert len(client.get("/arena/challenges").json()) == 1
 
 
-def test_the_pool_can_be_read_and_changed_without_an_openrouter_key(
-    client, arena_challenge, openrouter_not_configured, admin_headers
+def test_the_pool_can_be_read_and_changed_without_any_inference_provider_key(
+    client, arena_challenge, no_inference_provider_configured, admin_headers
 ):
     removed = client.delete(f"{pool_path(arena_challenge['id'])}/{GPT}", headers=admin_headers)
     renamed = client.patch(f"/arena/models/{CLAUDE}", json={"display_name": "Claude"}, headers=admin_headers)

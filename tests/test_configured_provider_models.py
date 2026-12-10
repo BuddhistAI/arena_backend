@@ -129,3 +129,105 @@ def test_a_battle_that_draws_monlam_melong_records_its_usage_with_provider_monla
         "served_model": "melong-2.8",
         "provider": "Monlam",
     }
+
+
+def test_a_battle_drawing_a_model_whose_provider_has_no_key_fails_and_the_worker_goes_on(
+    client, arena_challenge, monlam, user_headers, admin_headers, battle_queue
+):
+    import database
+    from battle_worker import BattleWorker
+    from ports.routing_model_gateway import RoutingModelGateway
+    from test_routing_model_gateway import FakeSession, environment_without
+
+    client.post(f"/arena/challenges/{arena_challenge['id']}/models", json={"id": MELONG}, headers=admin_headers)
+    remove_from_pool(client, admin_headers, arena_challenge["id"], "anthropic/claude-sonnet-4.5")
+    # The server's gateway: OpenRouter has a key, Monlam doesn't.
+    production = RoutingModelGateway.from_env(environment_without("MONLAM_API_KEY"), session=FakeSession())
+    worker = BattleWorker(battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=production)
+
+    failed = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    worker.drain()
+    client.post(
+        f"/arena/challenges/{arena_challenge['id']}/models",
+        json={"id": "anthropic/claude-sonnet-4.5"},
+        headers=admin_headers,
+    )
+    remove_from_pool(client, admin_headers, arena_challenge["id"], MELONG)
+    ready = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    worker.drain()
+
+    battle = read_battle(client, admin_headers, failed)
+    assert battle["status"] == "failed"
+    assert "MONLAM_API_KEY is not set" in battle["error_message"]
+    assert read_battle(client, admin_headers, ready)["status"] == "ready"
+
+
+def test_removed_by_openrouter_holds_the_pool_members_no_configured_provider_lists(
+    client, arena_challenge, monlam, admin_headers
+):
+    client.post(f"/arena/challenges/{arena_challenge['id']}/models", json={"id": MELONG}, headers=admin_headers)
+    # OpenRouter stops listing GPT-5; Monlam still lists Melong.
+    monlam.models = [model for model in monlam.models if model.id != "openai/gpt-5"]
+
+    listing = client.get(f"/arena/challenges/{arena_challenge['id']}/models/openrouter", headers=admin_headers)
+
+    assert [member["id"] for member in listing.json()["removed_by_openrouter"]] == ["openai/gpt-5"]
+
+
+def test_a_monlam_model_no_longer_listed_by_any_provider_is_removed_by_openrouter(
+    client, arena_challenge, monlam, admin_headers
+):
+    client.post(f"/arena/challenges/{arena_challenge['id']}/models", json={"id": MELONG}, headers=admin_headers)
+    # Monlam's key was taken away, so the gateway lists only OpenRouter's models.
+    monlam.models = [model for model in monlam.models if model.id != MELONG]
+
+    listing = client.get(f"/arena/challenges/{arena_challenge['id']}/models/openrouter", headers=admin_headers)
+
+    assert [member["id"] for member in listing.json()["removed_by_openrouter"]] == [MELONG]
+
+
+def test_adding_a_model_no_inference_provider_lists_answers_400_saying_so(
+    client, arena_challenge, monlam, admin_headers
+):
+    response = client.post(
+        f"/arena/challenges/{arena_challenge['id']}/models", json={"id": "monlam/melong-3"}, headers=admin_headers
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "No inference provider lists monlam/melong-3 as a text model that can join an Arena Model Pool."
+    )
+
+
+def test_a_starting_model_no_inference_provider_lists_answers_400_saying_so(client, monlam, admin_headers):
+    openrouter_lists(monlam, STARTING_POOL)
+
+    response = create_arena_challenge(client, admin_headers, model_ids=["openai/gpt-5", "monlam/melong-3"])
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "No inference provider lists monlam/melong-3 as a text model that can join an Arena Model Pool."
+    )
+
+
+def test_a_failed_model_list_answers_502_naming_the_inference_provider_that_failed(client, monlam, admin_headers):
+    monlam.fail_next(1, "OpenRouter answered 500 to GET /models")
+
+    response = client.get("/arena/models/openrouter", headers=admin_headers)
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "An inference provider failed: OpenRouter answered 500 to GET /models"
+
+
+def test_the_api_docs_speak_of_inference_providers_where_not_only_openrouter_is_meant(client):
+    docs = client.get("/openapi.json").json()
+    add = docs["paths"]["/arena/challenges/{arena_challenge_id}/models"]["post"]["responses"]
+    create = docs["paths"]["/arena/challenges"]["post"]["responses"]
+    schemas = docs["components"]["schemas"]
+
+    for responses in (add, create):
+        for status in ("400", "502", "503"):
+            assert "inference provider" in responses[status]["description"], (status, responses[status])
+    removed = schemas["OpenRouterPoolListRead"]["properties"]["removed_by_openrouter"]
+    assert "inference provider" in removed["description"]
+    assert "OpenRouter" not in schemas["ArenaModelAdd"]["properties"]["id"]["description"]

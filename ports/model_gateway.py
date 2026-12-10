@@ -17,11 +17,13 @@ Operations:
 
 In production ``get_model_gateway`` returns ``RoutingModelGateway``,
 configured from the environment: it sends each call to the configured
-provider that lists the id, and any other id to OpenRouter. Without
-``OPENROUTER_API_KEY`` it raises ``ModelGatewayNotConfigured``, which
-``main.py`` answers with 503, so the backend starts and everything else
-keeps working. Tests override the
-dependency with ``InMemoryModelGateway``.
+provider that lists the id, and any other id to OpenRouter. A provider
+without a key (OpenRouter included) is left out; with no key at all it
+raises ``ModelGatewayNotConfigured``, which ``main.py`` answers with 503,
+so the backend starts and everything else keeps working. A malformed
+``ARENA_MODEL_PROVIDERS`` raises ``ProviderConfigError`` at startup instead,
+which stops the backend. Tests override the dependency with
+``InMemoryModelGateway``.
 """
 
 import threading
@@ -136,7 +138,8 @@ class CompletionCall:
 
 
 class ModelGatewayError(Exception):
-    """The gateway could not answer (OpenRouter outage, bad response, ...)."""
+    """The gateway could not answer (an inference provider's outage, a bad
+    response, a provider without a key, ...)."""
 
 
 class ModelGatewayTimeout(ModelGatewayError):
@@ -147,8 +150,15 @@ class ModelGatewayCancelled(ModelGatewayError):
     """The caller cancelled the call before the model answered."""
 
 
+NOT_CONFIGURED = (
+    "no inference provider configured (neither OPENROUTER_API_KEY nor any key variable named in "
+    "ARENA_MODEL_PROVIDERS is set)"
+)
+
+
 class ModelGatewayNotConfigured(RuntimeError):
-    """``OPENROUTER_API_KEY`` is not set, so the Arena cannot reach models."""
+    """No inference provider has a key (neither ``OPENROUTER_API_KEY`` nor a
+    configured provider's), so the Arena cannot reach models."""
 
 
 class ModelGateway(Protocol):
@@ -301,6 +311,6 @@ def _model_gateway_from_env() -> ModelGateway:
 def get_model_gateway() -> ModelGateway:
     """FastAPI dependency for the model gateway port: OpenRouter plus the
     inference providers configured in ``ARENA_MODEL_PROVIDERS``, read once.
-    Raises ``ModelGatewayNotConfigured`` when ``OPENROUTER_API_KEY`` is not
-    set."""
+    Raises ``ModelGatewayNotConfigured`` when no inference provider has a
+    key, and ``ProviderConfigError`` for a malformed config."""
     return _model_gateway_from_env()

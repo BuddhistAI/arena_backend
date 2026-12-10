@@ -1,9 +1,10 @@
-"""Arena Model Pools: the OpenRouter models admins hand-pick for each Arena
+"""Arena Model Pools: the models admins hand-pick for each Arena
 Challenge's Battles (see GLOSSARY.md and ADR 0004).
 
 Only text models that are not ``:free`` variants can join a pool; admins
-pick them from OpenRouter's live list, newest first. An Arena Model's row
-(its OpenRouter id and display name) is shared by every pool it is in and is
+pick them from the live list of OpenRouter and the inference providers
+configured besides it (ADR 0005), newest first. An Arena Model's row
+(its id and display name) is shared by every pool it is in and is
 never deleted; a pool is the set of ``ArenaModelPoolEntry`` rows of one Arena
 Challenge. Nothing joins or leaves a pool unless an admin acts.
 """
@@ -25,7 +26,7 @@ from ports.model_gateway import GatewayModel, ModelGateway
 
 
 class ModelNotOffered(Exception):
-    """OpenRouter does not list these ids as text models that are not
+    """No inference provider lists these ids as text models that are not
     ``:free`` variants."""
 
     def __init__(self, model_ids: List[str]):
@@ -69,14 +70,15 @@ class OpenRouterListing:
 
 @dataclass(frozen=True)
 class PoolAgainstOpenRouter:
-    """One live OpenRouter fetch, read against one Arena Challenge's pool.
+    """One live fetch of the model list, read against one Arena Challenge's
+    pool.
 
     Attributes:
         models: what the admin can pick, newest first, each marked in this
             pool or not.
-        removed_by_openrouter: this pool's members OpenRouter no longer lists
-            at all, by display name. Nothing happens to them unless an admin
-            acts.
+        removed_by_openrouter: this pool's members no configured inference
+            provider lists at all, by display name. Nothing happens to them
+            unless an admin acts.
     """
 
     models: List[OpenRouterListing]
@@ -92,19 +94,19 @@ def _newest_first(models: Iterable[GatewayModel]) -> List[GatewayModel]:
 
 
 def offered_models(gateway: ModelGateway) -> List[GatewayModel]:
-    """OpenRouter's text models that are not ``:free`` variants, newest
+    """The listed text models that are not ``:free`` variants, newest
     first: what can join a pool, and what Try prompt can run. Raises
     ``ModelGatewayError``."""
     return _newest_first(model for model in gateway.list_models() if _can_join_a_pool(model))
 
 
 def offered_by_id(gateway: ModelGateway, model_ids: List[str]) -> Dict[str, GatewayModel]:
-    """The OpenRouter models with these ids, from one live fetch.
+    """The listed models with these ids, from one live fetch.
 
     Raises:
-        ModelNotOffered: naming every id OpenRouter does not offer as a text
+        ModelNotOffered: naming every id no inference provider offers as a text
             model that is not a ``:free`` variant.
-        ModelGatewayError: OpenRouter could not be asked.
+        ModelGatewayError: An inference provider could not be asked.
     """
     offered = {model.id: model for model in offered_models(gateway)}
     refused = [model_id for model_id in model_ids if model_id not in offered]
@@ -138,9 +140,10 @@ def pool_model_ids(db: Session, arena_challenge_id: uuid.UUID) -> List[str]:
 def openrouter_listing(
     db: Session, gateway: ModelGateway, arena_challenge: ArenaChallenge
 ) -> PoolAgainstOpenRouter:
-    """OpenRouter's text models that are not ``:free`` variants, newest
+    """The listed text models that are not ``:free`` variants, newest
     first, each marked in the Arena Challenge's pool or not, and the pool's
-    members OpenRouter no longer lists. Raises ``ModelGatewayError``."""
+    members no configured inference provider lists any more. Raises
+    ``ModelGatewayError``."""
     listed = gateway.list_models()
     members = pool(db, arena_challenge.id)
     member_ids = {member.id for member in members}
@@ -161,9 +164,9 @@ def put_in_pool(
     admin: User,
     now: datetime.datetime,
 ) -> None:
-    """Add OpenRouter models to the Arena Challenge's pool, in the caller's
+    """Add listed models to the Arena Challenge's pool, in the caller's
     transaction (not committed). An id without an Arena Model yet gets one
-    under OpenRouter's name; an existing one is reused with its display name.
+    under its inference provider's name for it; an existing one is reused with its display name.
     Raises ``IntegrityError`` if one is in the pool already."""
     for model in models:
         db.execute(
@@ -187,15 +190,15 @@ def add_model(
     admin: User,
     now: datetime.datetime,
 ) -> PoolMember:
-    """Add the OpenRouter model ``model_id`` to the Arena Challenge's pool,
+    """Add the listed model ``model_id`` to the Arena Challenge's pool,
     so its new Battles can draw it.
 
     Raises:
         PoolOfClosedArenaChallenge: the Arena Challenge is Closed.
         AlreadyInPool: it is in this pool already.
-        ModelNotOffered: OpenRouter does not list it as a text model that is
-            not a ``:free`` variant.
-        ModelGatewayError: OpenRouter could not be asked.
+        ModelNotOffered: no inference provider lists it as a text model that
+            is not a ``:free`` variant.
+        ModelGatewayError: An inference provider could not be asked.
     """
     try:
         _lock_live(db, arena_challenge)

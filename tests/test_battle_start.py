@@ -19,7 +19,7 @@ from test_arena_challenges import (  # noqa: F401  (arena_challenge is a fixture
     create_arena_challenge,
     openrouter_lists,
 )
-from test_arena_model_pool import openrouter_not_configured  # noqa: F401
+from test_arena_model_pool import no_inference_provider_configured  # noqa: F401
 
 POOL = STARTING_POOL
 TEXT = "བྱང་ཆུབ་སེམས་དཔའ།"
@@ -229,13 +229,13 @@ def test_a_closed_arena_challenge_answers_409(
     assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue)
 
 
-def test_without_the_openrouter_key_a_start_answers_503(
-    client, pool, arena_challenge, openrouter_not_configured, user_headers, admin_headers, battle_queue
+def test_without_any_inference_provider_key_a_start_answers_503(
+    client, pool, arena_challenge, no_inference_provider_configured, user_headers, admin_headers, battle_queue
 ):
     response = start_battle(client, user_headers, arena_challenge["id"])
 
     assert response.status_code == 503, response.text
-    assert "OPENROUTER_API_KEY" in response.json()["detail"]
+    assert "no inference provider configured" in response.json()["detail"]
     assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue)
 
 
@@ -244,7 +244,7 @@ def test_without_the_openrouter_key_a_start_answers_503(
     [("signed out", 401), ("unknown Arena Challenge", 404), ("Closed Arena Challenge", 409), ("empty input", 400)],
 )
 def test_without_the_openrouter_key_earlier_refusals_still_come_first(
-    client, pool, arena_challenge, admin_headers, user_headers, openrouter_not_configured, refusal, expected
+    client, pool, arena_challenge, admin_headers, user_headers, no_inference_provider_configured, refusal, expected
 ):
     if refusal == "Closed Arena Challenge":
         client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)

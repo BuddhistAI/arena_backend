@@ -27,17 +27,20 @@ environment variable that holds it.
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
-from decimal import Decimal
-from typing import Any, Dict, List, Mapping, Tuple
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Iterable, List, Mapping, Sequence, Tuple
 
-from ports.model_gateway import GatewayModel
+from ports.model_gateway import GatewayModel, ModelGatewayError
+
+VARIABLE = "ARENA_MODEL_PROVIDERS"
 
 TOKENS_PER_MILLION = Decimal(1_000_000)
 
 
 class ProviderConfigError(ValueError):
-    """``ARENA_MODEL_PROVIDERS`` cannot be read."""
+    """``ARENA_MODEL_PROVIDERS`` is malformed. Raised when the gateway is
+    first built, at startup, so the backend does not start."""
 
 
 @dataclass(frozen=True)
@@ -94,36 +97,144 @@ class ProviderConfig:
 
 def parse_provider_config(raw: str) -> List[ProviderConfig]:
     """The providers in ``ARENA_MODEL_PROVIDERS``'s value; none if it is
-    empty. Raises ``ProviderConfigError``."""
+    empty.
+
+    Raises:
+        ProviderConfigError: The value is not JSON, an entry misses a field
+            or has an invalid one, or an Arena id is configured twice; the
+            message names the entry, e.g. ``provider 1 (Monlam), model 1
+            (monlam/melong-2.8) has no "model_name"``.
+    """
     if not raw.strip():
         return []
     try:
         entries = json.loads(raw)
-    except ValueError:
-        raise ProviderConfigError("ARENA_MODEL_PROVIDERS is not valid JSON") from None
-    return [_provider(entry) for entry in entries]
+    except ValueError as exc:
+        raise ProviderConfigError(f"{VARIABLE} is not valid JSON ({exc})") from None
+    if not isinstance(entries, list):
+        raise ProviderConfigError(f"{VARIABLE} must be a list of providers")
+    providers = [_provider(_Entry(f"provider {n}", entry)) for n, entry in enumerate(entries, start=1)]
+    seen = set()
+    for n, provider in enumerate(providers, start=1):
+        for m, model in enumerate(provider.models, start=1):
+            if model.id in seen:
+                raise ProviderConfigError(
+                    f"{VARIABLE}: provider {n} ({provider.name}), model {m}: {model.id} is configured twice"
+                )
+            seen.add(model.id)
+    return providers
 
 
-def _provider(entry: Dict[str, Any]) -> ProviderConfig:
+class ArenaIdCollision(ProviderConfigError, ModelGatewayError):
+    """A configured Arena id is also an OpenRouter model id, so the Arena
+    could not tell which model it means. A config error at startup; a
+    gateway error if OpenRouter starts listing the id later."""
+
+
+def check_against_openrouter(providers: Sequence[ProviderConfig], openrouter_ids: Iterable[str]) -> None:
+    """Raises ``ArenaIdCollision``, naming the entry, if a configured Arena id
+    is in OpenRouter's live list."""
+    openrouter_ids = set(openrouter_ids)
+    for n, provider in enumerate(providers, start=1):
+        for m, model in enumerate(provider.models, start=1):
+            if model.id in openrouter_ids:
+                raise ArenaIdCollision(
+                    f"{VARIABLE}: provider {n} ({provider.name}), model {m}: {model.id} is also an OpenRouter "
+                    "model id; give it a prefix OpenRouter doesn't use"
+                )
+
+
+class _Entry:
+    """One JSON object of the config, read field by field; a missing or
+    invalid field raises ``ProviderConfigError`` naming the entry."""
+
+    def __init__(self, label: str, value: Any) -> None:
+        self.label = label
+        if not isinstance(value, dict):
+            raise ProviderConfigError(f"{VARIABLE}: {label} is not a JSON object")
+        self.value = value
+
+    def named(self, key: str) -> "_Entry":
+        """This entry, labelled with its ``key`` field too when that is a
+        string, e.g. ``provider 1 (Monlam)``."""
+        name = self.value.get(key)
+        return _Entry(f"{self.label} ({name})", self.value) if isinstance(name, str) and name else self
+
+    def refuse(self, problem: str) -> ProviderConfigError:
+        return ProviderConfigError(f"{VARIABLE}: {self.label} {problem}")
+
+    def required(self, key: str) -> Any:
+        if key not in self.value:
+            raise self.refuse(f'has no "{key}"')
+        return self.value[key]
+
+    def text(self, key: str) -> str:
+        value = self.required(key)
+        if not isinstance(value, str) or not value:
+            raise self.invalid(key)
+        return value
+
+    def invalid(self, key: str) -> ProviderConfigError:
+        return self.refuse(f'has an invalid "{key}"')
+
+
+def _provider(entry: _Entry) -> ProviderConfig:
+    entry = entry.named("name")
+    key_prefix = entry.value.get("key_prefix") or ""
+    if not isinstance(key_prefix, str):
+        raise entry.invalid("key_prefix")
+    extra_body = entry.value.get("extra_body") or {}
+    if not isinstance(extra_body, dict):
+        raise entry.invalid("extra_body")
+    models = entry.required("models")
+    if not isinstance(models, list) or not models:
+        raise entry.invalid("models")
     return ProviderConfig(
-        name=entry["name"],
-        base_url=entry["base_url"].rstrip("/"),
-        chat_path=entry["chat_path"],
-        key_variable=entry["key_variable"],
-        key_header=entry["key_header"],
-        key_prefix=entry.get("key_prefix") or "",
-        model_field=entry["model_field"],
-        extra_body=dict(entry.get("extra_body") or {}),
-        models=tuple(_model(model) for model in entry["models"]),
+        name=entry.text("name"),
+        base_url=entry.text("base_url").rstrip("/"),
+        chat_path=entry.text("chat_path"),
+        key_variable=entry.text("key_variable"),
+        key_header=entry.text("key_header"),
+        key_prefix=key_prefix,
+        model_field=entry.text("model_field"),
+        extra_body=dict(extra_body),
+        models=tuple(_model(_Entry(f"{entry.label}, model {m}", model)) for m, model in enumerate(models, start=1)),
     )
 
 
-def _model(entry: Dict[str, Any]) -> ConfiguredModel:
+def _model(entry: _Entry) -> ConfiguredModel:
+    entry = entry.named("id")
     return ConfiguredModel(
-        id=entry["id"],
-        model_name=entry["model_name"],
-        display_name=entry["display_name"],
-        prompt_price=Decimal(str(entry["prompt_price_per_million"])) / TOKENS_PER_MILLION,
-        completion_price=Decimal(str(entry["completion_price_per_million"])) / TOKENS_PER_MILLION,
-        released_at=datetime.fromisoformat(entry["released_at"]),
+        id=entry.text("id"),
+        model_name=entry.text("model_name"),
+        display_name=entry.text("display_name"),
+        prompt_price=_price(entry, "prompt_price_per_million"),
+        completion_price=_price(entry, "completion_price_per_million"),
+        released_at=_date(entry, "released_at"),
     )
+
+
+def _price(entry: _Entry, key: str) -> Decimal:
+    """USD per token, from the entry's USD per million tokens."""
+    value = entry.required(key)
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise entry.invalid(key)
+    try:
+        per_million = Decimal(str(value))
+    except InvalidOperation:
+        raise entry.invalid(key) from None
+    if not per_million.is_finite() or per_million < 0:
+        raise entry.invalid(key)
+    return per_million / TOKENS_PER_MILLION
+
+
+def _date(entry: _Entry, key: str) -> datetime:
+    """A date or time, as naive UTC like OpenRouter's release dates."""
+    value = entry.required(key)
+    try:
+        released_at = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise entry.invalid(key) from None
+    if released_at.tzinfo is not None:
+        released_at = released_at.astimezone(timezone.utc).replace(tzinfo=None)
+    return released_at

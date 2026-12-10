@@ -37,7 +37,7 @@ from routers import arena_model_pool
 from routers import battles
 from routers import battle_oversight
 from routers import arena_leaderboard
-from ports.model_gateway import ModelGatewayNotConfigured
+from ports.model_gateway import NOT_CONFIGURED, ModelGatewayNotConfigured
 from service.arena_challenges import ArenaChallengeNotFound
 
 # Auth0 configuration
@@ -69,7 +69,7 @@ async def startup_event():
     start_cache_cleanup()  # Start cache cleanup task
     start_submission_workers()  # Start worker threads
     start_sync_worker()  # Publish pending Challenges to their repos
-    start_battle_workers()  # Sweep stuck Battles; generate started ones (needs OPENROUTER_API_KEY)
+    start_battle_workers()  # Sweep stuck Battles; generate started ones (needs an inference provider's key)
     
 
 def custom_openapi():
@@ -175,11 +175,8 @@ async def arena_challenge_not_found(request: Request, exc: ArenaChallengeNotFoun
 
 @app.exception_handler(ModelGatewayNotConfigured)
 async def model_gateway_not_configured(request: Request, exc: ModelGatewayNotConfigured):
-    """Without OPENROUTER_API_KEY the Arena cannot reach models; everything else still works."""
-    return JSONResponse(
-        status_code=503,
-        content={"detail": "The Arena cannot reach models: OPENROUTER_API_KEY is not set on the server."},
-    )
+    """Without any inference provider's key the Arena cannot reach models; everything else still works."""
+    return JSONResponse(status_code=503, content={"detail": f"The Arena cannot reach models: {NOT_CONFIGURED}."})
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ plus the inference providers configured in ``ARENA_MODEL_PROVIDERS``
 Monlam): what each call sends, where it goes, and what comes back."""
 
 import json
+import logging
 import threading
 import time
 from datetime import datetime
@@ -17,9 +18,11 @@ from ports.model_gateway import (
     Completion,
     ModelGatewayCancelled,
     ModelGatewayError,
+    ModelGatewayNotConfigured,
     ModelGatewayTimeout,
     Usage,
 )
+from ports.provider_config import ProviderConfigError
 from ports.routing_model_gateway import RoutingModelGateway
 from test_openrouter_model_gateway import SERVED, HangingResponse, server_sent_events
 
@@ -382,3 +385,142 @@ def test_the_monlam_key_is_never_in_the_gateways_repr_or_its_errors(answer):
 
     assert "monlam-secret-key" not in repr(routing)
     assert "monlam-secret-key" not in str(failure.value)
+
+
+def environment_without(*variables, providers=(MONLAM,)):
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=json.dumps(list(providers)))
+    for variable in variables:
+        del environ[variable]
+    return environ
+
+
+def test_without_monlams_key_its_models_are_left_out_and_the_log_warns_once_naming_the_variable(caplog):
+    with caplog.at_level(logging.WARNING):
+        routing = RoutingModelGateway.from_env(environment_without("MONLAM_API_KEY"), session=FakeSession())
+        listed = [routing.list_models(), routing.list_models()]
+
+    assert [[model.id for model in models] for models in listed] == [["openai/gpt-5"], ["openai/gpt-5"]]
+    [warning] = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert "Monlam" in warning.getMessage() and "MONLAM_API_KEY" in warning.getMessage()
+
+
+def test_without_openrouters_key_monlam_alone_is_listed_and_answers():
+    session = FakeSession()
+    routing = RoutingModelGateway.from_env(environment_without("OPENROUTER_API_KEY"), session=session)
+
+    assert [model.id for model in routing.list_models()] == ["monlam/melong-2.8"]
+    assert complete(routing).output == "Greetings."
+    assert [post["url"] for post in session.posts] == [MONLAM_CHAT]
+
+
+def test_without_openrouters_key_an_openrouter_id_fails_like_any_gateway_error_and_sends_nothing():
+    session = FakeSession()
+    routing = RoutingModelGateway.from_env(environment_without("OPENROUTER_API_KEY"), session=session)
+
+    with pytest.raises(ModelGatewayError, match="OPENROUTER_API_KEY is not set"):
+        complete(routing, model_id="openai/gpt-5")
+
+    assert session.posts == []
+
+
+@pytest.mark.parametrize("providers", [(MONLAM,), ()])
+def test_with_no_inference_provider_key_the_gateway_is_not_configured(providers):
+    environ = environment_without("OPENROUTER_API_KEY", "MONLAM_API_KEY", providers=providers)
+
+    with pytest.raises(ModelGatewayNotConfigured, match="no inference provider configured"):
+        RoutingModelGateway.from_env(environ, session=FakeSession())
+
+
+def test_calling_a_model_whose_provider_has_no_key_is_a_gateway_error_and_sends_nothing():
+    session = FakeSession()
+    routing = RoutingModelGateway.from_env(environment_without("MONLAM_API_KEY"), session=session)
+
+    with pytest.raises(ModelGatewayError) as failure:
+        complete(routing)
+
+    assert "MONLAM_API_KEY is not set" in str(failure.value)
+    assert session.posts == []
+
+
+def without(entry, key):
+    return {name: value for name, value in entry.items() if name != key}
+
+
+MELONG = MONLAM["models"][0]
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ('[{"name": "Monlam",', "ARENA_MODEL_PROVIDERS is not valid JSON"),
+        (json.dumps(MONLAM), "ARENA_MODEL_PROVIDERS must be a list of providers"),
+        (json.dumps([without(MONLAM, "chat_path")]), 'provider 1 (Monlam) has no "chat_path"'),
+        (json.dumps([without(MONLAM, "name")]), 'provider 1 has no "name"'),
+        (
+            json.dumps([{**MONLAM, "models": [without(MELONG, "model_name")]}]),
+            'provider 1 (Monlam), model 1 (monlam/melong-2.8) has no "model_name"',
+        ),
+        (
+            json.dumps([{**MONLAM, "models": [{**MELONG, "prompt_price_per_million": "cheap"}]}]),
+            'provider 1 (Monlam), model 1 (monlam/melong-2.8) has an invalid "prompt_price_per_million"',
+        ),
+        (
+            json.dumps([{**MONLAM, "models": [{**MELONG, "released_at": "October"}]}]),
+            'provider 1 (Monlam), model 1 (monlam/melong-2.8) has an invalid "released_at"',
+        ),
+        (
+            json.dumps([MONLAM, {**MONLAM, "name": "Monlam again"}]),
+            "provider 2 (Monlam again), model 1: monlam/melong-2.8 is configured twice",
+        ),
+    ],
+    ids=[
+        "invalid JSON",
+        "not a list",
+        "provider field missing",
+        "provider name missing",
+        "model field missing",
+        "invalid price",
+        "invalid release date",
+        "duplicate Arena id",
+    ],
+)
+def test_a_malformed_provider_config_is_refused_naming_the_entry(value, message):
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=value)
+
+    with pytest.raises(ProviderConfigError) as refusal:
+        RoutingModelGateway.from_env(environ, session=FakeSession())
+
+    assert message in str(refusal.value)
+
+
+def test_an_arena_id_that_openrouter_also_lists_is_refused_naming_the_entry():
+    clashing = {**MONLAM, "models": [{**MELONG, "id": "openai/gpt-5"}]}
+
+    with pytest.raises(ProviderConfigError) as refusal:
+        gateway(FakeSession(), providers=[clashing])
+
+    assert "provider 1 (Monlam), model 1: openai/gpt-5 is also an OpenRouter model id" in str(refusal.value)
+
+
+class OpenRouterDownAtFirst(FakeSession):
+    """OpenRouter's model list cannot be fetched the first time."""
+
+    def __init__(self):
+        super().__init__()
+        self.gets = 0
+
+    def get(self, url, headers=None, timeout=None):
+        self.gets += 1
+        if self.gets == 1:
+            raise requests.ConnectionError("refused")
+        return super().get(url, headers=headers, timeout=timeout)
+
+
+def test_if_openrouter_is_down_at_startup_the_first_listing_refuses_a_clashing_arena_id(caplog):
+    clashing = {**MONLAM, "models": [{**MELONG, "id": "openai/gpt-5"}]}
+    with caplog.at_level(logging.WARNING):
+        routing = gateway(OpenRouterDownAtFirst(), providers=[clashing])
+
+    assert "not yet checked against OpenRouter" in caplog.text
+    with pytest.raises(ModelGatewayError, match="openai/gpt-5 is also an OpenRouter model id"):
+        routing.list_models()

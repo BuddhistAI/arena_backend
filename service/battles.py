@@ -136,7 +136,8 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
 def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> None:
     """The refusals of ``start`` that come before the model gateway is
     needed, checked without locks and without storing anything, so that a
-    caller can answer them before refusing for a missing OpenRouter key.
+    caller can answer them before refusing for a missing inference provider
+    key.
     ``start`` checks again under lock.
 
     Raises:

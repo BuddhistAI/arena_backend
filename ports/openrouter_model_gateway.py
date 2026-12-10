@@ -46,6 +46,7 @@ from ports.streamed_chat import (
 )
 
 PROVIDER = "OpenRouter"
+KEY_VARIABLE = "OPENROUTER_API_KEY"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_APP_TITLE = "BuddhistAI Arena"
 LIST_MODELS_TIMEOUT_SECONDS = 30
@@ -78,9 +79,9 @@ class OpenRouterModelGateway:
         """Configured from ``environ`` (the process environment by default);
         ``options`` go to the constructor (``session``, ``completion_timeout``)."""
         environ = os.environ if environ is None else environ
-        api_key = environ.get("OPENROUTER_API_KEY")
+        api_key = environ.get(KEY_VARIABLE)
         if not api_key:
-            raise ModelGatewayNotConfigured("OPENROUTER_API_KEY is not set")
+            raise ModelGatewayNotConfigured(f"{KEY_VARIABLE} is not set")
         return cls(
             api_key=api_key,
             base_url=environ.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL,

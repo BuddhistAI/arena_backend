@@ -58,10 +58,10 @@ def list_arena_challenges(db: db_dependency):
     summary="Create an Arena Challenge, Live at once, with its starting Arena Model Pool (admin)",
     responses={
         **NOT_ADMIN,
-        400: {"description": "OpenRouter does not list a starting model as a text model that is not :free."},
+        400: {"description": "No inference provider lists a starting model as a text model that is not :free."},
         422: {"description": "A field is missing or empty, or fewer than two different starting models."},
-        502: {"description": "OpenRouter failed."},
-        503: {"description": "OPENROUTER_API_KEY is not set."},
+        502: {"description": "An inference provider failed."},
+        503: {"description": "No inference provider is configured."},
     },
 )
 def create_arena_challenge(
@@ -73,13 +73,13 @@ def create_arena_challenge(
 ):
     """The languages and the Arena Prompt can never be changed afterwards.
     The starting models become its Arena Model Pool; nothing is stored if
-    OpenRouter does not offer any one of them."""
+    no inference provider offers any one of them."""
     try:
         return arena_challenges.create(db, gateway, fields, admin, clock())
     except arena_model_pool.ModelNotOffered as exc:
         raise HTTPException(
             status_code=400,
-            detail="OpenRouter does not list "
+            detail="No inference provider lists "
             + ", ".join(exc.model_ids)
             + " as a text model that can join an Arena Model Pool.",
         ) from None
@@ -94,7 +94,7 @@ def create_arena_challenge(
     responses={
         **NOT_ADMIN,
         502: {"description": "The model call failed."},
-        503: {"description": "OPENROUTER_API_KEY is not set."},
+        503: {"description": "No inference provider is configured."},
         504: {"description": "The model did not answer in time."},
     },
 )

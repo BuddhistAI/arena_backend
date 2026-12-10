@@ -30,8 +30,8 @@ class ArenaChallengeCreate(BaseModel):
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
     model_ids: List[NonEmpty] = Field(
         ...,
-        description=f"OpenRouter ids of at least {MIN_STARTING_MODELS} different text models: the Arena Model "
-        "Pool it starts with",
+        description=f"Arena ids of at least {MIN_STARTING_MODELS} different text models from the model list: the "
+        "Arena Model Pool it starts with",
     )
 
     @field_validator("model_ids")
@@ -73,7 +73,7 @@ class TryPrompt(BaseModel):
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
-    model_id: NonEmpty = Field(..., description="The Arena Model's OpenRouter id, e.g. openai/gpt-5")
+    model_id: NonEmpty = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
     # Neither is stripped: the model gets them exactly as a Battle would.
     prompt: str = Field(..., min_length=1, description="The draft Arena Prompt (the system message)")
     text: str = Field(..., min_length=1, description="Sample input text (the user message)")

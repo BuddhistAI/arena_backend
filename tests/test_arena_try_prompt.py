@@ -10,7 +10,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from database import Base
-from test_arena_model_pool import openrouter_not_configured  # noqa: F401
+from test_arena_model_pool import no_inference_provider_configured  # noqa: F401
 from ports.model_gateway import GENERATION_SETTINGS, CompletionCall, Usage
 
 PROMPT = "Translate the Tibetan text into English. Answer with the translation only."
@@ -102,11 +102,13 @@ def test_anonymous_callers_are_refused_and_no_model_is_called(client, model_gate
     assert model_gateway.calls == []
 
 
-def test_try_prompt_answers_503_without_an_openrouter_key(client, openrouter_not_configured, admin_headers):
+def test_try_prompt_answers_503_without_any_inference_provider_key(
+    client, no_inference_provider_configured, admin_headers
+):
     response = try_prompt(client, admin_headers)
 
     assert response.status_code == 503
-    assert "OPENROUTER_API_KEY" in response.json()["detail"]
+    assert "no inference provider configured" in response.json()["detail"]
 
 
 def test_a_failed_model_call_answers_502_with_the_reason(client, model_gateway, admin_headers):

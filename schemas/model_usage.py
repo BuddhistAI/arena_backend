@@ -7,13 +7,21 @@ from ports.model_gateway import Usage
 
 
 class UsageRead(BaseModel):
-    """What one model call used, as OpenRouter accounted it."""
+    """What one model call used, as its inference provider accounted it."""
 
     prompt_tokens: int
     completion_tokens: int
-    cost_usd: str = Field(..., description="What OpenRouter charged, in USD, as a decimal")
+    cost_usd: str = Field(
+        ...,
+        description="What the inference provider charged (or else the tokens at its configured prices), in USD, "
+        "as a decimal",
+    )
     served_model: str = Field(..., description="The model that actually answered")
-    provider: str = Field(..., description="The provider OpenRouter routed the call to")
+    provider: str = Field(
+        ...,
+        description="The provider OpenRouter routed the call to, e.g. OpenAI, or the configured inference provider, "
+        "e.g. Monlam",
+    )
 
     @classmethod
     def from_usage(cls, usage: Usage) -> "UsageRead":

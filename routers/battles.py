@@ -85,7 +85,7 @@ def _refusal(exc: Exception) -> HTTPException:
 def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency) -> BattleStart:
     """The start request once its Arena Challenge and input text pass. It
     is resolved before the model gateway, so 401, 404, 409 and 400 come
-    before a 503 for a missing OpenRouter key, in the spec's order."""
+    before a 503 for a missing inference provider key, in the spec's order."""
     try:
         battles.check_start(db, start.arena_challenge_id, start.input_text)
     except (battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
@@ -111,7 +111,7 @@ def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency
             "`used` and `resets_at` (the next 00:00 UTC)."
         },
         503: {
-            "description": "OPENROUTER_API_KEY is not set, or the Arena Challenge's Arena Model Pool has fewer "
+            "description": "No inference provider is configured, or the Arena Challenge's Arena Model Pool has fewer "
             "than two Arena Models."
         },
     },

@@ -37,7 +37,7 @@ CLOSED = "This Arena Challenge is Closed, so its Arena Model Pool cannot change.
 @router.get("", response_model=List[PoolMemberRead], responses=NOT_FOUND)
 def list_pool(db: db_dependency, _admin: admin_dependency, arena_challenge: arena_challenge_dependency):
     """The Arena Models new Battles in this Arena Challenge draw from, by
-    display name. Needs no OpenRouter key."""
+    display name. Needs no inference provider's key."""
     return arena_model_pool.pool(db, arena_challenge.id)
 
 
@@ -48,9 +48,11 @@ def list_openrouter_models(
     arena_challenge: arena_challenge_dependency,
     gateway: gateway_dependency,
 ):
-    """OpenRouter's text models that are not ``:free`` variants, newest
-    first, each marked in this pool or not, and this pool's members
-    OpenRouter no longer lists. Fetched live on every call."""
+    """The text models OpenRouter and the configured inference providers
+    list that are not ``:free`` variants, newest first, each marked in this
+    pool or not, and this pool's members no configured inference provider
+    lists any more (``removed_by_openrouter``). Fetched live on every
+    call."""
     try:
         listing = arena_model_pool.openrouter_listing(db, gateway, arena_challenge)
     except ModelGatewayError as exc:
@@ -67,10 +69,10 @@ def list_openrouter_models(
     status_code=status.HTTP_201_CREATED,
     responses={
         **NOT_FOUND,
-        400: {"description": "OpenRouter does not list the id as a text model that is not :free."},
+        400: {"description": "No inference provider lists the id as a text model that is not :free."},
         409: {"description": "It is in this pool already, or the Arena Challenge is Closed."},
-        502: {"description": "OpenRouter failed."},
-        503: {"description": "OPENROUTER_API_KEY is not set."},
+        502: {"description": "An inference provider failed."},
+        503: {"description": "No inference provider is configured."},
     },
 )
 def add_model(
@@ -81,9 +83,9 @@ def add_model(
     gateway: gateway_dependency,
     clock: Annotated[Clock, Depends(get_clock)],
 ):
-    """Add a model from OpenRouter's list to this pool, so new Battles here
-    can draw it. A model new to the Arena gets OpenRouter's name as its
-    display name; one already in another pool keeps its own."""
+    """Add a model from the model list to this pool, so new Battles here can
+    draw it. A model new to the Arena gets its inference provider's name for
+    it as its display name; one already in another pool keeps its own."""
     try:
         return arena_model_pool.add_model(db, gateway, arena_challenge, body.id, admin, clock())
     except arena_model_pool.PoolOfClosedArenaChallenge:
@@ -95,7 +97,7 @@ def add_model(
     except arena_model_pool.ModelNotOffered:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            detail=f"OpenRouter does not list {body.id} as a text model that can join an Arena Model Pool.",
+            detail=f"No inference provider lists {body.id} as a text model that can join an Arena Model Pool.",
         ) from None
     except ModelGatewayError as exc:
         raise gateway_failed(exc) from None
