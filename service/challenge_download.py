@@ -1,15 +1,14 @@
-"""Challenge data download: a short-lived storage URL for a Challenge's public
-files, so a participant gets them from the arena without going to GitHub.
+"""Media download: a short-lived storage URL for a Challenge's Media Archive,
+so a participant gets the images or audio from the arena without going to
+GitHub.
 
-    path = download_path(challenge.id, ChallengeFile.MEDIA)   # for the API response
-    url = presigned_download_url(storage, challenge, ChallengeFile.MEDIA)
+    path = media_download_path(challenge.id)   # for the API response
+    url = presigned_media_url(storage, challenge)
 
-Only public files are downloadable: the Inputs and the Media Archive. The
-Ground Truth never is. The file is saved as ``<repo name>-inputs.jsonl`` or
-``<repo name>-media.zip``, so downloads from different Challenges never clash.
+The archive is saved as ``<repo name>-media.zip``, so downloads from different
+Challenges never clash. The Ground Truth is never downloadable.
 """
 
-import enum
 import uuid
 
 from models.challenge import Challenge
@@ -20,59 +19,39 @@ from ports.object_storage import ObjectStorage
 DOWNLOAD_EXPIRY_SECONDS = 15 * 60
 
 
-class ChallengeFile(str, enum.Enum):
-    """A public file of a Challenge that participants download."""
-
-    INPUTS = "inputs"
-    MEDIA = "media"
+class NoMediaArchive(Exception):
+    """The Challenge has no Media Archive."""
 
 
-# Each downloadable file: the Challenge column holding its storage key, and the
-# suffix of the name it is saved under.
-_FILES = {
-    ChallengeFile.INPUTS: ("inputs_key", "-inputs.jsonl"),
-    ChallengeFile.MEDIA: ("media_archive_key", "-media.zip"),
-}
-
-
-class ChallengeFileNotFound(Exception):
-    """The Challenge has no such file (e.g. no Media Archive)."""
-
-
-def download_path(challenge_id: uuid.UUID, file: ChallengeFile) -> str:
-    """The API path the file downloads from, relative to the API root.
+def media_download_path(challenge_id: uuid.UUID) -> str:
+    """The API path the Media Archive downloads from, relative to the API root.
 
     Args:
         challenge_id: The Challenge.
-        file: Which of its public files.
 
     Returns:
         The path; it redirects to a short-lived storage URL.
     """
-    return f"/challenges/{challenge_id}/download/{file.value}"
+    return f"/challenges/{challenge_id}/download/media"
 
 
-def presigned_download_url(storage: ObjectStorage, challenge: Challenge, file: ChallengeFile) -> str:
-    """A short-lived URL that downloads one of the Challenge's public files.
+def presigned_media_url(storage: ObjectStorage, challenge: Challenge) -> str:
+    """A short-lived URL that downloads the Challenge's Media Archive.
 
     Args:
-        storage: Where the file is stored.
+        storage: Where the archive is stored.
         challenge: A live Challenge.
-        file: Which of its public files.
 
     Returns:
-        The presigned URL, saved as ``<repo name>-inputs.jsonl`` or
-        ``<repo name>-media.zip``.
+        The presigned URL, saved as ``<repo name>-media.zip``.
 
     Raises:
-        ChallengeFileNotFound: If the Challenge has no such file.
+        NoMediaArchive: If the Challenge has no Media Archive.
     """
-    column, suffix = _FILES[file]
-    key = getattr(challenge, column)
-    if not key:
-        raise ChallengeFileNotFound(file)
+    if not challenge.media_archive_key:
+        raise NoMediaArchive(challenge.id)
     return storage.presigned_download_url(
-        key,
+        challenge.media_archive_key,
         expires_in_seconds=DOWNLOAD_EXPIRY_SECONDS,
-        file_name=challenge.repo_name + suffix,
+        file_name=f"{challenge.repo_name}-media.zip",
     )

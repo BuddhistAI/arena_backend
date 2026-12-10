@@ -4,15 +4,14 @@ from pydantic import BaseModel, Field, computed_field
 from typing import Any, Dict, Optional
 from models.challenge import Direction, SyncStatus
 from ports.repo_host import challenge_repo_url
-from service.challenge_download import ChallengeFile, download_path
+from service.challenge_download import media_download_path
 from schemas.category import CategoryRead
 
 
 class ChallengeRead(BaseModel):
     """Public view of a Challenge. Storage keys and the last sync error are
-    internals and not part of it: participants download the public files from
-    ``inputs_download_url`` and ``media_download_url``. Admins see the keys in
-    ``ChallengeAdminRead``."""
+    internals and not part of it: participants download the Media Archive from
+    ``media_download_url``. Admins see the keys in ``ChallengeAdminRead``."""
 
     id: uuid.UUID
     title: str
@@ -53,18 +52,12 @@ class ChallengeRead(BaseModel):
 
     @computed_field
     @property
-    def inputs_download_url(self) -> str:
-        """Where the Inputs download from, relative to the API root."""
-        return download_path(self.id, ChallengeFile.INPUTS)
-
-    @computed_field
-    @property
     def media_download_url(self) -> Optional[str]:
         """Where the Media Archive downloads from, relative to the API root;
         null when the Challenge has no media."""
         if not self.media_archive_key:
             return None
-        return download_path(self.id, ChallengeFile.MEDIA)
+        return media_download_path(self.id)
 
     created_at: datetime.datetime
     updated_at: datetime.datetime

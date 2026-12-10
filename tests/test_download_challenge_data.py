@@ -1,6 +1,8 @@
-"""Challenge data downloads: anyone, signed in or not, downloads a Challenge's
-Inputs and Media Archive from our storage, named after its repo. The Ground
-Truth is never downloadable."""
+"""Media downloads: anyone, signed in or not, downloads a Challenge's Media
+Archive from our storage, named after its repo. Nothing else is downloadable
+this way: not the Inputs, never the Ground Truth."""
+
+import pytest
 
 from test_create_challenge import (  # noqa: F401  (category is a fixture)
     OCR_GROUND_TRUTH,
@@ -49,23 +51,13 @@ def test_a_visitor_downloads_the_media_archive_named_after_the_repo(client, admi
     assert file_name == f"{created['repo_name']}-media.zip"
 
 
-def test_a_visitor_downloads_the_inputs_named_after_the_repo(client, admin_headers, category, storage):
-    created = create_ocr_challenge(client, admin_headers, category, zip_of("images/p1.png", "images/p2.png"))
-
-    view = public_view(client, created["id"])
-    content, file_name = served(storage, download(client, view["inputs_download_url"]))
-
-    assert content == OCR_INPUTS
-    assert file_name == f"{created['repo_name']}-inputs.jsonl"
-
-
-def test_the_public_view_and_list_give_download_paths_but_never_storage_keys(client, admin_headers, category):
+def test_the_public_view_and_list_give_the_media_download_path_but_never_storage_keys(client, admin_headers, category):
     created = create_ocr_challenge(client, admin_headers, category, zip_of("images/p1.png", "images/p2.png"))
 
     [listed] = client.get("/challenges/list").json()
     for view in (public_view(client, created["id"]), listed):
         assert view["media_download_url"] == f"/challenges/{created['id']}/download/media"
-        assert view["inputs_download_url"] == f"/challenges/{created['id']}/download/inputs"
+        assert "inputs_download_url" not in view
         assert not {"inputs_key", "media_archive_key", "ground_truth_key"} & view.keys()
 
 
@@ -78,12 +70,13 @@ def test_a_challenge_without_media_has_no_media_download(client, admin_headers, 
     assert storage.presigned_downloads == []
 
 
-def test_the_ground_truth_is_not_downloadable(client, admin_headers, category, storage):
+@pytest.mark.parametrize("file", ["inputs", "ground_truth"])
+def test_only_the_media_archive_is_downloadable(client, admin_headers, category, storage, file):
     created = create_challenge(client, admin_headers, category).json()
 
-    response = client.get(f"/challenges/{created['id']}/download/ground_truth", follow_redirects=False)
+    response = client.get(f"/challenges/{created['id']}/download/{file}", follow_redirects=False)
 
-    assert response.status_code == 422
+    assert response.status_code == 404
     assert storage.presigned_downloads == []
 
 

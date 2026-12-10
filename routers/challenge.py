@@ -21,7 +21,7 @@ import uuid
 from ports.clock import Clock, get_clock
 from ports.object_storage import ObjectStorage, get_object_storage, private_key, public_key
 from service import scorer_catalogue
-from service.challenge_download import ChallengeFile, ChallengeFileNotFound, presigned_download_url
+from service.challenge_download import NoMediaArchive, presigned_media_url
 from service.challenge_data import (
     DATA_FIELDS,
     GROUND_TRUTH_FIELD,
@@ -119,27 +119,25 @@ async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., descri
 
 
 @router.get(
-    "/{challenge_id}/download/{file}",
+    "/{challenge_id}/download/media",
     status_code=status.HTTP_307_TEMPORARY_REDIRECT,
     response_class=RedirectResponse,
-    responses={404: {"description": "No live Challenge has that id, or it has no such file."}},
+    responses={404: {"description": "No live Challenge has that id, or it has no Media Archive."}},
 )
-def download_challenge_file(
+def download_challenge_media(
     db: db_dependency,
     storage: ObjectStorage = Depends(get_object_storage),
     challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
-    file: ChallengeFile = Path(..., description="Which public file: `inputs` or `media`"),
 ) -> RedirectResponse:
     """
-    Download a Challenge's Inputs as ``<repo name>-inputs.jsonl`` or its Media
-    Archive as ``<repo name>-media.zip``; no sign-in. Redirects to a
-    short-lived storage URL. The Ground Truth is never downloadable.
+    Download a Challenge's Media Archive as ``<repo name>-media.zip``; no
+    sign-in. Redirects to a short-lived storage URL.
     """
     challenge = _live_challenge_or_404(db, challenge_id)
     try:
-        return RedirectResponse(presigned_download_url(storage, challenge, file))
-    except ChallengeFileNotFound:
-        raise HTTPException(status_code=404, detail=f"This Challenge has no {file.value} file.")
+        return RedirectResponse(presigned_media_url(storage, challenge))
+    except NoMediaArchive:
+        raise HTTPException(status_code=404, detail="This Challenge has no Media Archive.")
 
 # for creating a challenge
 
