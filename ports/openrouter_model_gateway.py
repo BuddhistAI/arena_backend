@@ -23,7 +23,7 @@ OpenRouter's HTTP API; nothing in the test suite calls OpenRouter itself.
 import os
 import threading
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import requests
 
@@ -74,15 +74,19 @@ class OpenRouterModelGateway:
         return f"OpenRouterModelGateway(base_url={self.base_url!r})"
 
     @classmethod
-    def from_env(cls) -> "OpenRouterModelGateway":
-        api_key = os.getenv("OPENROUTER_API_KEY")
+    def from_env(cls, environ: Optional[Mapping[str, str]] = None, **options: Any) -> "OpenRouterModelGateway":
+        """Configured from ``environ`` (the process environment by default);
+        ``options`` go to the constructor (``session``, ``completion_timeout``)."""
+        environ = os.environ if environ is None else environ
+        api_key = environ.get("OPENROUTER_API_KEY")
         if not api_key:
             raise ModelGatewayNotConfigured("OPENROUTER_API_KEY is not set")
         return cls(
             api_key=api_key,
-            base_url=os.getenv("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL,
-            app_title=os.getenv("OPENROUTER_APP_TITLE") or DEFAULT_APP_TITLE,
-            app_url=os.getenv("OPENROUTER_APP_URL") or None,
+            base_url=environ.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL,
+            app_title=environ.get("OPENROUTER_APP_TITLE") or DEFAULT_APP_TITLE,
+            app_url=environ.get("OPENROUTER_APP_URL") or None,
+            **options,
         )
 
     def _headers(self) -> Dict[str, str]:
@@ -186,6 +190,7 @@ def _gateway_model(entry: Any) -> Optional[GatewayModel]:
     except (TypeError, ValueError, OverflowError):
         released_at = datetime.fromtimestamp(0, timezone.utc)
     return GatewayModel(
+        provider=PROVIDER,
         id=entry["id"],
         name=str(entry.get("name") or entry["id"]),
         input_modalities=tuple(architecture.get("input_modalities") or ()),

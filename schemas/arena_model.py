@@ -17,11 +17,15 @@ def price_per_million(price_per_token: Decimal) -> Optional[str]:
 
 
 class OpenRouterModelRead(BaseModel):
-    """A text model OpenRouter lists that can join an Arena Model Pool."""
+    """A text model OpenRouter or a configured inference provider lists that
+    can join an Arena Model Pool."""
 
-    id: str = Field(..., description="OpenRouter's model id, e.g. anthropic/claude-sonnet-4.5")
-    name: str = Field(..., description="OpenRouter's name for the model")
-    released_at: datetime.datetime = Field(..., description="When OpenRouter added the model (UTC)")
+    id: str = Field(..., description="The model's Arena id, e.g. anthropic/claude-sonnet-4.5 or monlam/melong-2.8")
+    name: str = Field(..., description="The inference provider's name for the model")
+    provider: str = Field(..., description="The inference provider that serves it, e.g. OpenRouter or Monlam")
+    released_at: datetime.datetime = Field(
+        ..., description="When OpenRouter added the model, or its configured release date (UTC)"
+    )
     prompt_price_per_million: Optional[str] = Field(
         ..., description="USD per million prompt tokens, as a decimal; null when the price varies per request"
     )
@@ -34,6 +38,7 @@ class OpenRouterModelRead(BaseModel):
         return cls(
             id=model.id,
             name=model.name,
+            provider=model.provider,
             released_at=model.released_at,
             prompt_price_per_million=price_per_million(model.prompt_price),
             completion_price_per_million=price_per_million(model.completion_price),

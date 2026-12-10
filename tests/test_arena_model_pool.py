@@ -54,6 +54,7 @@ def test_admin_sees_openrouter_text_models_newest_first_with_release_date_and_pr
     assert models[2] == {
         "id": GPT,
         "name": "OpenAI: GPT-5",
+        "provider": "OpenRouter",
         "released_at": "2025-08-07T17:30:00",
         "prompt_price_per_million": "1.25",
         "completion_price_per_million": "10",
@@ -269,10 +270,10 @@ def openrouter_not_configured(app, client, monkeypatch):
     from ports import model_gateway
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    model_gateway._openrouter_model_gateway.cache_clear()
+    model_gateway._model_gateway_from_env.cache_clear()
     app.dependency_overrides.pop(model_gateway.get_model_gateway)
     yield
-    model_gateway._openrouter_model_gateway.cache_clear()
+    model_gateway._model_gateway_from_env.cache_clear()
 
 
 def gateway_endpoints(arena_challenge_id):

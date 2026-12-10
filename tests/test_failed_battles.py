@@ -107,7 +107,7 @@ def test_without_an_openrouter_key_the_server_still_sweeps_stuck_battles(
     # Started by the test clock, long before the real clock's now.
     stuck = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    model_gateway._openrouter_model_gateway.cache_clear()
+    model_gateway._model_gateway_from_env.cache_clear()
 
     battle_worker.start_battle_workers()
     try:

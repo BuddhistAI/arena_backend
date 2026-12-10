@@ -1,10 +1,12 @@
 """Model gateway port: the Arena's one way to reach language models, through
-OpenRouter (ADR 0004).
+OpenRouter (ADR 0004) and the inference providers configured besides it
+(ADR 0005).
 
 Operations:
 
-- ``list_models()``: every model OpenRouter offers right now, with its input
-  and output types, prices and release date. Filtering (text models only, no
+- ``list_models()``: every model OpenRouter offers right now, plus the
+  configured providers' models, each with its input and output types,
+  prices, release date and provider. Filtering (text models only, no
   ``:free`` variants) is the Arena Model Pool's rule, not the gateway's.
 
 - ``complete(model_id, system, user, settings, cancel=None)``: one system
@@ -13,10 +15,12 @@ Operations:
   ``Usage`` come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
   Failure, timeout and cancellation are distinct ``ModelGatewayError``s.
 
-In production ``get_model_gateway`` returns ``OpenRouterModelGateway``,
-configured from the environment. Without ``OPENROUTER_API_KEY`` it raises
-``ModelGatewayNotConfigured``, which ``main.py`` answers with 503, so the
-backend starts and everything else keeps working. Tests override the
+In production ``get_model_gateway`` returns ``RoutingModelGateway``,
+configured from the environment: it sends each call to the configured
+provider that lists the id, and any other id to OpenRouter. Without
+``OPENROUTER_API_KEY`` it raises ``ModelGatewayNotConfigured``, which
+``main.py`` answers with 503, so the backend starts and everything else
+keeps working. Tests override the
 dependency with ``InMemoryModelGateway``.
 """
 
@@ -32,16 +36,22 @@ FREE_VARIANT_SUFFIX = ":free"
 
 @dataclass(frozen=True)
 class GatewayModel:
-    """A model as OpenRouter lists it.
+    """A model as its inference provider lists it: OpenRouter, or a provider
+    configured besides it (ADR 0005).
 
     Attributes:
-        id: OpenRouter's model id, e.g. ``anthropic/claude-sonnet-4.5``.
-        name: OpenRouter's display name, e.g. ``Anthropic: Claude Sonnet 4.5``.
+        id: The model's Arena id: OpenRouter's model id, e.g.
+            ``anthropic/claude-sonnet-4.5``, or a configured one, e.g.
+            ``monlam/melong-2.8``.
+        name: Its display name, e.g. ``Anthropic: Claude Sonnet 4.5``.
         input_modalities: What the model takes, e.g. ``("text", "image")``.
         output_modalities: What the model returns, e.g. ``("text",)``.
         prompt_price: USD per prompt token.
         completion_price: USD per completion token.
-        released_at: When OpenRouter added the model (naive UTC).
+        released_at: When OpenRouter added the model, or its configured
+            release date (naive UTC).
+        provider: The inference provider that serves it: ``OpenRouter``, or
+            a configured provider's name, e.g. ``Monlam``.
     """
 
     id: str
@@ -51,6 +61,7 @@ class GatewayModel:
     prompt_price: Decimal
     completion_price: Decimal
     released_at: datetime
+    provider: str = "OpenRouter"
 
     @property
     def is_free_variant(self) -> bool:
@@ -87,14 +98,16 @@ There are no retries."""
 
 @dataclass(frozen=True)
 class Usage:
-    """What one completion used, as OpenRouter accounted it.
+    """What one completion used, as its inference provider accounted it.
 
     Attributes:
         prompt_tokens: Tokens read.
         completion_tokens: Tokens written (reasoning tokens included).
-        cost_usd: What OpenRouter charged, in USD.
+        cost_usd: What the call cost, in USD: as OpenRouter or a configured
+            provider reported it, or else at the configured prices.
         served_model: The model that actually answered, e.g. a dated snapshot.
-        provider: The provider OpenRouter routed the call to, e.g. ``OpenAI``.
+        provider: The provider OpenRouter routed the call to, e.g.
+            ``OpenAI``, or the configured provider's name, e.g. ``Monlam``.
     """
 
     prompt_tokens: int
@@ -140,7 +153,8 @@ class ModelGatewayNotConfigured(RuntimeError):
 
 class ModelGateway(Protocol):
     def list_models(self) -> List[GatewayModel]:
-        """Every model OpenRouter lists now. Raises ``ModelGatewayError``."""
+        """Every model OpenRouter lists now, plus the configured providers'.
+        Raises ``ModelGatewayError``."""
 
     def complete(
         self,
@@ -278,14 +292,15 @@ def _default_completion(model_id: str, user: str) -> Completion:
 
 
 @lru_cache()
-def _openrouter_model_gateway() -> ModelGateway:
-    from ports.openrouter_model_gateway import OpenRouterModelGateway
+def _model_gateway_from_env() -> ModelGateway:
+    from ports.routing_model_gateway import RoutingModelGateway
 
-    return OpenRouterModelGateway.from_env()
+    return RoutingModelGateway.from_env()
 
 
 def get_model_gateway() -> ModelGateway:
-    """FastAPI dependency for the model gateway port: OpenRouter. Raises
-    ``ModelGatewayNotConfigured`` when ``OPENROUTER_API_KEY`` is not set."""
-    return _openrouter_model_gateway()
-
+    """FastAPI dependency for the model gateway port: OpenRouter plus the
+    inference providers configured in ``ARENA_MODEL_PROVIDERS``, read once.
+    Raises ``ModelGatewayNotConfigured`` when ``OPENROUTER_API_KEY`` is not
+    set."""
+    return _model_gateway_from_env()
