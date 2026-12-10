@@ -8,7 +8,7 @@ class ArenaLeaderboardEntry(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    arena_model_id: str = Field(..., description="The Arena Model's OpenRouter id")
+    arena_model_id: str = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
     display_name: str
     rating: float = Field(..., description="Elo Rating in this Arena Challenge; starts at 1000")
     vote_count: int = Field(..., description="How many Votes moved this Rating")

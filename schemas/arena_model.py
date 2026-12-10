@@ -17,11 +17,15 @@ def price_per_million(price_per_token: Decimal) -> Optional[str]:
 
 
 class OpenRouterModelRead(BaseModel):
-    """A text model OpenRouter lists that can join an Arena Model Pool."""
+    """A text model OpenRouter or a configured inference provider lists that
+    can join an Arena Model Pool."""
 
-    id: str = Field(..., description="OpenRouter's model id, e.g. anthropic/claude-sonnet-4.5")
-    name: str = Field(..., description="OpenRouter's name for the model")
-    released_at: datetime.datetime = Field(..., description="When OpenRouter added the model (UTC)")
+    id: str = Field(..., description="The model's Arena id, e.g. anthropic/claude-sonnet-4.5 or monlam/melong-2.8")
+    name: str = Field(..., description="The inference provider's name for the model")
+    provider: str = Field(..., description="The inference provider that serves it, e.g. OpenRouter or Monlam")
+    released_at: datetime.datetime = Field(
+        ..., description="When OpenRouter added the model, or its configured release date (UTC)"
+    )
     prompt_price_per_million: Optional[str] = Field(
         ..., description="USD per million prompt tokens, as a decimal; null when the price varies per request"
     )
@@ -34,6 +38,7 @@ class OpenRouterModelRead(BaseModel):
         return cls(
             id=model.id,
             name=model.name,
+            provider=model.provider,
             released_at=model.released_at,
             prompt_price_per_million=price_per_million(model.prompt_price),
             completion_price_per_million=price_per_million(model.completion_price),
@@ -42,20 +47,20 @@ class OpenRouterModelRead(BaseModel):
 
 
 class OpenRouterListRead(BaseModel):
-    """OpenRouter's text models that are not ``:free`` variants, newest
-    first."""
+    """The text models OpenRouter and the configured inference providers
+    list that are not ``:free`` variants, newest first."""
 
     models: List[OpenRouterModelRead]
 
 
 class OpenRouterPoolModelRead(OpenRouterModelRead):
-    """A model OpenRouter lists, read against one Arena Challenge's pool."""
+    """A listed model, read against one Arena Challenge's pool."""
 
     in_pool: bool = Field(..., description="Whether the model is already in this Arena Challenge's pool")
 
 
 class ArenaModelAdd(BaseModel):
-    id: str = Field(..., description="OpenRouter's model id, as the OpenRouter list gives it")
+    id: str = Field(..., description="The model's Arena id, as the model list gives it, e.g. monlam/melong-2.8")
 
 
 class ArenaModelRename(BaseModel):
@@ -74,7 +79,7 @@ class ArenaModelRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    id: str = Field(..., description="OpenRouter's model id")
+    id: str = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
     display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
     added_by: str = Field(..., description="Id of the admin who first added the model to a pool")
     created_at: datetime.datetime
@@ -86,18 +91,21 @@ class PoolMemberRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    id: str = Field(..., description="OpenRouter's model id")
+    id: str = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
     display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
     added_by: str = Field(..., description="Id of the admin who added it to this pool")
     added_at: datetime.datetime = Field(..., description="When it joined this pool (UTC)")
 
 
 class OpenRouterPoolListRead(BaseModel):
-    """OpenRouter's text models that are not ``:free`` variants, newest
-    first, each marked in one Arena Challenge's pool or not, and, from the
-    same fetch, that pool's members OpenRouter no longer lists."""
+    """The text models OpenRouter and the configured inference providers
+    list that are not ``:free`` variants, newest first, each marked in one
+    Arena Challenge's pool or not, and, from the same fetch, that pool's
+    members no configured inference provider lists any more."""
 
     models: List[OpenRouterPoolModelRead]
     removed_by_openrouter: List[PoolMemberRead] = Field(
-        ..., description="Pool members OpenRouter no longer lists, by display name; an admin decides what to do"
+        ...,
+        description="Pool members no configured inference provider lists any more (OpenRouter or another), by "
+        "display name; an admin decides what to do. The name predates the other inference providers.",
     )

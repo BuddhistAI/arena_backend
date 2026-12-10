@@ -4,6 +4,7 @@ starter from starting another; and the worker's sweep fails Battles stuck
 generating for more than 10 minutes, e.g. after a server restart.
 """
 
+import logging
 import time
 from datetime import timedelta
 
@@ -98,8 +99,8 @@ def test_a_swept_battle_stays_failed_when_its_queued_task_comes_up(
     assert model_gateway.calls == []
 
 
-def test_without_an_openrouter_key_the_server_still_sweeps_stuck_battles(
-    client, pool, arena_challenge, user_headers, admin_headers, monkeypatch
+def test_without_any_inference_provider_key_the_server_logs_why_and_only_sweeps_stuck_battles(
+    client, pool, arena_challenge, user_headers, admin_headers, monkeypatch, caplog
 ):
     import battle_worker
     from ports import model_gateway
@@ -107,14 +108,35 @@ def test_without_an_openrouter_key_the_server_still_sweeps_stuck_battles(
     # Started by the test clock, long before the real clock's now.
     stuck = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    model_gateway._openrouter_model_gateway.cache_clear()
+    monkeypatch.delenv("ARENA_MODEL_PROVIDERS", raising=False)
+    model_gateway._model_gateway_from_env.cache_clear()
 
-    battle_worker.start_battle_workers()
+    with caplog.at_level(logging.WARNING, logger="battle_worker"):
+        battle_worker.start_battle_workers()
     try:
         deadline = time.monotonic() + 5
         while read_battle(client, admin_headers, stuck)["status"] == "generating" and time.monotonic() < deadline:
             time.sleep(0.05)
+        workers = list(battle_worker._workers)
     finally:
         battle_worker.stop_battle_workers()
 
     assert read_battle(client, admin_headers, stuck)["status"] == "failed"
+    assert workers == []
+    assert "Battle workers not started: no inference provider configured" in caplog.text
+
+
+def test_a_malformed_provider_config_stops_the_server_at_startup_naming_the_entry(monkeypatch):
+    import battle_worker
+    from ports import model_gateway
+    from ports.provider_config import ProviderConfigError
+
+    monkeypatch.setenv("ARENA_MODEL_PROVIDERS", '[{"name": "Monlam"}]')
+    model_gateway._model_gateway_from_env.cache_clear()
+
+    try:
+        with pytest.raises(ProviderConfigError, match="provider 1 \\(Monlam\\) has no"):
+            battle_worker.start_battle_workers()
+    finally:
+        battle_worker.stop_battle_workers()
+        model_gateway._model_gateway_from_env.cache_clear()

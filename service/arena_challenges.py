@@ -47,7 +47,8 @@ def create(
 
     Args:
         db: The session; committed here. Nothing is stored on refusal.
-        gateway: OpenRouter, asked once whether it offers every starting model.
+        gateway: The model gateway, asked once whether an inference provider
+            offers every starting model.
         fields: Name, languages, Arena Prompt and starting models.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
@@ -56,9 +57,10 @@ def create(
         The stored Arena Challenge.
 
     Raises:
-        arena_model_pool.ModelNotOffered: naming every starting model OpenRouter
-            does not offer as a text model that is not a ``:free`` variant.
-        ModelGatewayError: OpenRouter could not be asked.
+        arena_model_pool.ModelNotOffered: naming every starting model no
+            inference provider offers as a text model that is not a ``:free``
+            variant.
+        ModelGatewayError: An inference provider could not be asked.
     """
     starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
     arena_challenge = ArenaChallenge(
