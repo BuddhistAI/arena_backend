@@ -1,5 +1,5 @@
 from fastapi import APIRouter, status, HTTPException, Depends, Path, Form, File, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from dataclasses import dataclass
 from typing import Annotated, Dict, Iterable, List, Optional
@@ -21,6 +21,7 @@ import uuid
 from ports.clock import Clock, get_clock
 from ports.object_storage import ObjectStorage, get_object_storage, private_key, public_key
 from service import scorer_catalogue
+from service.challenge_download import ChallengeFile, ChallengeFileNotFound, presigned_download_url
 from service.challenge_data import (
     DATA_FIELDS,
     GROUND_TRUTH_FIELD,
@@ -115,6 +116,30 @@ def admin_get_challenge(
 @router.get("/{challenge_id}", response_model=ChallengeRead)
 async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., description="This is the ID of the challenge")):
     return _live_challenge_or_404(db, challenge_id)
+
+
+@router.get(
+    "/{challenge_id}/download/{file}",
+    status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    response_class=RedirectResponse,
+    responses={404: {"description": "No live Challenge has that id, or it has no such file."}},
+)
+def download_challenge_file(
+    db: db_dependency,
+    storage: ObjectStorage = Depends(get_object_storage),
+    challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
+    file: ChallengeFile = Path(..., description="Which public file: `inputs` or `media`"),
+) -> RedirectResponse:
+    """
+    Download a Challenge's Inputs as ``<repo name>-inputs.jsonl`` or its Media
+    Archive as ``<repo name>-media.zip``; no sign-in. Redirects to a
+    short-lived storage URL. The Ground Truth is never downloadable.
+    """
+    challenge = _live_challenge_or_404(db, challenge_id)
+    try:
+        return RedirectResponse(presigned_download_url(storage, challenge, file))
+    except ChallengeFileNotFound:
+        raise HTTPException(status_code=404, detail=f"This Challenge has no {file.value} file.")
 
 # for creating a challenge
 
