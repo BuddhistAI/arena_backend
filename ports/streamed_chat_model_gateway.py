@@ -4,17 +4,18 @@ endpoint, described by a ``ProviderConfig``.
 
 ``complete`` posts the Arena Prompt as the system message and the Arena's
 temperature and max tokens, under the provider's own model name, plus the
-configured extra fields; OpenRouter-only fields (``reasoning``, ``usage``)
-are not sent. Like OpenRouter's, the call is made once, never retried, and
-given up after ``COMPLETION_TIMEOUT_SECONDS`` or when cancelled, closing the
-connection (``ports.streamed_chat``).
+configured extra fields, which never replace those. OpenRouter-only fields
+(``reasoning``, ``usage``) are not sent. Like OpenRouter's, the call is made
+once, never retried, and given up after ``COMPLETION_TIMEOUT_SECONDS`` or
+when cancelled, closing the connection (``ports.streamed_chat``).
 
 The cost is what the provider reports in its stream's usage event, or else
-the token counts at the configured prices (zero without token counts).
+(none reported, or not a valid amount) the token counts at the configured
+prices, which is zero without token counts.
 """
 
 import threading
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -34,7 +35,6 @@ from ports.streamed_chat import (
     call_with_deadline,
     error_message,
     post_streamed_chat,
-    price,
     token_count,
 )
 
@@ -78,11 +78,11 @@ class StreamedChatModelGateway:
         if model is None:
             raise ModelGatewayError(f"{provider.name} does not offer {model_id}")
         payload = {
+            **provider.extra_body,  # first, so the Arena's own fields win
             provider.model_field: model.model_name,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": settings.temperature,
             "max_tokens": settings.max_tokens,
-            **provider.extra_body,
         }
         headers = {provider.key_header: f"{provider.key_prefix}{self._api_key}"}
 
@@ -107,9 +107,8 @@ class StreamedChatModelGateway:
         usage = body.get("usage") or {}
         prompt_tokens = token_count(usage.get("prompt_tokens"))
         completion_tokens = token_count(usage.get("completion_tokens"))
-        if usage.get("cost") is not None:
-            cost = price(usage, "cost")
-        else:
+        cost = _reported_cost(usage)
+        if cost is None:
             cost = prompt_tokens * model.prompt_price + completion_tokens * model.completion_price
         return Completion(
             output=output,
@@ -121,6 +120,19 @@ class StreamedChatModelGateway:
                 provider=self.provider.name,
             ),
         )
+
+
+def _reported_cost(usage: Dict[str, Any]) -> Optional[Decimal]:
+    """The USD cost the provider reports, or None if it reports none or one
+    that is not a finite, non-negative amount."""
+    value = usage.get("cost")
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    try:
+        cost = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return cost if cost.is_finite() and cost >= 0 else None
 
 
 def _reason(body: Any) -> Optional[str]:

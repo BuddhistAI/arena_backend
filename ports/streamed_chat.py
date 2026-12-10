@@ -10,7 +10,10 @@ it does, so that the provider stops generating.
 
 Every helper takes the provider's name, which its error messages lead with
 (``"OpenRouter answered 404: ..."``). What is particular to a provider (its
-request body, headers and how it reports usage) stays in its gateway.
+request body and headers, how it reads an error body, and how it turns
+usage into a cost) stays in its gateway. The stream reader is shared, so it
+accepts every way a provider may report usage in a stream: a ``usage``
+field on a chunk, or a top-level ``{"type": "usage", ...}`` event.
 """
 
 import json
@@ -163,9 +166,9 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
     """The server-sent events of a streamed chat completion, assembled into
     the shape of an unstreamed answer: the deltas' text joined into one
     message, the last finish reason, and the model, provider, usage and any
-    error the chunks carry. A top-level ``{"type": "usage", ...}`` event
-    (Monlam's last) adds its fields, e.g. ``cost``, to the usage. Comment
-    lines (keep-alives) and blank lines are skipped."""
+    error the chunks carry. A top-level ``{"type": "usage", ...}`` event,
+    which some providers send last, adds its fields, e.g. ``cost``, to the
+    usage. Comment lines (keep-alives) and blank lines are skipped."""
     choice: Dict[str, Any] = {"message": {"content": ""}}
     answer: Dict[str, Any] = {"choices": [choice]}
     for line in lines:
@@ -180,7 +183,7 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
             chunk = None
         if not isinstance(chunk, dict):
             raise ModelGatewayError(f"{provider} answered POST {path} with invalid JSON")
-        if chunk.get("type") == "usage":  # a final usage event, as Monlam sends
+        if chunk.get("type") == "usage":  # a usage event rather than a chunk
             usage = {key: value for key, value in chunk.items() if key not in ("type", "usage")}
             if isinstance(chunk.get("usage"), dict):
                 usage.update(chunk["usage"])

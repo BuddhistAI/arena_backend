@@ -17,12 +17,16 @@ OpenAI-style chat endpoint and the models it offers::
                   "display_name": "Monlam Melong 2.8",
                   "prompt_price_per_million": "0.80",
                   "completion_price_per_million": "2.16",
-                  "released_at": "2026-10-01"}]}]
+                  "released_at": "2026-12-01"}]}]
 
-``key_prefix`` (default empty) goes before the key in its header, e.g.
-``"Bearer "``; ``extra_body`` (default none) is merged into every request
-body. The key itself is never in the config, only the name of the
-environment variable that holds it.
+(Melong's ``released_at`` is a placeholder until the release check with a
+real Monlam key confirms it.) ``key_prefix`` (default empty) goes before
+the key in its header, e.g. ``"Bearer "``; ``extra_body`` (default none) is
+merged into every request body, but may not set the fields the Arena sets
+itself (``messages``, ``temperature``, ``max_tokens`` and the model field).
+An Arena id must start with a prefix (its part before the first ``/``) that
+no id in OpenRouter's live list starts with. The key itself is never in
+the config, only the name of the environment variable that holds it.
 """
 
 import json
@@ -31,11 +35,15 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable, List, Mapping, Sequence, Tuple
 
-from ports.model_gateway import GatewayModel, ModelGatewayError
+from ports.model_gateway import GatewayModel
 
 VARIABLE = "ARENA_MODEL_PROVIDERS"
 
 TOKENS_PER_MILLION = Decimal(1_000_000)
+
+# The request fields the Arena sets in every call, besides the provider's
+# model field; ``extra_body`` may not set them.
+ARENA_REQUEST_FIELDS = frozenset({"messages", "temperature", "max_tokens"})
 
 
 class ProviderConfigError(ValueError):
@@ -101,7 +109,8 @@ def parse_provider_config(raw: str) -> List[ProviderConfig]:
 
     Raises:
         ProviderConfigError: The value is not JSON, an entry misses a field
-            or has an invalid one, or an Arena id is configured twice; the
+            or has an invalid one, ``extra_body`` sets a field the Arena
+            sets itself, or an Arena id is configured twice; the
             message names the entry, e.g. ``provider 1 (Monlam), model 1
             (monlam/melong-2.8) has no "model_name"``.
     """
@@ -125,23 +134,44 @@ def parse_provider_config(raw: str) -> List[ProviderConfig]:
     return providers
 
 
-class ArenaIdCollision(ProviderConfigError, ModelGatewayError):
-    """A configured Arena id is also an OpenRouter model id, so the Arena
-    could not tell which model it means. A config error at startup; a
-    gateway error if OpenRouter starts listing the id later."""
+class ArenaIdCollision(ProviderConfigError):
+    """A configured Arena id starts with a prefix (its part before the first
+    ``/``) that an OpenRouter model id in the live list also starts with, so
+    the two could clash. Refused at startup; found later, the configured
+    model is left out of the model list."""
+
+    def __init__(self, message: str, model_id: str) -> None:
+        super().__init__(message)
+        self.model_id = model_id
+
+
+def openrouter_collisions(
+    providers: Sequence[ProviderConfig], openrouter_ids: Iterable[str]
+) -> List[ArenaIdCollision]:
+    """An ``ArenaIdCollision``, naming the entry, for every configured Arena
+    id whose prefix an id in OpenRouter's live list also has."""
+    openrouter_prefixes = {_prefix(model_id) for model_id in openrouter_ids}
+    return [
+        ArenaIdCollision(
+            f'{VARIABLE}: provider {n} ({provider.name}), model {m}: {model.id} starts with "{_prefix(model.id)}", '
+            "a prefix OpenRouter uses; give it one OpenRouter doesn't use",
+            model.id,
+        )
+        for n, provider in enumerate(providers, start=1)
+        for m, model in enumerate(provider.models, start=1)
+        if _prefix(model.id) in openrouter_prefixes
+    ]
 
 
 def check_against_openrouter(providers: Sequence[ProviderConfig], openrouter_ids: Iterable[str]) -> None:
-    """Raises ``ArenaIdCollision``, naming the entry, if a configured Arena id
-    is in OpenRouter's live list."""
-    openrouter_ids = set(openrouter_ids)
-    for n, provider in enumerate(providers, start=1):
-        for m, model in enumerate(provider.models, start=1):
-            if model.id in openrouter_ids:
-                raise ArenaIdCollision(
-                    f"{VARIABLE}: provider {n} ({provider.name}), model {m}: {model.id} is also an OpenRouter "
-                    "model id; give it a prefix OpenRouter doesn't use"
-                )
+    """Raises the first of ``openrouter_collisions``, if any."""
+    collisions = openrouter_collisions(providers, openrouter_ids)
+    if collisions:
+        raise collisions[0]
+
+
+def _prefix(model_id: str) -> str:
+    return model_id.split("/", 1)[0]
 
 
 class _Entry:
@@ -183,9 +213,13 @@ def _provider(entry: _Entry) -> ProviderConfig:
     key_prefix = entry.value.get("key_prefix") or ""
     if not isinstance(key_prefix, str):
         raise entry.invalid("key_prefix")
+    model_field = entry.text("model_field")
     extra_body = entry.value.get("extra_body") or {}
     if not isinstance(extra_body, dict):
         raise entry.invalid("extra_body")
+    reserved = sorted(set(extra_body) & {*ARENA_REQUEST_FIELDS, model_field})
+    if reserved:
+        raise entry.refuse(f'has "extra_body" fields the Arena sets itself: {", ".join(reserved)}')
     models = entry.required("models")
     if not isinstance(models, list) or not models:
         raise entry.invalid("models")
@@ -196,7 +230,7 @@ def _provider(entry: _Entry) -> ProviderConfig:
         key_variable=entry.text("key_variable"),
         key_header=entry.text("key_header"),
         key_prefix=key_prefix,
-        model_field=entry.text("model_field"),
+        model_field=model_field,
         extra_body=dict(extra_body),
         models=tuple(_model(_Entry(f"{entry.label}, model {m}", model)) for m, model in enumerate(models, start=1)),
     )

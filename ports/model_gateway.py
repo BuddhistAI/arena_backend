@@ -35,6 +35,9 @@ from typing import Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
 FREE_VARIANT_SUFFIX = ":free"
 
+# The provider name of the models OpenRouter serves.
+OPENROUTER = "OpenRouter"
+
 
 @dataclass(frozen=True)
 class GatewayModel:
@@ -63,7 +66,7 @@ class GatewayModel:
     prompt_price: Decimal
     completion_price: Decimal
     released_at: datetime
-    provider: str = "OpenRouter"
+    provider: str = OPENROUTER
 
     @property
     def is_free_variant(self) -> bool:

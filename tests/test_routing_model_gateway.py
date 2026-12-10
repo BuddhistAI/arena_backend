@@ -3,6 +3,7 @@ plus the inference providers configured in ``ARENA_MODEL_PROVIDERS``
 (ADR 0005), against a stand-in HTTP session (tests never call OpenRouter or
 Monlam): what each call sends, where it goes, and what comes back."""
 
+import dataclasses
 import json
 import logging
 import threading
@@ -22,8 +23,9 @@ from ports.model_gateway import (
     ModelGatewayTimeout,
     Usage,
 )
-from ports.provider_config import ProviderConfigError
+from ports.provider_config import ProviderConfigError, parse_provider_config
 from ports.routing_model_gateway import RoutingModelGateway
+from ports.streamed_chat_model_gateway import StreamedChatModelGateway
 from test_openrouter_model_gateway import SERVED, HangingResponse, server_sent_events
 
 MONLAM = {
@@ -196,6 +198,28 @@ def test_without_a_reported_cost_the_tokens_are_charged_at_the_configured_prices
     assert usage.served_model == "melong-2.8-20261001"
 
 
+@pytest.mark.parametrize("cost", ["n/a", "", {"usd": 1}, "NaN", "-0.5"])
+def test_a_malformed_reported_cost_is_ignored_and_the_tokens_are_charged_at_the_configured_prices(cost):
+    session = FakeSession()
+    session.answers[MONLAM_CHAT] = StreamedResponse(
+        lines=monlam_events(
+            {"choices": [{"delta": {"content": "Greetings."}}]},
+            {"type": "usage", "prompt_tokens": 1000, "completion_tokens": 500, "cost": cost},
+        )
+    )
+
+    assert complete(gateway(session)).usage.cost_usd == Decimal("0.00188")
+
+
+def test_a_malformed_reported_cost_without_token_counts_is_zero():
+    session = FakeSession()
+    session.answers[MONLAM_CHAT] = StreamedResponse(
+        lines=monlam_events({"choices": [{"delta": {"content": "Greetings."}}]}, {"type": "usage", "cost": "n/a"})
+    )
+
+    assert complete(gateway(session)).usage.cost_usd == 0
+
+
 def test_without_a_reported_cost_or_token_counts_the_cost_is_zero():
     session = FakeSession()
     session.answers[MONLAM_CHAT] = StreamedResponse(
@@ -279,6 +303,31 @@ def test_a_provider_with_an_openai_style_key_and_extra_fields_gets_them_in_every
     assert post["json"]["model"] == "buddhist-nlp/mitra-qwen35-it"
     assert post["json"]["stream"] is True
     assert completion.usage.provider == "Mitra"
+
+
+def test_extra_fields_never_replace_the_arenas_own_request_fields():
+    # The config refuses such extra fields; a provider built without that
+    # check still sends the Arena's values.
+    [provider] = parse_provider_config(json.dumps([MONLAM]))
+    provider = dataclasses.replace(
+        provider,
+        extra_body={"model_name": "melong-3", "messages": [], "temperature": 1, "max_tokens": 1, "top_p": 0.9},
+    )
+    session = FakeSession()
+
+    complete(StreamedChatModelGateway(provider, api_key="monlam-secret-key", session=session))
+
+    [post] = session.posts
+    assert post["json"] == {
+        "top_p": 0.9,
+        "model_name": "melong-2.8",
+        "messages": [
+            {"role": "system", "content": "Translate into English."},
+            {"role": "user", "content": "བཀྲ་ཤིས།"},
+        ],
+        "temperature": 0,
+        "max_tokens": 4096,
+    }
 
 
 @pytest.mark.parametrize(
@@ -472,6 +521,18 @@ MELONG = MONLAM["models"][0]
             json.dumps([MONLAM, {**MONLAM, "name": "Monlam again"}]),
             "provider 2 (Monlam again), model 1: monlam/melong-2.8 is configured twice",
         ),
+        (
+            json.dumps([{**MONLAM, "extra_body": {"temperature": 1, "top_p": 0.9}}]),
+            'provider 1 (Monlam) has "extra_body" fields the Arena sets itself: temperature',
+        ),
+        (
+            json.dumps([{**MONLAM, "extra_body": {"messages": [], "max_tokens": 10}}]),
+            'provider 1 (Monlam) has "extra_body" fields the Arena sets itself: max_tokens, messages',
+        ),
+        (
+            json.dumps([{**MONLAM, "extra_body": {"model_name": "melong-3"}}]),
+            'provider 1 (Monlam) has "extra_body" fields the Arena sets itself: model_name',
+        ),
     ],
     ids=[
         "invalid JSON",
@@ -482,6 +543,9 @@ MELONG = MONLAM["models"][0]
         "invalid price",
         "invalid release date",
         "duplicate Arena id",
+        "extra field overriding the temperature",
+        "extra fields overriding the messages and max tokens",
+        "extra field overriding the model field",
     ],
 )
 def test_a_malformed_provider_config_is_refused_naming_the_entry(value, message):
@@ -493,34 +557,74 @@ def test_a_malformed_provider_config_is_refused_naming_the_entry(value, message)
     assert message in str(refusal.value)
 
 
-def test_an_arena_id_that_openrouter_also_lists_is_refused_naming_the_entry():
-    clashing = {**MONLAM, "models": [{**MELONG, "id": "openai/gpt-5"}]}
+@pytest.mark.parametrize("arena_id", ["openai/gpt-5", "openai/melong-2.8", "openai"])
+def test_an_arena_id_with_a_prefix_openrouter_uses_is_refused_naming_the_entry(arena_id):
+    clashing = {**MONLAM, "models": [{**MELONG, "id": arena_id}]}
 
     with pytest.raises(ProviderConfigError) as refusal:
         gateway(FakeSession(), providers=[clashing])
 
-    assert "provider 1 (Monlam), model 1: openai/gpt-5 is also an OpenRouter model id" in str(refusal.value)
+    assert f'provider 1 (Monlam), model 1: {arena_id} starts with "openai", a prefix OpenRouter uses' in str(
+        refusal.value
+    )
 
 
-class OpenRouterDownAtFirst(FakeSession):
-    """OpenRouter's model list cannot be fetched the first time."""
+class OpenRouterLists(FakeSession):
+    """OpenRouter's model list: as ``OPENROUTER_MODELS`` at first, then with
+    ``later`` too; if ``down_at_first``, it cannot be fetched the first
+    time."""
 
-    def __init__(self):
+    def __init__(self, later=(), down_at_first=False):
         super().__init__()
         self.gets = 0
+        self.later = later
+        self.down_at_first = down_at_first
 
     def get(self, url, headers=None, timeout=None):
         self.gets += 1
-        if self.gets == 1:
+        if self.gets == 1 and self.down_at_first:
             raise requests.ConnectionError("refused")
-        return super().get(url, headers=headers, timeout=timeout)
+        listed = OPENROUTER_MODELS["data"] + ([] if self.gets == 1 else [openrouter_model(i) for i in self.later])
+        return StreamedResponse(body={"data": listed})
 
 
-def test_if_openrouter_is_down_at_startup_the_first_listing_refuses_a_clashing_arena_id(caplog):
-    clashing = {**MONLAM, "models": [{**MELONG, "id": "openai/gpt-5"}]}
+def openrouter_model(model_id):
+    return {**OPENROUTER_MODELS["data"][0], "id": model_id, "name": model_id}
+
+
+TWO_MONLAM_MODELS = {
+    **MONLAM,
+    "models": [MELONG, {**MELONG, "id": "monlam-beta/melong-3", "model_name": "melong-3"}],
+}
+
+
+def listed_ids(routing):
+    return [model.id for model in routing.list_models()]
+
+
+def test_an_arena_id_openrouter_clashes_with_later_is_left_out_of_the_list_and_logged_once(caplog):
+    # OpenRouter starts listing a model under Monlam's prefix after startup.
+    routing = gateway(OpenRouterLists(later=["monlam/melong-2.8-instruct"]), providers=[TWO_MONLAM_MODELS])
+
+    with caplog.at_level(logging.ERROR):
+        listings = [listed_ids(routing), listed_ids(routing)]
+
+    assert listings == [["openai/gpt-5", "monlam/melong-2.8-instruct", "monlam-beta/melong-3"]] * 2
+    [error] = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert 'provider 1 (Monlam), model 1: monlam/melong-2.8 starts with "monlam", a prefix OpenRouter uses' in (
+        error.getMessage()
+    )
+
+
+def test_if_openrouter_is_down_at_startup_a_clashing_arena_id_is_left_out_of_later_listings(caplog):
+    clashing = {**TWO_MONLAM_MODELS, "models": [{**MELONG, "id": "openai/gpt-5"}, TWO_MONLAM_MODELS["models"][1]]}
     with caplog.at_level(logging.WARNING):
-        routing = gateway(OpenRouterDownAtFirst(), providers=[clashing])
+        routing = gateway(OpenRouterLists(down_at_first=True), providers=[clashing])
 
     assert "not yet checked against OpenRouter" in caplog.text
-    with pytest.raises(ModelGatewayError, match="openai/gpt-5 is also an OpenRouter model id"):
-        routing.list_models()
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        ids = listed_ids(routing)
+
+    assert ids == ["openai/gpt-5", "monlam-beta/melong-3"]
+    assert "provider 1 (Monlam), model 1: openai/gpt-5 starts with \"openai\"" in caplog.text

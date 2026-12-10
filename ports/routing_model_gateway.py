@@ -12,7 +12,9 @@ from ``OPENROUTER_*`` (see ``ports.openrouter_model_gateway``), and one
 variable is not set, OpenRouter included, is a ``KeylessProvider``: its
 models are left out (the log warns once) and a call to one fails like any
 gateway error. With no key at all it raises ``ModelGatewayNotConfigured``.
-A configured Arena id that OpenRouter also lists is a config error.
+A configured Arena id with a prefix OpenRouter uses is a config error at
+startup; if OpenRouter starts using the prefix later, that model is left
+out of the model list (the log says so) and the rest still lists.
 ``tests/test_routing_model_gateway.py`` checks it against a stand-in HTTP
 session.
 """
@@ -20,12 +22,13 @@ session.
 import logging
 import os
 import threading
-from typing import Any, List, Mapping, Optional, Sequence, Union
+from typing import Any, List, Mapping, Optional, Sequence, Set, Union
 
 from ports.model_gateway import (
     Completion,
     GatewayModel,
     NOT_CONFIGURED,
+    OPENROUTER,
     GenerationSettings,
     ModelGateway,
     ModelGatewayError,
@@ -34,14 +37,13 @@ from ports.model_gateway import (
 from ports.openrouter_model_gateway import KEY_VARIABLE as OPENROUTER_KEY_VARIABLE
 from ports.openrouter_model_gateway import OpenRouterModelGateway
 from ports.provider_config import (
-    ArenaIdCollision,
+    VARIABLE,
     ProviderConfig,
     check_against_openrouter,
+    openrouter_collisions,
     parse_provider_config,
 )
 from ports.streamed_chat_model_gateway import StreamedChatModelGateway
-
-PROVIDERS_VARIABLE = "ARENA_MODEL_PROVIDERS"
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +88,7 @@ class RoutingModelGateway:
         self.openrouter = openrouter
         self.providers = list(providers)
         self.config = list(config)
+        self._logged_collisions: Set[str] = set()
 
     def __repr__(self) -> str:
         return f"RoutingModelGateway(openrouter={self.openrouter!r}, providers={self.providers!r})"
@@ -102,12 +105,12 @@ class RoutingModelGateway:
             ProviderConfigError: ``ARENA_MODEL_PROVIDERS`` is malformed.
         """
         environ = os.environ if environ is None else environ
-        providers = parse_provider_config(environ.get(PROVIDERS_VARIABLE) or "")
+        providers = parse_provider_config(environ.get(VARIABLE) or "")
         try:
             openrouter: Union[ModelGateway, KeylessProvider] = OpenRouterModelGateway.from_env(environ, **options)
         except ModelGatewayNotConfigured:
-            logger.warning("OpenRouter's models are left out: %s is not set", OPENROUTER_KEY_VARIABLE)
-            openrouter = KeylessProvider("OpenRouter", OPENROUTER_KEY_VARIABLE)
+            logger.warning("%s's models are left out: %s is not set", OPENROUTER, OPENROUTER_KEY_VARIABLE)
+            openrouter = KeylessProvider(OPENROUTER, OPENROUTER_KEY_VARIABLE)
         configured = [_gateway(provider, environ, options) for provider in providers]
         if all(isinstance(gateway, KeylessProvider) for gateway in [openrouter, *configured]):
             raise ModelGatewayNotConfigured(NOT_CONFIGURED)
@@ -116,31 +119,37 @@ class RoutingModelGateway:
         return routing
 
     def _check_against_openrouter(self) -> None:
-        """Refuse a configured Arena id that OpenRouter also lists. If
+        """Refuse a configured Arena id with a prefix OpenRouter uses. If
         OpenRouter cannot be asked now, the check waits for the first
         listing (the log says so)."""
         if not self.config or isinstance(self.openrouter, KeylessProvider):
             return
         try:
-            self.list_models()
-        except ArenaIdCollision:
-            raise
+            models = self.openrouter.list_models()
         except ModelGatewayError as exc:
             logger.warning(
                 "%s not yet checked against OpenRouter's model list (%s); every listing checks it",
-                PROVIDERS_VARIABLE,
+                VARIABLE,
                 exc,
             )
+            return
+        check_against_openrouter(self.config, (model.id for model in models))
 
     def list_models(self) -> List[GatewayModel]:
         """OpenRouter's live list, then every configured model of every
         provider with a key. Raises ``ModelGatewayError`` if OpenRouter
-        cannot be asked, and ``ArenaIdCollision`` (a ``ModelGatewayError``)
-        if it lists a configured Arena id."""
+        cannot be asked. A configured model whose Arena id has a prefix
+        OpenRouter now uses is left out, and the log says so (once per
+        model), so the rest of the list still answers."""
         models = self.openrouter.list_models()
-        check_against_openrouter(self.config, (model.id for model in models))
+        clashing = set()
+        for collision in openrouter_collisions(self.config, (model.id for model in models)):
+            clashing.add(collision.model_id)
+            if collision.model_id not in self._logged_collisions:
+                self._logged_collisions.add(collision.model_id)
+                logger.error("%s; it is left out of the model list", collision)
         for provider in self.providers:
-            models += provider.list_models()
+            models += [model for model in provider.list_models() if model.id not in clashing]
         return models
 
     def complete(

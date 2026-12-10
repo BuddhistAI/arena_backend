@@ -29,6 +29,7 @@ import requests
 
 from ports.model_gateway import (
     COMPLETION_TIMEOUT_SECONDS,
+    OPENROUTER,
     Completion,
     GatewayModel,
     GenerationSettings,
@@ -45,7 +46,6 @@ from ports.streamed_chat import (
     token_count,
 )
 
-PROVIDER = "OpenRouter"
 KEY_VARIABLE = "OPENROUTER_API_KEY"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_APP_TITLE = "BuddhistAI Arena"
@@ -132,7 +132,7 @@ class OpenRouterModelGateway:
 
         def call(request: InFlightRequest) -> Completion:
             body = post_streamed_chat(
-                PROVIDER,
+                OPENROUTER,
                 self.session,
                 f"{self.base_url}{path}",
                 path,
@@ -143,7 +143,7 @@ class OpenRouterModelGateway:
             )
             return _completion(model_id, body)
 
-        return call_with_deadline(PROVIDER, model_id, self.completion_timeout, cancel, call)
+        return call_with_deadline(OPENROUTER, model_id, self.completion_timeout, cancel, call)
 
 
 def _chat_completion_request(model_id: str, system: str, user: str, settings: GenerationSettings) -> Dict[str, Any]:
@@ -166,7 +166,7 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
 def _completion(model_id: str, body: Dict[str, Any]) -> Completion:
     """The output and OpenRouter's usage accounting of a ``POST
     /chat/completions`` answer."""
-    output = answer_output(PROVIDER, model_id, body)
+    output = answer_output(OPENROUTER, model_id, body)
     usage = body.get("usage") or {}
     return Completion(
         output=output,
@@ -191,7 +191,7 @@ def _gateway_model(entry: Any) -> Optional[GatewayModel]:
     except (TypeError, ValueError, OverflowError):
         released_at = datetime.fromtimestamp(0, timezone.utc)
     return GatewayModel(
-        provider=PROVIDER,
+        provider=OPENROUTER,
         id=entry["id"],
         name=str(entry.get("name") or entry["id"]),
         input_modalities=tuple(architecture.get("input_modalities") or ()),

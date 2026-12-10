@@ -231,3 +231,19 @@ def test_the_api_docs_speak_of_inference_providers_where_not_only_openrouter_is_
     removed = schemas["OpenRouterPoolListRead"]["properties"]["removed_by_openrouter"]
     assert "inference provider" in removed["description"]
     assert "OpenRouter" not in schemas["ArenaModelAdd"]["properties"]["id"]["description"]
+
+
+def test_a_configured_model_whose_prefix_openrouter_starts_using_is_left_out_and_the_list_still_answers(
+    app, client, admin_headers
+):
+    from ports.model_gateway import get_model_gateway
+    from test_routing_model_gateway import OpenRouterLists, gateway
+
+    # The server's gateway; after startup OpenRouter lists a model under Monlam's prefix.
+    production = gateway(OpenRouterLists(later=["monlam/melong-2.8-instruct"]))
+    app.dependency_overrides[get_model_gateway] = lambda: production
+
+    response = client.get("/arena/models/openrouter", headers=admin_headers)
+
+    assert response.status_code == 200, response.text
+    assert sorted(m["id"] for m in response.json()["models"]) == ["monlam/melong-2.8-instruct", "openai/gpt-5"]
