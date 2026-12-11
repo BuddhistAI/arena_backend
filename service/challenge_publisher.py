@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 from models.challenge import Challenge, Direction
 from ports.object_storage import ObjectStorage
 from service import scorer_catalogue
-from service.challenge_data import sample_predictions_file
+from service.challenge_dataset import sample_predictions_file
 
 SCHEMA_VERSION = 1
 CHALLENGE_JSON = "challenge.json"

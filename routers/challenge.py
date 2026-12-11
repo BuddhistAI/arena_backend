@@ -21,7 +21,8 @@ import uuid
 from ports.clock import Clock, get_clock
 from ports.object_storage import ObjectStorage, get_object_storage, private_key, public_key
 from service import scorer_catalogue
-from service.challenge_download import NoMediaArchive, presigned_media_url
+from service.challenge_dataset import store_dataset
+from service.challenge_download import NoDataset, presigned_dataset_url
 from service.challenge_data import (
     DATA_FIELDS,
     GROUND_TRUTH_FIELD,
@@ -119,25 +120,27 @@ async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., descri
 
 
 @router.get(
-    "/{challenge_id}/download/media",
+    "/{challenge_id}/download/dataset",
     status_code=status.HTTP_307_TEMPORARY_REDIRECT,
     response_class=RedirectResponse,
-    responses={404: {"description": "No live Challenge has that id, or it has no Media Archive."}},
+    responses={404: {"description": "No live Challenge has that id, or its Dataset is not built yet."}},
 )
-def download_challenge_media(
+def download_challenge_dataset(
     db: db_dependency,
     storage: ObjectStorage = Depends(get_object_storage),
     challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
 ) -> RedirectResponse:
     """
-    Download a Challenge's Media Archive as ``<repo name>-media.zip``; no
-    sign-in. Redirects to a short-lived storage URL.
+    Download a Challenge's Dataset as ``<repo name>-dataset.zip``; no sign-in.
+    It holds the Inputs, the sample Predictions File, a README and, when the
+    Challenge has them, its media files: everything needed to run inference
+    and submit. Never the Ground Truth. Redirects to a short-lived storage URL.
     """
     challenge = _live_challenge_or_404(db, challenge_id)
     try:
-        return RedirectResponse(presigned_media_url(storage, challenge))
-    except NoMediaArchive:
-        raise HTTPException(status_code=404, detail="This Challenge has no Media Archive.")
+        return RedirectResponse(presigned_dataset_url(storage, challenge))
+    except NoDataset:
+        raise HTTPException(status_code=404, detail="This Challenge's Dataset is not built yet.")
 
 # for creating a challenge
 
@@ -192,7 +195,8 @@ def create_new_challenge(
     """
     Create a Challenge (admin only). The files are validated against the
     Scorer; the Inputs and Media Archive are stored publicly and the Ground
-    Truth privately. The Challenge starts with sync status ``pending``; the
+    Truth privately, and the Dataset participants download is built from the
+    public files. The Challenge starts with sync status ``pending``; the
     Sync Worker publishes its Challenge Repo later.
     """
     title = title.strip()
@@ -200,9 +204,10 @@ def create_new_challenge(
     _existing_category_id(db, category_id, errors)
 
     media_archive = media_archive_file.file if media_archive_file is not None else None
+    inputs = inputs_file.file.read()
     try:
         validated = validate_challenge_data(
-            inputs=inputs_file.file.read(),
+            inputs=inputs,
             ground_truth=ground_truth_file.file.read(),
             scorer_name=scorer_name,
             scorer_params=scorer_params,
@@ -229,6 +234,7 @@ def create_new_challenge(
         GROUND_TRUTH_FIELD: ground_truth_file.file,
         MEDIA_ARCHIVE_FIELD: media_archive,
     })
+    _store_dataset(storage, challenge_id, keys, inputs=inputs, scorer=validated, media_archive=media_archive)
     challenge = Challenge(
         id=challenge_id,
         title=title,
@@ -290,6 +296,21 @@ def _store_uploads(storage: ObjectStorage, challenge_id: UUID, uploads: dict) ->
         _delete_quietly(storage, keys.values())
         raise
     return keys
+
+
+def _store_dataset(
+    storage: ObjectStorage, challenge_id: UUID, keys: Dict[str, str], *, inputs: bytes, scorer, media_archive
+) -> None:
+    """Build and store the Dataset, adding its key to ``keys`` as
+    ``dataset_key``. If that fails, the objects already in ``keys`` are
+    deleted, as ``_store_uploads`` does."""
+    try:
+        keys["dataset_key"] = store_dataset(
+            storage, challenge_id, inputs=inputs, scorer=scorer, media_archive=media_archive
+        )
+    except Exception:
+        _delete_quietly(storage, keys.values())
+        raise
 
 
 def _commit_or_discard(db: Session, storage: ObjectStorage, new_keys: Iterable[str], title: Optional[str]) -> None:
@@ -408,7 +429,9 @@ def update_challenge(
     validated = None
     if data_edits:
         try:
-            validated = _validate_edit(challenge, requested_changes, storage, max_media_archive_bytes)
+            validated, inputs, media_archive = _validate_edit(
+                challenge, requested_changes, storage, max_media_archive_bytes
+            )
         except InvalidChallengeData as exc:
             errors.extend(exc.errors)
     if errors:
@@ -425,6 +448,9 @@ def update_challenge(
         for stored in STORED_FILES
         if stored.field in requested_changes
     })
+    if validated is not None:
+        # New data or Scorer: the Dataset's files or README change with it.
+        _store_dataset(storage, challenge.id, keys, inputs=inputs, scorer=validated, media_archive=media_archive)
     replaced = [getattr(challenge, column) for column in keys if getattr(challenge, column)]
     for column, key in keys.items():
         setattr(challenge, column, key)
@@ -483,7 +509,10 @@ def _validate_edit(
     challenge: Challenge, requested_changes: dict, storage: ObjectStorage, max_media_archive_bytes: int
 ):
     """Validate the Challenge as it would be after the edit: the sent files and
-    Scorer settings, and the stored ones for whatever was not sent."""
+    Scorer settings, and the stored ones for whatever was not sent.
+
+    Returns the ``ValidScorer``, and the Inputs and Media Archive (or None)
+    it was validated with, for the Dataset."""
     new_scorer_name = requested_changes.get(SCORER_NAME_FIELD, challenge.scorer_name)
     if SCORER_PARAMS_FIELD in requested_changes:
         params = requested_changes[SCORER_PARAMS_FIELD]
@@ -505,14 +534,16 @@ def _validate_edit(
     else:
         media_archive = None
 
-    return validate_challenge_data(
-        inputs=file_or_stored(INPUTS_FIELD, challenge.inputs_key),
+    inputs = file_or_stored(INPUTS_FIELD, challenge.inputs_key)
+    validated = validate_challenge_data(
+        inputs=inputs,
         ground_truth=file_or_stored(GROUND_TRUTH_FIELD, challenge.ground_truth_key),
         scorer_name=new_scorer_name,
         scorer_params=params,
         media_archive=media_archive,
         max_media_archive_bytes=max_media_archive_bytes,
     )
+    return validated, inputs, media_archive
 
 
 def _put(storage: ObjectStorage, key: str, body, content_type: str) -> None:

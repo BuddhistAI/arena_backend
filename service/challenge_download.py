@@ -1,12 +1,13 @@
-"""Media download: a short-lived storage URL for a Challenge's Media Archive,
-so a participant gets the images or audio from the arena without going to
+"""Dataset download: a short-lived storage URL for a Challenge's Dataset
+(``service.challenge_dataset``), so a participant gets everything needed to
+run inference and submit from the arena, whatever the task, without going to
 GitHub.
 
-    path = media_download_path(challenge.id)   # for the API response
-    url = presigned_media_url(storage, challenge)
+    path = dataset_download_path(challenge.id)   # for the API response
+    url = presigned_dataset_url(storage, challenge)
 
-The archive is saved as ``<repo name>-media.zip``, so downloads from different
-Challenges never clash. The Ground Truth is never downloadable.
+The Dataset is saved as ``<repo name>-dataset.zip``, so downloads from
+different Challenges never clash. The Ground Truth is never in it.
 """
 
 import uuid
@@ -15,16 +16,16 @@ from models.challenge import Challenge
 from ports.object_storage import ObjectStorage
 
 # Long enough to start a slow download; S3 checks the expiry only when the
-# download starts, so a 2 GB archive still finishes after it.
+# download starts, so a 2 GB Dataset still finishes after it.
 DOWNLOAD_EXPIRY_SECONDS = 15 * 60
 
 
-class NoMediaArchive(Exception):
-    """The Challenge has no Media Archive."""
+class NoDataset(Exception):
+    """The Challenge's Dataset is not built yet (created before Datasets existed)."""
 
 
-def media_download_path(challenge_id: uuid.UUID) -> str:
-    """The API path the Media Archive downloads from, relative to the API root.
+def dataset_download_path(challenge_id: uuid.UUID) -> str:
+    """The API path the Dataset downloads from, relative to the API root.
 
     Args:
         challenge_id: The Challenge.
@@ -32,26 +33,26 @@ def media_download_path(challenge_id: uuid.UUID) -> str:
     Returns:
         The path; it redirects to a short-lived storage URL.
     """
-    return f"/challenges/{challenge_id}/download/media"
+    return f"/challenges/{challenge_id}/download/dataset"
 
 
-def presigned_media_url(storage: ObjectStorage, challenge: Challenge) -> str:
-    """A short-lived URL that downloads the Challenge's Media Archive.
+def presigned_dataset_url(storage: ObjectStorage, challenge: Challenge) -> str:
+    """A short-lived URL that downloads the Challenge's Dataset.
 
     Args:
-        storage: Where the archive is stored.
+        storage: Where the Dataset is stored.
         challenge: A live Challenge.
 
     Returns:
-        The presigned URL, saved as ``<repo name>-media.zip``.
+        The presigned URL, saved as ``<repo name>-dataset.zip``.
 
     Raises:
-        NoMediaArchive: If the Challenge has no Media Archive.
+        NoDataset: If the Challenge's Dataset is not built yet.
     """
-    if not challenge.media_archive_key:
-        raise NoMediaArchive(challenge.id)
+    if not challenge.dataset_key:
+        raise NoDataset(challenge.id)
     return storage.presigned_download_url(
-        challenge.media_archive_key,
+        challenge.dataset_key,
         expires_in_seconds=DOWNLOAD_EXPIRY_SECONDS,
-        file_name=f"{challenge.repo_name}-media.zip",
+        file_name=f"{challenge.repo_name}-dataset.zip",
     )

@@ -18,8 +18,9 @@ whose ``errors`` list every problem found (each a ``FormError`` naming
 the form field, and the line or id when known). All Scorer-specific rules go
 through the Scorer catalogue; this module adds no metric logic.
 
-``sample_predictions_file`` builds the sample Predictions File on its own, for
-the publisher.
+Media Archive file names must also be safe to unzip next to the Dataset's own
+files (``service.challenge_dataset``): relative, without ``..``, and not one
+of its reserved names.
 """
 
 from __future__ import annotations
@@ -29,10 +30,11 @@ import os
 import re
 import zipfile
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Dict, Iterable, List, Mapping, Optional, Union
+from typing import Any, BinaryIO, Dict, List, Mapping, Optional, Union
 
 from models.challenge import Direction
 from service import scorer_catalogue
+from service.challenge_dataset import RESERVED_NAMES as DATASET_RESERVED_NAMES
 from service.form_errors import FormError, id_mismatch_errors
 
 INPUTS_FIELD = "inputs_file"
@@ -119,20 +121,6 @@ def validate_challenge_data(
     )
 
 
-def sample_predictions_file(scorer_name: str, input_ids: Iterable[str]) -> bytes:
-    """The sample Predictions File: one ``{"id", "prediction"}`` row per Input
-    id, in the given order, with the Scorer's placeholder Prediction.
-
-    Raises:
-        scorer_catalogue.UnknownScorerError: If no Scorer has that name.
-    """
-    placeholder = scorer_catalogue.describe_scorer(scorer_name)["sample_prediction"]
-    return "".join(
-        json.dumps({"id": input_id, "prediction": placeholder}, ensure_ascii=False) + "\n"
-        for input_id in input_ids
-    ).encode("utf-8")
-
-
 def _id_mismatch_errors(exc: scorer_catalogue.IdMismatchError) -> List[FormError]:
     return id_mismatch_errors(
         exc,
@@ -160,12 +148,30 @@ def _archive_names(archive: BinaryIO, max_bytes: int, errors: List[FormError]) -
         return None
     try:
         with zipfile.ZipFile(archive) as opened:
-            return {name for name in opened.namelist() if not name.endswith("/")}
+            names = {name for name in opened.namelist() if not name.endswith("/")}
     except zipfile.BadZipFile:
         errors.append(FormError(MEDIA_ARCHIVE_FIELD, "the Media Archive is not a valid zip file"))
         return None
     finally:
         archive.seek(0)
+    _check_names(names, errors)
+    return names
+
+
+def _check_names(names: set, errors: List[FormError]) -> None:
+    """Every file must unzip inside the Dataset folder without replacing one of
+    the Dataset's own files."""
+    problems = []
+    for name in sorted(names):
+        parts = name.split("/")
+        if name.startswith("/") or "\\" in name or ":" in parts[0] or ".." in parts:
+            problems.append(f"the Media Archive file {name!r} has an unsafe path (absolute, '..' or a backslash)")
+        elif name.casefold() in DATASET_RESERVED_NAMES:
+            problems.append(
+                f"the Media Archive file {name!r} would replace the Dataset's own {name} at the top of the "
+                "download; move it into a folder"
+            )
+    errors.extend(FormError(MEDIA_ARCHIVE_FIELD, problem) for problem in problems[:MAX_REPORTED_ERRORS])
 
 
 def _check_media(inputs: bytes, archive, max_bytes: int, errors: List[FormError]) -> None:
