@@ -56,6 +56,11 @@ class Challenge(Base):
     inputs_key = Column(String, nullable=False)
     media_archive_key = Column(String, nullable=True)
     ground_truth_key = Column(String, nullable=False)
+    # The Dataset participants download (``service.challenge_dataset``), public:
+    # Inputs, sample Predictions File, README and media in one zip. Rebuilt
+    # whenever the data or Scorer changes. Null only for a Challenge created
+    # before Datasets existed, until ``scripts/build_challenge_datasets.py`` runs.
+    dataset_key = Column(String, nullable=True)
 
     # Challenge Repo: `challenge-<slug-of-title>`, fixed at creation.
     repo_name = Column(String, nullable=False, unique=True)

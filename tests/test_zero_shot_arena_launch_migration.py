@@ -166,7 +166,7 @@ def before_launch(app, db, alembic_cfg):
     from alembic import command
 
     import database
-    from models import Category, Challenge, Model, User
+    from models import Category, Model, User
 
     command.stamp(alembic_cfg, "head")
     command.downgrade(alembic_cfg, _previous_revision(alembic_cfg))
@@ -178,20 +178,17 @@ def before_launch(app, db, alembic_cfg):
         model = Model(name="ocr-model", created_by=user.id, updated_by=user.id)
         db.add_all([category, model])
         db.flush()
-        db.add(
-            Challenge(
-                title="Tibetan OCR",
-                category_id=category.id,
-                created_by=user.id,
-                scorer_name="cer",
-                scorer_params={},
-                direction="lower_is_better",
-                scorer_label="Character Error Rate",
-                package_version="0.3.0",
-                inputs_key="inputs.jsonl",
-                ground_truth_key="ground_truth.jsonl",
-                repo_name="challenge-tibetan-ocr",
-            )
+        # SQL, not the model: the model has columns that later migrations add
+        # (dataset_key), which the table at this revision does not have yet.
+        db.execute(
+            text(
+                "INSERT INTO challenge (id, title, category_id, created_by, scorer_name, scorer_params, "
+                "direction, scorer_label, package_version, inputs_key, ground_truth_key, repo_name, "
+                "created_at, updated_at) VALUES (:id, 'Tibetan OCR', :category, :user, 'cer', '{}', "
+                "'lower_is_better', 'Character Error Rate', '0.3.0', 'inputs.jsonl', 'ground_truth.jsonl', "
+                "'challenge-tibetan-ocr', now(), now())"
+            ),
+            {"id": uuid.uuid4(), "category": category.id, "user": user.id},
         )
         db.commit()
         with database.engine.begin() as conn:

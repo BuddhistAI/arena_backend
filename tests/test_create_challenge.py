@@ -111,7 +111,8 @@ def test_admin_creates_a_challenge_whose_files_are_stored_and_sync_is_pending(
     assert storage.public_url(created["inputs_key"])
     [private_key] = [key for key in storage.objects if key.startswith("evalai/private/")]
     assert storage.objects[private_key] == ground_truth
-    assert len(storage.objects) == 2
+    # The Inputs, the Ground Truth and the Dataset built from the public files.
+    assert set(storage.objects) == {created["inputs_key"], private_key, created["dataset_key"]}
 
     # Creating never talks to GitHub; the Sync Worker publishes later.
     assert repo_host.repos == {}

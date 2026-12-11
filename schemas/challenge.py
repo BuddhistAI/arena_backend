@@ -1,16 +1,17 @@
 import uuid
 import datetime
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 from typing import Any, Dict, Optional
 from models.challenge import Direction, SyncStatus
 from ports.repo_host import challenge_repo_url
+from service.challenge_download import dataset_download_path
 from schemas.category import CategoryRead
 
 
 class ChallengeRead(BaseModel):
     """Public view of a Challenge. Storage keys and the last sync error are
-    internals and not part of it: participants get the public links from the
-    repo's ``challenge.json``. Admins see them in ``ChallengeAdminRead``."""
+    internals and not part of it: participants download the Dataset from
+    ``dataset_download_url``. Admins see the keys in ``ChallengeAdminRead``."""
 
     id: uuid.UUID
     title: str
@@ -45,6 +46,20 @@ class ChallengeRead(BaseModel):
         published the Challenge (``sync_status`` first becomes ``synced``)."""
         return challenge_repo_url(self.repo_name)
 
+    # Read only to tell whether the Dataset is built; the key itself stays out
+    # of the public view.
+    dataset_key: Optional[str] = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def dataset_download_url(self) -> Optional[str]:
+        """Where the Dataset (Inputs, sample Predictions File, README and any
+        media, in one zip) downloads from, relative to the API root; null until
+        it is built for a Challenge created before Datasets existed."""
+        if not self.dataset_key:
+            return None
+        return dataset_download_path(self.id)
+
     created_at: datetime.datetime
     updated_at: datetime.datetime
 
@@ -66,5 +81,6 @@ class ChallengeAdminRead(ChallengeWithCategoryRead):
     inputs_key: str
     media_archive_key: Optional[str] = None
     ground_truth_key: str
+    dataset_key: Optional[str] = None
     last_sync_error: Optional[str] = None
     deleted_at: Optional[datetime.datetime] = None

@@ -263,7 +263,7 @@ def test_before_the_lock_admin_switches_scorer_with_new_data_and_gets_its_defaul
     assert storage.objects[edited["inputs_key"]] == inputs
     assert storage.objects[edited["ground_truth_key"]] == ground_truth
     # Replacements go under new keys; the replaced objects are deleted.
-    assert set(storage.objects) == {edited["inputs_key"], edited["ground_truth_key"]}
+    assert set(storage.objects) == {edited["inputs_key"], edited["ground_truth_key"], edited["dataset_key"]}
     assert challenge["inputs_key"] not in storage.objects
 
 
