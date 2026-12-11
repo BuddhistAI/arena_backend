@@ -1,4 +1,5 @@
-"""Battle generation: the queue and worker that translate a started Battle.
+"""Battle generation: the queue and worker that generate a started Battle's
+two outputs (translations or answers, by the Arena Challenge's type).
 
 Starting a Battle stores it ``generating`` and puts a ``BattleTask`` on the
 ``BattleQueue`` that routes get from ``Depends(get_battle_queue)``, then
