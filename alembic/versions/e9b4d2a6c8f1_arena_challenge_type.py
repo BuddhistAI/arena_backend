@@ -10,7 +10,7 @@ from the models, so the column and its check may already exist; each step
 checks first.
 
 Revision ID: e9b4d2a6c8f1
-Revises: b5e9d3a7c1f4
+Revises: c7e1a9d3f5b2
 Create Date: 2026-12-11 14:00:00
 
 """
@@ -20,7 +20,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = 'e9b4d2a6c8f1'
-down_revision: Union[str, Sequence[str], None] = 'b5e9d3a7c1f4'
+down_revision: Union[str, Sequence[str], None] = 'c7e1a9d3f5b2'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
