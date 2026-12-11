@@ -110,6 +110,7 @@ def test_admin_creates_a_live_arena_challenge_with_its_prompt_languages_and_crea
     assert response.status_code == 201, response.text
     created = response.json()
     assert created["name"] == "Tibetan to English"
+    assert created["type"] == "translation"
     assert created["source_language"] == "bo"
     assert created["target_language"] == "en"
     assert created["prompt"] == PROMPT
@@ -155,6 +156,32 @@ def test_anonymous_visitor_cannot_create_an_arena_challenge(client, openrouter):
     response = create_arena_challenge(client, {})
 
     assert response.status_code in (401, 403), response.text
+    assert listed(client) == {}
+
+
+def test_admin_creates_a_question_answer_arena_challenge_in_one_language(client, openrouter, admin_headers):
+    response = create_arena_challenge(
+        client,
+        admin_headers,
+        name="Tibetan Q&A",
+        type="question_answer",
+        source_language="bo",
+        target_language="bo",
+        prompt="Answer the question in Tibetan.",
+    )
+
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["type"] == "question_answer"
+    assert (created["source_language"], created["target_language"]) == ("bo", "bo")
+    assert listed(client)[created["id"]] == created
+
+
+@pytest.mark.parametrize("arena_challenge_type", ["summary", "", None])
+def test_an_unknown_arena_challenge_type_is_refused(client, openrouter, admin_headers, arena_challenge_type):
+    response = create_arena_challenge(client, admin_headers, type=arena_challenge_type)
+
+    assert response.status_code == 422, response.text
     assert listed(client) == {}
 
 
@@ -234,6 +261,7 @@ def test_admin_renames_an_arena_challenge(client, admin_headers, arena_challenge
         {"prompt": "Translate into French."},
         {"source_language": "sa"},
         {"target_language": "zh"},
+        {"type": "question_answer"},
         {"status": "live"},
         {"name": "Renamed", "prompt": "Translate into French."},
     ],

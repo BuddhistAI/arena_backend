@@ -11,6 +11,9 @@ from sqlalchemy import inspect
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REVISION = "a8c4e1f6b2d9"
 TABLE = "arena_challenge_next"
+LATER_COLUMNS = {"type": "ck_arena_challenge_type"}
+"""Columns (and their checks) later migrations add to the Arena Challenge
+table, so the pre-launch table has none of them."""
 
 
 @pytest.fixture
@@ -42,14 +45,19 @@ def _tables():
 
 def pre_launch_arena_challenge_table():
     """The Arena Challenge model's table under its pre-launch name, in a
-    metadata of its own (with the user table it refers to)."""
+    metadata of its own (with the user table it refers to), without the
+    columns later migrations add."""
     from sqlalchemy import MetaData
 
     from models import ArenaChallenge, User
 
     metadata = MetaData()
     User.__table__.to_metadata(metadata)
-    return ArenaChallenge.__table__.to_metadata(metadata, name=TABLE)
+    table = ArenaChallenge.__table__.to_metadata(metadata, name=TABLE)
+    for column_name, check_name in LATER_COLUMNS.items():
+        table._columns.remove(table.c[column_name])
+        table.constraints -= {constraint for constraint in table.constraints if constraint.name == check_name}
+    return table
 
 
 def test_downgrade_drops_the_table_and_keeps_the_template_arenas(before_the_migration):

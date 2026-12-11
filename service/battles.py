@@ -30,7 +30,7 @@ from models.battle import (
     VoteResult,
 )
 from models.user import ADMIN_ROLE, User
-from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
+from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus, ArenaChallengeType
 from service import arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
@@ -80,7 +80,8 @@ def start(
         db: The session; committed here. Nothing is stored on refusal.
         user: The signed-in user starting it.
         arena_challenge_id: The Live Arena Challenge to battle in.
-        input_text: The text to translate, kept exactly as given.
+        input_text: The text to translate, or the question to answer, kept
+            exactly as given.
         now: The start time, naive UTC; the Battle counts on its UTC day.
         daily_battle_limit: Battles a non-admin may start per UTC day.
 
@@ -93,7 +94,7 @@ def start(
     """
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
-        _check_input_text(input_text)
+        _check_input_text(input_text, arena_challenge.type)
         # Drawn uniformly: ``random.sample`` picks two different ones in
         # random order, so A and B are assigned at random too.
         pool = arena_model_pool.pool_model_ids(db, arena_challenge.id)
@@ -144,8 +145,8 @@ def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> 
         ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText.
     """
     try:
-        _check_live(db.get(ArenaChallenge, arena_challenge_id))
-        _check_input_text(input_text)
+        arena_challenge = _check_live(db.get(ArenaChallenge, arena_challenge_id))
+        _check_input_text(input_text, arena_challenge.type)
     finally:
         db.rollback()  # ``start`` must read the Arena Challenge afresh, under lock
 
@@ -170,9 +171,16 @@ def _check_live(arena_challenge: Optional[ArenaChallenge]) -> ArenaChallenge:
     return arena_challenge
 
 
-def _check_input_text(input_text: str) -> None:
+EMPTY_INPUT_TEXT = {
+    ArenaChallengeType.TRANSLATION: "Enter a text to translate.",
+    ArenaChallengeType.QUESTION_ANSWER: "Enter a question.",
+}
+"""The refusal of an empty input text, by the Arena Challenge's type."""
+
+
+def _check_input_text(input_text: str, arena_challenge_type: ArenaChallengeType) -> None:
     if not input_text.strip():
-        raise InvalidInputText("Enter a text to translate.")
+        raise InvalidInputText(EMPTY_INPUT_TEXT[arena_challenge_type])
     if len(input_text) > INPUT_TEXT_MAX_CHARACTERS:
         raise InvalidInputText(
             f"The text is {len(input_text)} characters long; a Battle takes at most "

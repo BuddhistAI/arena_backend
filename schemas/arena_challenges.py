@@ -6,7 +6,7 @@ from typing import Annotated, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from models.arena_challenge import ArenaChallengeStatus
+from models.arena_challenge import ArenaChallengeStatus, ArenaChallengeType
 from ports.model_gateway import Completion
 from schemas.model_usage import UsageRead
 
@@ -18,14 +18,25 @@ starts with at least this many in its Arena Model Pool."""
 
 
 class ArenaChallengeCreate(BaseModel):
-    """A new Arena Challenge. The languages and the Arena Prompt are fixed
-    from here on (ADR 0002)."""
+    """A new Arena Challenge. The type, the languages and the Arena Prompt are
+    fixed from here on (ADR 0002)."""
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     name: NonEmpty = Field(..., description="Display name, e.g. 'Tibetan to English'")
-    source_language: NonEmpty = Field(..., description="Language code of the input text, e.g. 'bo'")
-    target_language: NonEmpty = Field(..., description="Language code of the translations, e.g. 'en'")
+    type: ArenaChallengeType = Field(
+        ArenaChallengeType.TRANSLATION,
+        description="What the models do with a Battle's input text: 'translation' (the default) or "
+        "'question_answer' (users type questions, the models answer them)",
+    )
+    source_language: NonEmpty = Field(
+        ..., description="Language code of the input text (the text to translate, or the question), e.g. 'bo'"
+    )
+    target_language: NonEmpty = Field(
+        ...,
+        description="Language code of the outputs (the translations, or the answers), e.g. 'en'; for "
+        "question answering it may equal the source language",
+    )
     # Not stripped: the Arena Prompt is given to the models exactly as written.
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
     model_ids: List[NonEmpty] = Field(
@@ -45,7 +56,7 @@ class ArenaChallengeCreate(BaseModel):
 
 class ArenaChallengeRename(BaseModel):
     """The only change an Arena Challenge accepts. Any other field, such as
-    the prompt or a language, is refused with 422."""
+    the type, the prompt or a language, is refused with 422."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -59,6 +70,7 @@ class ArenaChallengeRead(BaseModel):
 
     id: uuid.UUID
     name: str
+    type: ArenaChallengeType
     source_language: str
     target_language: str
     prompt: str

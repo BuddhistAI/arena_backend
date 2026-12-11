@@ -2,8 +2,8 @@
 Model Pool), list, rename, Close, delete, and Try prompt (see GLOSSARY.md,
 RFC 4).
 
-This module owns the rule that an Arena Challenge's Arena Prompt and languages
-never change (ADR 0002): nothing here writes them after ``create``.
+This module owns the rule that an Arena Challenge's type, Arena Prompt and
+languages never change (ADR 0002): nothing here writes them after ``create``.
 """
 
 import datetime
@@ -49,7 +49,7 @@ def create(
         db: The session; committed here. Nothing is stored on refusal.
         gateway: The model gateway, asked once whether an inference provider
             offers every starting model.
-        fields: Name, languages, Arena Prompt and starting models.
+        fields: Name, type, languages, Arena Prompt and starting models.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
 
@@ -65,6 +65,7 @@ def create(
     starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
     arena_challenge = ArenaChallenge(
         name=fields.name,
+        type=fields.type,
         source_language=fields.source_language,
         target_language=fields.target_language,
         prompt=fields.prompt,
