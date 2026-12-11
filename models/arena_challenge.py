@@ -23,20 +23,38 @@ class ArenaChallengeStatus(str, enum.Enum):
     CLOSED = "closed"
 
 
+class ArenaChallengeType(str, enum.Enum):
+    """What the models do with a Battle's input text: translate it from the
+    source language into the target language, or answer it as a question
+    (asked in the source language, answered in the target language, which may
+    be the same). Battles, Votes and Ratings work the same for both."""
+
+    TRANSLATION = "translation"
+    QUESTION_ANSWER = "question_answer"
+
+
 class ArenaChallenge(Base):
-    """One language pair with one Arena Prompt, where people compare two
-    anonymous Arena Models' translations. The Arena Prompt and the languages
-    never change once it is created (ADR 0002)."""
+    """One task (translation or question answering) in one language pair with
+    one Arena Prompt, where people compare two anonymous Arena Models'
+    outputs. The type, the Arena Prompt and the languages never change once it
+    is created (ADR 0002)."""
 
     __tablename__ = "arena_challenge"
     __table_args__ = (
         PrimaryKeyConstraint("id", name="pk_arena_challenge"),
         CheckConstraint(one_of("status", ArenaChallengeStatus), name="ck_arena_challenge_status"),
+        CheckConstraint(one_of("type", ArenaChallengeType), name="ck_arena_challenge_type"),
         Index("ix_arena_challenge_created_by", "created_by"),
     )
 
     id = Column(UUID(as_uuid=True), default=uuid.uuid4, nullable=False)
     name = Column(String, nullable=False)
+    type = Column(
+        EnumString(ArenaChallengeType),
+        nullable=False,
+        default=ArenaChallengeType.TRANSLATION,
+        server_default=ArenaChallengeType.TRANSLATION.value,
+    )
     source_language = Column(String, nullable=False)
     target_language = Column(String, nullable=False)
     prompt = Column(String, nullable=False)

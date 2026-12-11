@@ -277,9 +277,9 @@ backend/
 
 ### Zero-shot Arena
 
-- **Arena Challenges:** A language pair with one fixed Arena Prompt, tested with Try prompt
+- **Arena Challenges:** A translation or question-answer task in one language pair with one fixed Arena Prompt, tested with Try prompt
 - **Arena Model Pool:** Each Arena Challenge has its own; admins hand-pick its OpenRouter models (at least two when creating it) and can add or remove them while it is Live
-- **Battles:** Two anonymous models translate a signed-in user's text; one Vote, then the reveal
+- **Battles:** Two anonymous models translate a signed-in user's text, or answer their question; one Vote, then the reveal
 - **Limits:** One Open Battle per user and a Daily Battle Limit
 - **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
 - **Arena Leaderboard:** Elo Ratings per Arena Challenge

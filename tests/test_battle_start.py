@@ -205,6 +205,45 @@ def test_an_empty_or_over_2000_character_input_answers_400(
     assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue)
 
 
+@pytest.mark.parametrize(
+    "arena_challenge_type, refusal",
+    [("translation", "Enter a text to translate."), ("question_answer", "Enter a question.")],
+)
+def test_an_empty_input_is_refused_in_the_arena_challenges_terms(
+    client, model_gateway, admin_headers, user_headers, arena_challenge_type, refusal
+):
+    openrouter_lists(model_gateway, POOL)
+    created = create_arena_challenge(client, admin_headers, type=arena_challenge_type)
+    assert created.status_code == 201, created.text
+
+    response = start_battle(client, user_headers, created.json()["id"], "  ")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == refusal
+
+
+def test_a_question_answer_battle_gives_both_models_the_question_with_the_arena_prompt(
+    client, model_gateway, admin_headers, user_headers, battle_worker
+):
+    openrouter_lists(model_gateway, POOL)
+    prompt = "Answer the question in Tibetan."
+    question = "བྱང་ཆུབ་སེམས་ནི་ཅི་ཡིན།"
+    created = create_arena_challenge(
+        client, admin_headers, type="question_answer", target_language="bo", prompt=prompt
+    ).json()
+
+    started = start_battle(client, user_headers, created["id"], question)
+    assert started.status_code == 202, started.text
+    battle_worker.drain()
+
+    battle = client.get(f"/arena/battles/{started.json()['id']}", headers=user_headers).json()
+    assert battle["status"] == "ready"
+    assert sorted((call.system, call.user) for call in model_gateway.calls) == [
+        (prompt, question),
+        (prompt, question),
+    ]
+
+
 def test_an_input_of_exactly_2000_characters_is_accepted(client, pool, arena_challenge, user_headers):
     response = start_battle(client, user_headers, arena_challenge["id"], "ཀ" * 2000)
 
