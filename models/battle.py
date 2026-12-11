@@ -1,8 +1,9 @@
 """Battle: one comparison in the Zero-shot Arena (see GLOSSARY.md, RFC 4).
 
-A signed-in user's input text, translated by two different Arena Models
-(Model A and Model B) with the Arena Challenge's Arena Prompt, then voted on
-once by that user.
+A signed-in user's input text (a text to translate, or a question, by the
+Arena Challenge's type), given to two different Arena Models (Model A and
+Model B) with the Arena Challenge's Arena Prompt, then voted on once by that
+user.
 
 States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
 ``failed``. An Open Battle is ``generating`` or ``ready``.
