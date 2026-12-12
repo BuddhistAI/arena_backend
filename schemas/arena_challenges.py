@@ -6,7 +6,7 @@ from typing import Annotated, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from models.arena_challenge import ArenaChallengeStatus, ArenaChallengeType
+from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, ArenaChallengeType
 from ports.model_gateway import Completion
 from schemas.model_usage import UsageRead
 
@@ -39,6 +39,11 @@ class ArenaChallengeCreate(BaseModel):
     )
     # Not stripped: the Arena Prompt is given to the models exactly as written.
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
+    access: ArenaChallengeAccess = Field(
+        ArenaChallengeAccess.OPEN,
+        description="Who may start Battles: 'open' (the default: anyone signed in) or 'evaluators' (only "
+        "the Arena Evaluators an admin adds afterwards, and admins). Can be changed later.",
+    )
     model_ids: List[NonEmpty] = Field(
         ...,
         description=f"Arena ids of at least {MIN_STARTING_MODELS} different text models from the model list: the "
@@ -75,9 +80,29 @@ class ArenaChallengeRead(BaseModel):
     target_language: str
     prompt: str
     status: ArenaChallengeStatus
+    access: ArenaChallengeAccess
+    can_battle: bool = Field(
+        True,
+        description="Whether the user asking may start Battles here as far as its access goes (anonymous "
+        "visitors: true for 'open' ones). The Arena page shows only these.",
+    )
     created_by: str
     created_at: datetime.datetime
     closed_at: Optional[datetime.datetime] = None
+    question_count: int = Field(
+        0,
+        description="How many Arena Questions it has. 0: users type the input text; more: the server gives "
+        "each Battle one of these questions",
+    )
+
+
+class ArenaChallengeAccessChange(BaseModel):
+    """Open an Arena Challenge to anyone signed in, or restrict it to its
+    Arena Evaluators."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    access: ArenaChallengeAccess
 
 
 class TryPrompt(BaseModel):

@@ -74,6 +74,8 @@ class Battle(Base):
         CheckConstraint("model_a <> model_b", name="ck_battle_two_models"),
         # The Daily Battle Limit counts a user's Battles by day.
         Index("ix_battle_user_created_at", "user_id", "created_at"),
+        # Picking the next question counts Battles per question.
+        Index("ix_battle_question_id", "question_id"),
         # One Open Battle per user, even if a start skipped the API's check.
         Index(
             OPEN_BATTLE_PER_USER_INDEX,
@@ -91,6 +93,13 @@ class Battle(Base):
         nullable=False,
     )
     user_id = Column(String, ForeignKey("user.id", name="fk_battle_user"), nullable=False)
+    # The Arena Question the Battle was given, in an Arena Challenge with
+    # Arena Questions; null where users type the input text. Not cascading:
+    # a question a Battle used cannot be deleted. ``input_text`` holds its
+    # text as it was when the Battle started.
+    question_id = Column(
+        UUID(as_uuid=True), ForeignKey("arena_question.id", name="fk_battle_question"), nullable=True
+    )
     input_text = Column(String, nullable=False)
     model_a = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_a"), nullable=False)
     model_b = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_b"), nullable=False)
@@ -117,6 +126,7 @@ class Battle(Base):
 
     arena_model_a = relationship("ArenaModel", foreign_keys=[model_a])
     arena_model_b = relationship("ArenaModel", foreign_keys=[model_b])
+    question = relationship("ArenaQuestion")
 
     def usage(self, side: Side) -> Optional[Usage]:
         """What ``side`` used, or None before it answered."""

@@ -11,7 +11,7 @@ from sqlalchemy import inspect
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REVISION = "a8c4e1f6b2d9"
 TABLE = "arena_challenge_next"
-LATER_COLUMNS = {"type": "ck_arena_challenge_type"}
+LATER_COLUMNS = {"type": "ck_arena_challenge_type", "access": "ck_arena_challenge_access"}
 """Columns (and their checks) later migrations add to the Arena Challenge
 table, so the pre-launch table has none of them."""
 

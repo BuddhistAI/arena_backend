@@ -279,6 +279,7 @@ backend/
 
 - **Arena Challenges:** A translation or question-answer task in one language pair with one fixed Arena Prompt, tested with Try prompt
 - **Arena Model Pool:** Each Arena Challenge has its own; admins hand-pick its OpenRouter models (at least two when creating it) and can add or remove them while it is Live
+- **Arena Evaluators:** An admin can restrict an Arena Challenge (access `evaluators`) to the signed-up users they add by username or email; only they and admins can start Battles there. Every Arena Challenge stays listed, with `can_battle` for the user asking, so its Arena Leaderboard stays public
 - **Battles:** Two anonymous models translate a signed-in user's text, or answer their question; one Vote, then the reveal
 - **Limits:** One Open Battle per user and a Daily Battle Limit
 - **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.

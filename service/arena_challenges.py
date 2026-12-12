@@ -49,7 +49,8 @@ def create(
         db: The session; committed here. Nothing is stored on refusal.
         gateway: The model gateway, asked once whether an inference provider
             offers every starting model.
-        fields: Name, type, languages, Arena Prompt and starting models.
+        fields: Name, type, languages, Arena Prompt, access and starting
+            models.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
 
@@ -70,6 +71,7 @@ def create(
         target_language=fields.target_language,
         prompt=fields.prompt,
         status=ArenaChallengeStatus.LIVE,
+        access=fields.access,
         created_by=creator.id,
         created_at=now,
     )
