@@ -1,12 +1,12 @@
 """``/arena/challenges``: the Zero-shot Arena's Arena Challenges."""
 
 import uuid
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from sqlalchemy.orm import Session
 
-from auth import require_signed_in_admin
+from auth import get_optional_user, require_signed_in_admin
 from database import get_db
 from models.user import User
 from models.arena_challenge import ArenaChallenge
@@ -20,13 +20,14 @@ from ports.model_gateway import (
 )
 from routers.arena_models import gateway_failed
 from schemas.arena_challenges import (
+    ArenaChallengeAccessChange,
     ArenaChallengeCreate,
     ArenaChallengeRead,
     ArenaChallengeRename,
     TryPrompt,
     TryPromptRead,
 )
-from service import arena_challenges, arena_model_pool
+from service import arena_challenges, arena_evaluators, arena_model_pool
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 
@@ -46,9 +47,19 @@ def arena_challenge_or_404(
 
 
 @router.get("", response_model=List[ArenaChallengeRead], summary="List the Live and Closed Arena Challenges")
-def list_arena_challenges(db: db_dependency):
-    """Public: no sign-in needed. Newest first."""
-    return arena_challenges.list_all(db)
+def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_optional_user)):
+    """Public: no sign-in needed. Newest first. Every Arena Challenge is
+    listed, so its Arena Leaderboard stays public; ``can_battle`` says
+    whether the user asking may start Battles in it (false in an
+    ``evaluators`` one unless they are one of its Arena Evaluators or an
+    admin)."""
+    evaluator_of = arena_evaluators.evaluating(db, user)
+    return [
+        ArenaChallengeRead.model_validate(arena_challenge).model_copy(
+            update={"can_battle": arena_evaluators.may_battle_in(arena_challenge, user, evaluator_of)}
+        )
+        for arena_challenge in arena_challenges.list_all(db)
+    ]
 
 
 @router.post(
@@ -131,6 +142,29 @@ def rename_arena_challenge(
     """Only the name changes. The Arena Prompt, the languages and the status
     are refused (ADR 0002); Close has its own route."""
     return arena_challenges.rename(db, arena_challenge, change.name)
+
+
+@router.put(
+    "/{arena_challenge_id}/access",
+    response_model=ArenaChallengeRead,
+    summary="Open an Arena Challenge to anyone signed in, or restrict it to its Arena Evaluators (admin)",
+    responses={**NOT_ADMIN, **NOT_FOUND, 409: {"description": "It is Closed."}},
+)
+def change_arena_challenge_access(
+    change: ArenaChallengeAccessChange,
+    db: db_dependency,
+    admin: User = Depends(require_signed_in_admin),
+    arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
+):
+    """``evaluators``: only its Arena Evaluators and admins may start new
+    Battles. ``open``: anyone signed in may. The list of evaluators is kept
+    either way, and Votes already cast keep counting."""
+    try:
+        return arena_evaluators.set_access(db, arena_challenge, change.access)
+    except arena_evaluators.EvaluatorsOfClosedArenaChallenge:
+        raise HTTPException(
+            status_code=409, detail="This Arena Challenge is Closed, so who can battle in it cannot change."
+        ) from None
 
 
 @router.post(

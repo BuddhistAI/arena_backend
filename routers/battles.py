@@ -72,6 +72,11 @@ def _refusal(exc: Exception) -> HTTPException:
         return HTTPException(
             status.HTTP_409_CONFLICT, detail="This Arena Challenge is Closed and accepts no new Battles."
         )
+    if isinstance(exc, battles.NotAnArenaEvaluator):
+        return HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="This Arena Challenge is for its Arena Evaluators only. Ask an admin to add you.",
+        )
     if isinstance(exc, battles.InvalidInputText):
         return HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, battles.NotEnoughArenaModels):
@@ -82,13 +87,15 @@ def _refusal(exc: Exception) -> HTTPException:
     raise TypeError(f"not a start refusal: {exc!r}")
 
 
-def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency) -> BattleStart:
+def _checked_start(start: BattleStart, db: db_dependency, user: user_dependency) -> BattleStart:
     """The start request once its Arena Challenge and input text pass. It
     is resolved before the model gateway, so 401, 404, 409 and 400 come
-    before a 503 for a missing inference provider key, in the spec's order."""
+    before a 503 for a missing inference provider key, in the spec's order.
+    403 (not one of an ``evaluators`` Arena Challenge's Arena Evaluators)
+    comes right after 409 for a Closed one."""
     try:
-        battles.check_start(db, start.arena_challenge_id, start.input_text)
-    except (battles.ArenaChallengeClosed, battles.InvalidInputText) as exc:
+        battles.check_start(db, user, start.arena_challenge_id, start.input_text)
+    except (battles.ArenaChallengeClosed, battles.NotAnArenaEvaluator, battles.InvalidInputText) as exc:
         raise _refusal(exc) from None
     return start
 
@@ -101,6 +108,10 @@ def _checked_start(start: BattleStart, db: db_dependency, _user: user_dependency
     responses={
         **NOT_SIGNED_IN,
         400: {"description": "The input text is empty or longer than 2,000 characters."},
+        403: {
+            "description": "The Arena Challenge's access is 'evaluators' and the user is not one of its Arena "
+            "Evaluators (admins always may)."
+        },
         404: {"description": "No Arena Challenge has this id."},
         409: {
             "description": "The Arena Challenge is Closed, or the user has an Open Battle; then the body "
@@ -134,6 +145,7 @@ def start_battle(
         battle = battles.start(db, user, start.arena_challenge_id, start.input_text, now, daily_battle_limit)
     except (
         battles.ArenaChallengeClosed,
+        battles.NotAnArenaEvaluator,
         battles.InvalidInputText,
         battles.NotEnoughArenaModels,
     ) as exc:

@@ -31,7 +31,7 @@ from models.battle import (
 )
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus, ArenaChallengeType
-from service import arena_model_pool, rating
+from service import arena_evaluators, arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
 
@@ -41,6 +41,11 @@ class ArenaChallengeClosed(Exception):
 
 class InvalidInputText(Exception):
     """The input text is empty or too long; the message says which."""
+
+
+class NotAnArenaEvaluator(Exception):
+    """The Arena Challenge's access is ``evaluators`` and the user is neither
+    one of its Arena Evaluators nor an admin."""
 
 
 class NotEnoughArenaModels(Exception):
@@ -89,11 +94,13 @@ def start(
         The stored Battle, with Model A and Model B drawn.
 
     Raises:
-        ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText,
-        NotEnoughArenaModels, OpenBattleExists, DailyBattleLimitReached.
+        ArenaChallengeNotFound, ArenaChallengeClosed, NotAnArenaEvaluator,
+        InvalidInputText, NotEnoughArenaModels, OpenBattleExists,
+        DailyBattleLimitReached.
     """
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
+        _check_may_battle(db, arena_challenge, user)
         _check_input_text(input_text, arena_challenge.type)
         # Drawn uniformly: ``random.sample`` picks two different ones in
         # random order, so A and B are assigned at random too.
@@ -134,7 +141,7 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
         raise OpenBattleExists(open_battle.id) from exc
 
 
-def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> None:
+def check_start(db: Session, user: User, arena_challenge_id: uuid.UUID, input_text: str) -> None:
     """The refusals of ``start`` that come before the model gateway is
     needed, checked without locks and without storing anything, so that a
     caller can answer them before refusing for a missing inference provider
@@ -142,13 +149,22 @@ def check_start(db: Session, arena_challenge_id: uuid.UUID, input_text: str) -> 
     ``start`` checks again under lock.
 
     Raises:
-        ArenaChallengeNotFound, ArenaChallengeClosed, InvalidInputText.
+        ArenaChallengeNotFound, ArenaChallengeClosed, NotAnArenaEvaluator,
+        InvalidInputText.
     """
     try:
         arena_challenge = _check_live(db.get(ArenaChallenge, arena_challenge_id))
+        _check_may_battle(db, arena_challenge, user)
         _check_input_text(input_text, arena_challenge.type)
     finally:
         db.rollback()  # ``start`` must read the Arena Challenge afresh, under lock
+
+
+def _check_may_battle(db: Session, arena_challenge: ArenaChallenge, user: User) -> None:
+    """Only its Arena Evaluators and admins may battle in an Arena Challenge
+    whose access is ``evaluators``."""
+    if not arena_evaluators.may_battle(db, arena_challenge, user):
+        raise NotAnArenaEvaluator()
 
 
 def _live_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> ArenaChallenge:

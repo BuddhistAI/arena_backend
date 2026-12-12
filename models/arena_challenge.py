@@ -33,6 +33,16 @@ class ArenaChallengeType(str, enum.Enum):
     QUESTION_ANSWER = "question_answer"
 
 
+class ArenaChallengeAccess(str, enum.Enum):
+    """Who may start Battles: anyone signed in (``open``, as every Arena
+    Challenge before this field), or only its Arena Evaluators and admins
+    (``evaluators``). Unlike the type, it can change at any time; Votes
+    already cast keep counting either way."""
+
+    OPEN = "open"
+    EVALUATORS = "evaluators"
+
+
 class ArenaChallenge(Base):
     """One task (translation or question answering) in one language pair with
     one Arena Prompt, where people compare two anonymous Arena Models'
@@ -44,6 +54,7 @@ class ArenaChallenge(Base):
         PrimaryKeyConstraint("id", name="pk_arena_challenge"),
         CheckConstraint(one_of("status", ArenaChallengeStatus), name="ck_arena_challenge_status"),
         CheckConstraint(one_of("type", ArenaChallengeType), name="ck_arena_challenge_type"),
+        CheckConstraint(one_of("access", ArenaChallengeAccess), name="ck_arena_challenge_access"),
         Index("ix_arena_challenge_created_by", "created_by"),
     )
 
@@ -59,6 +70,12 @@ class ArenaChallenge(Base):
     target_language = Column(String, nullable=False)
     prompt = Column(String, nullable=False)
     status = Column(EnumString(ArenaChallengeStatus), nullable=False, default=ArenaChallengeStatus.LIVE)
+    access = Column(
+        EnumString(ArenaChallengeAccess),
+        nullable=False,
+        default=ArenaChallengeAccess.OPEN,
+        server_default=ArenaChallengeAccess.OPEN.value,
+    )
     created_by = Column(
         String, ForeignKey("user.id", name="fk_arena_challenge_created_by"), nullable=False
     )
