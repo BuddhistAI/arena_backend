@@ -11,7 +11,7 @@ from sqlalchemy import inspect
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REVISION = "a8c4e1f6b2d9"
 TABLE = "arena_challenge_next"
-LATER_COLUMNS = {"type": "ck_arena_challenge_type", "access": "ck_arena_challenge_access"}
+LATER_COLUMNS = {"type": "ck_arena_challenge_type", "access": "ck_arena_challenge_access", "description": None}
 """Columns (and their checks) later migrations add to the Arena Challenge
 table, so the pre-launch table has none of them."""
 
@@ -56,7 +56,8 @@ def pre_launch_arena_challenge_table():
     table = ArenaChallenge.__table__.to_metadata(metadata, name=TABLE)
     for column_name, check_name in LATER_COLUMNS.items():
         table._columns.remove(table.c[column_name])
-        table.constraints -= {constraint for constraint in table.constraints if constraint.name == check_name}
+        if check_name:
+            table.constraints -= {constraint for constraint in table.constraints if constraint.name == check_name}
     return table
 
 

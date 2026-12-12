@@ -6,7 +6,7 @@ Model B) with the Arena Challenge's Arena Prompt, then voted on once by that
 user.
 
 States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
-``failed``. An Open Battle is ``generating`` or ``ready``.
+``failed``, or ``generating``/``ready`` → ``skipped``. An Open Battle is ``generating`` or ``ready``.
 """
 
 import enum
@@ -26,9 +26,11 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy import func, select
+from sqlalchemy.orm import column_property, relationship
 
 from database import Base
+from models.arena_challenge import ArenaChallenge
 from models.columns import EnumString, one_of
 from ports.model_gateway import Usage
 
@@ -45,6 +47,9 @@ class BattleStatus(str, enum.Enum):
     READY = "ready"
     VOTED = "voted"
     FAILED = "failed"
+    # Its starter moved on without voting (generating or ready). No Rating
+    # moves; it counts toward the Daily Battle Limit like any started Battle.
+    SKIPPED = "skipped"
 
 
 OPEN_BATTLE_STATUSES = (BattleStatus.GENERATING, BattleStatus.READY)
@@ -107,6 +112,9 @@ class Battle(Base):
     output_b = Column(String, nullable=True)
     status = Column(EnumString(BattleStatus), nullable=False, default=BattleStatus.GENERATING)
     result = Column(EnumString(VoteResult), nullable=True)
+    # The evaluator's note on the two outputs (a reason, a correction, a
+    # text reference), given with the Vote or the Skip; null without one.
+    note = Column(String, nullable=True)
     # Why generation failed; for admins only (it can name the models).
     error_message = Column(String, nullable=True)
     # What each side's model call used (see ``Usage``), null until it answered.
@@ -148,3 +156,14 @@ class Battle(Base):
         setattr(self, f"cost_usd_{side}", usage.cost_usd)
         setattr(self, f"served_model_{side}", usage.served_model)
         setattr(self, f"provider_{side}", usage.provider)
+
+
+
+ArenaChallenge.battle_count = column_property(
+    select(func.count(Battle.id))
+    .where(Battle.arena_challenge_id == ArenaChallenge.id, Battle.status == BattleStatus.VOTED)
+    .correlate_except(Battle)
+    .scalar_subquery()
+)
+"""How many Battles in the Arena Challenge have been voted on, by anyone: the
+"N battles" on its Human Eval card."""

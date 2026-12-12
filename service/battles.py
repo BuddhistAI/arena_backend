@@ -363,7 +363,14 @@ class NotReadyToVote(Exception):
     """The Battle is not ``ready``: still generating, failed, or already voted."""
 
 
-def vote(db: Session, user: User, battle_id: uuid.UUID, result: VoteResult, now: datetime.datetime) -> Battle:
+def vote(
+    db: Session,
+    user: User,
+    battle_id: uuid.UUID,
+    result: VoteResult,
+    now: datetime.datetime,
+    note: Optional[str] = None,
+) -> Battle:
     """Record ``user``'s Vote on their ready Battle, set it ``voted`` and, in
     the same transaction, move both Arena Models' Ratings (``service.rating``).
 
@@ -373,6 +380,8 @@ def vote(db: Session, user: User, battle_id: uuid.UUID, result: VoteResult, now:
         battle_id: The Battle voted on (it must exist).
         result: What the user voted.
         now: The vote time, naive UTC.
+        note: The user's note on the outputs, stored with the Vote; None
+            for none.
 
     Returns:
         The voted Battle.
@@ -391,7 +400,39 @@ def vote(db: Session, user: User, battle_id: uuid.UUID, result: VoteResult, now:
         battle.status = BattleStatus.VOTED
         battle.result = result
         battle.voted_at = now
+        battle.note = note
         rating.apply_vote(db, battle, now)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(battle)
+    return battle
+
+
+class NotOpen(Exception):
+    """The Battle is not Open (generating or ready): already voted, skipped
+    or failed."""
+
+
+def skip(db: Session, user: User, battle_id: uuid.UUID, note: Optional[str] = None) -> Battle:
+    """Move on from ``user``'s Open Battle without voting: it becomes
+    ``skipped``, no Rating moves, and the user may start their next Battle.
+    The worker leaves a skipped Battle alone if it was still generating. In
+    an Arena Challenge with Arena Questions, a skipped question counts as
+    given to the user, so their next Battle gets another one first.
+
+    Raises:
+        NotTheStarter, NotOpen.
+    """
+    try:
+        battle = db.query(Battle).filter(Battle.id == battle_id).with_for_update().one()
+        if battle.user_id != user.id:
+            raise NotTheStarter()
+        if battle.status not in OPEN_BATTLE_STATUSES:
+            raise NotOpen()
+        battle.status = BattleStatus.SKIPPED
+        battle.note = note
         db.commit()
     except Exception:
         db.rollback()

@@ -70,6 +70,7 @@ def create(
         source_language=fields.source_language,
         target_language=fields.target_language,
         prompt=fields.prompt,
+        description=fields.description or None,
         status=ArenaChallengeStatus.LIVE,
         access=fields.access,
         created_by=creator.id,
@@ -97,19 +98,25 @@ def get(db: Session, arena_challenge_id: uuid.UUID) -> Optional[ArenaChallenge]:
     return db.get(ArenaChallenge, arena_challenge_id)
 
 
-def rename(db: Session, arena_challenge: ArenaChallenge, name: str) -> ArenaChallenge:
-    """Change the display name, the one thing about an Arena Challenge that
-    may change. Its Ratings are unaffected.
+def rename(
+    db: Session, arena_challenge: ArenaChallenge, name: Optional[str], description: Optional[str] = None
+) -> ArenaChallenge:
+    """Change the display name and/or the card description, the only things
+    about an Arena Challenge that may change. Its Ratings are unaffected.
 
     Args:
         db: The session; committed here.
         arena_challenge: The Arena Challenge, Live or Closed.
-        name: The new display name.
+        name: The new display name, or None to keep it.
+        description: The new description, "" to remove it, or None to keep it.
 
     Returns:
-        The renamed Arena Challenge.
+        The changed Arena Challenge.
     """
-    arena_challenge.name = name
+    if name is not None:
+        arena_challenge.name = name
+    if description is not None:
+        arena_challenge.description = description or None
     db.commit()
     db.refresh(arena_challenge)
     return arena_challenge
