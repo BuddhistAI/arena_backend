@@ -107,7 +107,10 @@ def _checked_start(start: BattleStart, db: db_dependency, user: user_dependency)
     summary="Start a Battle",
     responses={
         **NOT_SIGNED_IN,
-        400: {"description": "The input text is empty or longer than 2,000 characters."},
+        400: {
+            "description": "The input text is missing, empty or longer than 2,000 characters, or was given in "
+            "an Arena Challenge with Arena Questions."
+        },
         403: {
             "description": "The Arena Challenge's access is 'evaluators' and the user is not one of its Arena "
             "Evaluators (admins always may)."
@@ -136,9 +139,10 @@ def start_battle(
     clock: Annotated[Clock, Depends(get_clock)],
     daily_battle_limit: Annotated[int, Depends(arena_daily_battle_limit)],
 ):
-    """Draws two different Arena Models at random from the Arena Challenge's
-    Arena Model Pool as Model A and Model B, stores the Battle ``generating``
-    and queues it. Generation goes on without this request; poll the Battle
+    """Draws two different Arena Models from the Arena Challenge's Arena
+    Model Pool as Model A and Model B (at random; in an Arena Challenge with
+    Arena Questions, the pair that has met least, given the question this
+    user has had least), stores the Battle ``generating`` and queues it. Generation goes on without this request; poll the Battle
     until it is ``ready``."""
     now = clock()
     try:

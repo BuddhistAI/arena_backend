@@ -2,9 +2,16 @@
 
 Starting a Battle validates (Arena Challenge, input text, pool), then
 reserves in one transaction that locks the user's row, draws two different
-Arena Models at random from the Arena Challenge's Arena Model Pool and stores
-the Battle ``generating``. The
-Battle generation worker (``battle_worker.py``) does the rest.
+Arena Models from the Arena Challenge's Arena Model Pool and stores the
+Battle ``generating``. The Battle generation worker (``battle_worker.py``)
+does the rest.
+
+Where users type the input text, the two Arena Models are drawn at random.
+In an Arena Challenge with Arena Questions the user types nothing: the
+server gives the Battle the question this user has been given least (then
+the one battled least overall), and the pair of Arena Models that has met
+least (then least on that question), so questions and pairs are covered
+evenly. Ties are broken at random.
 
 Other Battle operations live next to these: the Open Battle check (one per
 user) and the Daily Battle Limit run inside ``_reserve``; the quota, Vote and
@@ -12,12 +19,14 @@ the admin list get their own functions.
 """
 
 import datetime
+import itertools
 import random
 import uuid
+from collections import Counter
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import and_, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -31,6 +40,7 @@ from models.battle import (
 )
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus, ArenaChallengeType
+from models.arena_question import ArenaQuestion
 from service import arena_evaluators, arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
@@ -40,7 +50,8 @@ class ArenaChallengeClosed(Exception):
 
 
 class InvalidInputText(Exception):
-    """The input text is empty or too long; the message says which."""
+    """The input text is missing, empty or too long, or was given where the
+    Arena Challenge has Arena Questions; the message says which."""
 
 
 class NotAnArenaEvaluator(Exception):
@@ -75,7 +86,7 @@ def start(
     db: Session,
     user: User,
     arena_challenge_id: uuid.UUID,
-    input_text: str,
+    input_text: Optional[str],
     now: datetime.datetime,
     daily_battle_limit: int,
 ) -> Battle:
@@ -86,7 +97,8 @@ def start(
         user: The signed-in user starting it.
         arena_challenge_id: The Live Arena Challenge to battle in.
         input_text: The text to translate, or the question to answer, kept
-            exactly as given.
+            exactly as given; None in an Arena Challenge with Arena
+            Questions, where the server picks the question.
         now: The start time, naive UTC; the Battle counts on its UTC day.
         daily_battle_limit: Battles a non-admin may start per UTC day.
 
@@ -101,17 +113,25 @@ def start(
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
         _check_may_battle(db, arena_challenge, user)
-        _check_input_text(input_text, arena_challenge.type)
-        # Drawn uniformly: ``random.sample`` picks two different ones in
-        # random order, so A and B are assigned at random too.
+        preset = _has_questions(db, arena_challenge.id)
+        _check_input(input_text, arena_challenge.type, preset)
         pool = arena_model_pool.pool_model_ids(db, arena_challenge.id)
         if len(pool) < 2:
             raise NotEnoughArenaModels()
         _reserve(db, user, now, daily_battle_limit)
-        model_a, model_b = random.sample(pool, 2)
+        question = None
+        if preset:
+            question = _next_question(db, user, arena_challenge.id)
+            input_text = question.text
+            model_a, model_b = _least_met_pair(db, arena_challenge.id, pool, question.id)
+        else:
+            # Drawn uniformly: ``random.sample`` picks two different ones in
+            # random order, so A and B are assigned at random too.
+            model_a, model_b = random.sample(pool, 2)
         battle = Battle(
             arena_challenge_id=arena_challenge.id,
             user_id=user.id,
+            question_id=question.id if question is not None else None,
             input_text=input_text,
             model_a=model_a,
             model_b=model_b,
@@ -141,7 +161,7 @@ def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -
         raise OpenBattleExists(open_battle.id) from exc
 
 
-def check_start(db: Session, user: User, arena_challenge_id: uuid.UUID, input_text: str) -> None:
+def check_start(db: Session, user: User, arena_challenge_id: uuid.UUID, input_text: Optional[str]) -> None:
     """The refusals of ``start`` that come before the model gateway is
     needed, checked without locks and without storing anything, so that a
     caller can answer them before refusing for a missing inference provider
@@ -155,7 +175,7 @@ def check_start(db: Session, user: User, arena_challenge_id: uuid.UUID, input_te
     try:
         arena_challenge = _check_live(db.get(ArenaChallenge, arena_challenge_id))
         _check_may_battle(db, arena_challenge, user)
-        _check_input_text(input_text, arena_challenge.type)
+        _check_input(input_text, arena_challenge.type, _has_questions(db, arena_challenge.id))
     finally:
         db.rollback()  # ``start`` must read the Arena Challenge afresh, under lock
 
@@ -194,14 +214,84 @@ EMPTY_INPUT_TEXT = {
 """The refusal of an empty input text, by the Arena Challenge's type."""
 
 
-def _check_input_text(input_text: str, arena_challenge_type: ArenaChallengeType) -> None:
-    if not input_text.strip():
+PRESET_QUESTIONS = "This Arena Challenge gives its own questions; start a Battle without input text."
+"""The refusal of typed input text in an Arena Challenge with Arena Questions."""
+
+
+def _has_questions(db: Session, arena_challenge_id: uuid.UUID) -> bool:
+    return (
+        db.query(ArenaQuestion.id).filter(ArenaQuestion.arena_challenge_id == arena_challenge_id).first()
+        is not None
+    )
+
+
+def _check_input(input_text: Optional[str], arena_challenge_type: ArenaChallengeType, preset: bool) -> None:
+    """Typed input text where users type it; none where the server gives
+    the question."""
+    if preset:
+        if input_text is not None:
+            raise InvalidInputText(PRESET_QUESTIONS)
+        return
+    if input_text is None or not input_text.strip():
         raise InvalidInputText(EMPTY_INPUT_TEXT[arena_challenge_type])
     if len(input_text) > INPUT_TEXT_MAX_CHARACTERS:
         raise InvalidInputText(
             f"The text is {len(input_text)} characters long; a Battle takes at most "
             f"{INPUT_TEXT_MAX_CHARACTERS}."
         )
+
+
+def _next_question(db: Session, user: User, arena_challenge_id: uuid.UUID) -> ArenaQuestion:
+    """The question to give ``user``'s next Battle: the one given to this user
+    least, then the one battled least by anyone, Failed Battles aside; ties
+    at random. Locked for share, so it cannot be deleted before the Battle
+    that uses it is stored."""
+    counted = and_(Battle.question_id == ArenaQuestion.id, Battle.status != BattleStatus.FAILED)
+    rows = (
+        db.query(
+            ArenaQuestion.id,
+            func.count(Battle.id).filter(Battle.user_id == user.id),
+            func.count(Battle.id),
+        )
+        .outerjoin(Battle, counted)
+        .filter(ArenaQuestion.arena_challenge_id == arena_challenge_id)
+        .group_by(ArenaQuestion.id)
+        .all()
+    )
+    fewest = min((by_user, overall) for _, by_user, overall in rows)
+    question_id = random.choice([qid for qid, by_user, overall in rows if (by_user, overall) == fewest])
+    return db.query(ArenaQuestion).filter(ArenaQuestion.id == question_id).with_for_update(read=True).one()
+
+
+def _least_met_pair(
+    db: Session, arena_challenge_id: uuid.UUID, pool: Sequence[str], question_id: uuid.UUID
+) -> Tuple[str, str]:
+    """Model A and Model B for a Battle on ``question_id``: of all pairs in
+    ``pool``, the one that has met least in this Arena Challenge, then least
+    on this question, Failed Battles aside; ties at random, and A and B in
+    random order."""
+    rows = (
+        db.query(
+            Battle.model_a,
+            Battle.model_b,
+            func.count(Battle.id),
+            func.count(Battle.id).filter(Battle.question_id == question_id),
+        )
+        .filter(Battle.arena_challenge_id == arena_challenge_id, Battle.status != BattleStatus.FAILED)
+        .group_by(Battle.model_a, Battle.model_b)
+        .all()
+    )
+    met: Counter = Counter()
+    met_on_question: Counter = Counter()
+    for model_a, model_b, overall, on_question in rows:
+        pair = frozenset((model_a, model_b))
+        met[pair] += overall
+        met_on_question[pair] += on_question
+    pairs = [frozenset(pair) for pair in itertools.combinations(sorted(set(pool)), 2)]
+    fewest = min((met[pair], met_on_question[pair]) for pair in pairs)
+    chosen = random.choice([pair for pair in pairs if (met[pair], met_on_question[pair]) == fewest])
+    model_a, model_b = random.sample(sorted(chosen), 2)
+    return model_a, model_b
 
 
 def _reserve(db: Session, user: User, now: datetime.datetime, daily_battle_limit: int) -> None:

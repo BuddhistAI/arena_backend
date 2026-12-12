@@ -89,6 +89,11 @@ class ArenaChallengeRead(BaseModel):
     created_by: str
     created_at: datetime.datetime
     closed_at: Optional[datetime.datetime] = None
+    question_count: int = Field(
+        0,
+        description="How many Arena Questions it has. 0: users type the input text; more: the server gives "
+        "each Battle one of these questions",
+    )
 
 
 class ArenaChallengeAccessChange(BaseModel):

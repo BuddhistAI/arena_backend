@@ -35,6 +35,7 @@ from routers import (
 from routers import arena_models
 from routers import arena_model_pool
 from routers import arena_evaluators
+from routers import arena_questions
 from routers import battles
 from routers import battle_oversight
 from routers import arena_leaderboard
@@ -164,6 +165,7 @@ app.include_router(arena_challenges.router)
 app.include_router(arena_models.router)
 app.include_router(arena_model_pool.router)
 app.include_router(arena_evaluators.router)
+app.include_router(arena_questions.router)
 app.include_router(battles.router)
 app.include_router(battle_oversight.router)
 app.include_router(arena_leaderboard.router)

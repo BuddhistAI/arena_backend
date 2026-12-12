@@ -20,12 +20,16 @@ from schemas.model_usage import UsageRead
 
 class BattleStart(BaseModel):
     """A Battle to start. The input text is checked by the Battle module, so
-    an empty or too-long text answers 400, not 422."""
+    a missing, empty or too-long text answers 400, not 422."""
 
     model_config = ConfigDict(extra="forbid")
 
     arena_challenge_id: uuid.UUID = Field(..., description="The Live Arena Challenge to battle in")
-    input_text: str = Field(..., description="The text to translate, 1 to 2,000 characters")
+    input_text: Optional[str] = Field(
+        None,
+        description="The text to translate or the question to answer, 1 to 2,000 characters. Leave it out in "
+        "an Arena Challenge with Arena Questions: the server picks the question.",
+    )
 
 
 class BattleStarted(BaseModel):
@@ -84,6 +88,10 @@ class BattleRead(BaseModel):
 
     id: uuid.UUID
     arena_challenge_id: uuid.UUID
+    question_id: Optional[uuid.UUID] = Field(
+        None, description="The Arena Question the Battle was given; null where the user typed the input text"
+    )
+    question_number: Optional[int] = Field(None, description="That question's number in its Arena Challenge")
     input_text: str
     status: BattleStatus
     output_a: Optional[str] = None
@@ -137,6 +145,8 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
     return dict(
         id=battle.id,
         arena_challenge_id=battle.arena_challenge_id,
+        question_id=battle.question_id,
+        question_number=battle.question.number if battle.question is not None else None,
         input_text=battle.input_text,
         status=battle.status,
         output_a=battle.output_a if show_outputs else None,

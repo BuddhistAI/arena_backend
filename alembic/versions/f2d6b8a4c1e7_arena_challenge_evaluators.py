@@ -10,7 +10,7 @@ from the models, so the column, its check and the table may already exist;
 each step checks first.
 
 Revision ID: f2d6b8a4c1e7
-Revises: e9b4d2a6c8f1
+Revises: a3d7f1c9e5b8
 Create Date: 2026-12-12 13:00:00
 
 """
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = 'f2d6b8a4c1e7'
-down_revision: Union[str, Sequence[str], None] = 'e9b4d2a6c8f1'
+down_revision: Union[str, Sequence[str], None] = 'a3d7f1c9e5b8'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
