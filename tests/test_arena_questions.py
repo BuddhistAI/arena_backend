@@ -70,7 +70,9 @@ def test_a_battle_is_given_a_preset_question_instead_of_typed_text(
     battle = client.get(f"/arena/battles/{started.json()['id']}", headers=user_headers).json()
 
     assert started.status_code == 202, started.text
-    assert battle["input_text"] == QUESTIONS[0]
+    # The models get the English version (test_translation.py has the rest).
+    assert battle["source_text"] == QUESTIONS[0]
+    assert battle["input_text"].endswith(QUESTIONS[0])
     assert battle["question_number"] == 1
 
 
