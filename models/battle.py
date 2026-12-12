@@ -105,11 +105,24 @@ class Battle(Base):
     question_id = Column(
         UUID(as_uuid=True), ForeignKey("arena_question.id", name="fk_battle_question"), nullable=True
     )
+    # What both models were given: the typed text, or the question (its
+    # English translation where it has one).
     input_text = Column(String, nullable=False)
+    # The question as uploaded, where the models were given its English
+    # translation instead; null otherwise. Such a Battle's models answer in
+    # English and their answers are translated back for the evaluators.
+    source_text = Column(String, nullable=True)
     model_a = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_a"), nullable=False)
     model_b = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_b"), nullable=False)
     output_a = Column(String, nullable=True)
     output_b = Column(String, nullable=True)
+    # Each output translated into the source text's language (one translation
+    # model, both sides alike), once the Battle is ready; null until then,
+    # and always where ``source_text`` is null.
+    output_a_translated = Column(String, nullable=True)
+    output_b_translated = Column(String, nullable=True)
+    # Why translating the outputs failed; null otherwise.
+    output_translation_error = Column(String, nullable=True)
     status = Column(EnumString(BattleStatus), nullable=False, default=BattleStatus.GENERATING)
     result = Column(EnumString(VoteResult), nullable=True)
     # The evaluator's note on the two outputs (a reason, a correction, a

@@ -2,7 +2,7 @@
 
 import datetime
 import uuid
-from typing import List
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,7 +26,14 @@ class ArenaQuestionRead(BaseModel):
 
     id: uuid.UUID
     number: int = Field(..., description="1, 2, 3… in the order added; a deleted question leaves a gap")
-    text: str
+    text: str = Field(..., description="The question as uploaded, e.g. in Tibetan")
+    text_en: Optional[str] = Field(
+        None, description="Its English translation, given to the models instead; null until translated"
+    )
+    translated_by: Optional[str] = Field(
+        None, description="The translation model's id, or 'admin' once an admin edited the English"
+    )
+    translation_error: Optional[str] = Field(None, description="Why the last translation attempt failed")
     added_at: datetime.datetime
     battles: int = Field(..., description="Battles given this question, Failed Battles aside")
     votes: int = Field(..., description="Of those, the ones voted on")
@@ -38,7 +45,24 @@ class ArenaQuestionRead(BaseModel):
             id=question.id,
             number=question.number,
             text=question.text,
+            text_en=question.text_en,
+            translated_by=question.translated_by,
+            translation_error=question.translation_error,
             added_at=question.added_at,
             battles=progress.battles,
             votes=progress.votes,
         )
+
+
+class ArenaQuestionEnglish(BaseModel):
+    """An admin's English version of a question."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text_en: str = Field(..., description="1 to 2,000 characters")
+
+
+class ArenaQuestionsTranslating(BaseModel):
+    """Questions whose English translation has started."""
+
+    translating: int = Field(..., description="How many questions are being translated")

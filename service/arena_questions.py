@@ -165,3 +165,62 @@ def delete(db: Session, arena_challenge: ArenaChallenge, question_id: uuid.UUID)
     except Exception:
         db.rollback()
         raise
+
+
+def untranslated_ids(db: Session, arena_challenge_id: uuid.UUID) -> List[uuid.UUID]:
+    """The Arena Challenge's questions with no English version yet, by number."""
+    return [
+        qid
+        for (qid,) in db.query(ArenaQuestion.id)
+        .filter(ArenaQuestion.arena_challenge_id == arena_challenge_id, ArenaQuestion.text_en.is_(None))
+        .order_by(ArenaQuestion.number)
+    ]
+
+
+def clear_translation_errors(db: Session, question_ids: Sequence[uuid.UUID]) -> None:
+    """Forget the last failure of these questions, as their translation is
+    about to be tried again."""
+    if question_ids:
+        db.query(ArenaQuestion).filter(ArenaQuestion.id.in_(question_ids)).update(
+            {ArenaQuestion.translation_error: None}, synchronize_session=False
+        )
+        db.commit()
+
+
+def set_english(db: Session, arena_challenge: ArenaChallenge, question_id: uuid.UUID, text_en: str) -> ArenaQuestion:
+    """An admin's English version of a question; Battles started from now on
+    give it to the models. Battles already started keep what they were given.
+
+    Raises:
+        QuestionsOfClosedArenaChallenge, QuestionNotFound, InvalidQuestions.
+    """
+    from service.translation import ADMIN
+
+    try:
+        db.refresh(arena_challenge, with_for_update=True)
+        if arena_challenge.status is ArenaChallengeStatus.CLOSED:
+            raise QuestionsOfClosedArenaChallenge()
+        question = (
+            db.query(ArenaQuestion)
+            .filter(ArenaQuestion.id == question_id, ArenaQuestion.arena_challenge_id == arena_challenge.id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if question is None:
+            raise QuestionNotFound()
+        if not text_en.strip():
+            raise InvalidQuestions("The English version is empty.")
+        if len(text_en) > INPUT_TEXT_MAX_CHARACTERS:
+            raise InvalidQuestions(
+                f"The English version is {len(text_en)} characters long; a question takes at most "
+                f"{INPUT_TEXT_MAX_CHARACTERS}."
+            )
+        question.text_en = text_en.strip()
+        question.translated_by = ADMIN
+        question.translation_error = None
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(question)
+    return question

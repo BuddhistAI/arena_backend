@@ -40,8 +40,17 @@ class ArenaQuestion(Base):
     # 1, 2, 3… in the order the questions were added; never reused, so a
     # deleted question leaves a gap rather than renumbering the others.
     number = Column(Integer, nullable=False)
-    # Given to the models exactly as written.
+    # The question as uploaded (e.g. in Tibetan), shown to evaluators.
     text = Column(String, nullable=False)
+    # Its English translation, which the models are given instead when it is
+    # there (``service.question_translation``): drafted by the translation
+    # model right after upload, editable by admins. Null until translated.
+    text_en = Column(String, nullable=True)
+    # Who wrote ``text_en``: the translation model's id, or ``admin`` once
+    # an admin edited it.
+    translated_by = Column(String, nullable=True)
+    # Why the last translation attempt failed; null once it succeeds.
+    translation_error = Column(String, nullable=True)
     added_by = Column(String, ForeignKey("user.id", name="fk_arena_question_added_by"), nullable=False)
     # Naive UTC from the clock port.
     added_at = Column(DateTime, nullable=False)

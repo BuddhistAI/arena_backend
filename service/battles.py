@@ -120,9 +120,13 @@ def start(
             raise NotEnoughArenaModels()
         _reserve(db, user, now, daily_battle_limit)
         question = None
+        source_text = None
         if preset:
             question = _next_question(db, user, arena_challenge.id)
-            input_text = question.text
+            # The models are given the English version where there is one,
+            # and answer in English; the evaluators see both versions.
+            input_text = question.text_en or question.text
+            source_text = question.text if question.text_en else None
             model_a, model_b = _least_met_pair(db, arena_challenge.id, pool, question.id)
         else:
             # Drawn uniformly: ``random.sample`` picks two different ones in
@@ -133,6 +137,7 @@ def start(
             user_id=user.id,
             question_id=question.id if question is not None else None,
             input_text=input_text,
+            source_text=source_text,
             model_a=model_a,
             model_b=model_b,
             status=BattleStatus.GENERATING,
@@ -244,7 +249,8 @@ def _check_input(input_text: Optional[str], arena_challenge_type: ArenaChallenge
 def _next_question(db: Session, user: User, arena_challenge_id: uuid.UUID) -> ArenaQuestion:
     """The question to give ``user``'s next Battle: the one given to this user
     least, then the one battled least by anyone, Failed Battles aside; ties
-    at random. Locked for share, so it cannot be deleted before the Battle
+    at random. Once any question has an English version, only those that
+    have one are given, so every Battle tests the models in English. Locked for share, so it cannot be deleted before the Battle
     that uses it is stored."""
     counted = and_(Battle.question_id == ArenaQuestion.id, Battle.status != BattleStatus.FAILED)
     rows = (
@@ -252,12 +258,15 @@ def _next_question(db: Session, user: User, arena_challenge_id: uuid.UUID) -> Ar
             ArenaQuestion.id,
             func.count(Battle.id).filter(Battle.user_id == user.id),
             func.count(Battle.id),
+            ArenaQuestion.text_en.isnot(None),
         )
         .outerjoin(Battle, counted)
         .filter(ArenaQuestion.arena_challenge_id == arena_challenge_id)
         .group_by(ArenaQuestion.id)
         .all()
     )
+    translated = [(qid, by_user, overall) for qid, by_user, overall, english in rows if english]
+    rows = translated or [(qid, by_user, overall) for qid, by_user, overall, _ in rows]
     fewest = min((by_user, overall) for _, by_user, overall in rows)
     question_id = random.choice([qid for qid, by_user, overall in rows if (by_user, overall) == fewest])
     return db.query(ArenaQuestion).filter(ArenaQuestion.id == question_id).with_for_update(read=True).one()

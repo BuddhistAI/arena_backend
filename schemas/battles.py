@@ -8,7 +8,7 @@ everything, as in their Battle oversight list.
 
 import datetime
 import uuid
-from typing import Annotated, Optional, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -111,6 +111,9 @@ class BattleModelRead(BaseModel):
     display_name: str
 
 
+OutputTranslation = Literal["pending", "done", "failed"]
+
+
 class BattleRead(BaseModel):
     """A Battle as its starter sees it. The models stay hidden (null) until
     the Battle is voted on; outputs are there once it is ready."""
@@ -121,10 +124,22 @@ class BattleRead(BaseModel):
         None, description="The Arena Question the Battle was given; null where the user typed the input text"
     )
     question_number: Optional[int] = Field(None, description="That question's number in its Arena Challenge")
-    input_text: str
+    input_text: str = Field(..., description="What both models were given")
+    source_text: Optional[str] = Field(
+        None,
+        description="The question as uploaded, where the models were given its English translation "
+        "(input_text) instead; null otherwise",
+    )
     status: BattleStatus
     output_a: Optional[str] = None
     output_b: Optional[str] = None
+    output_translation: Optional[OutputTranslation] = Field(
+        None,
+        description="Where both outputs are translated back into the source text's language: pending, "
+        "done or failed; null for a Battle without a source text, or before its outputs are there",
+    )
+    output_a_translated: Optional[str] = None
+    output_b_translated: Optional[str] = None
     model_a: Optional[BattleModelRead] = None
     model_b: Optional[BattleModelRead] = None
     result: Optional[VoteResult] = None
@@ -138,6 +153,7 @@ class BattleAdminRead(BattleRead):
 
     user_id: str
     error_message: Optional[str] = None
+    output_translation_error: Optional[str] = None
     usage_a: Optional[UsageRead] = None
     usage_b: Optional[UsageRead] = None
 
@@ -153,6 +169,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         **_fields(battle, show_models=True, show_outputs=True),
         user_id=battle.user_id,
         error_message=battle.error_message,
+        output_translation_error=battle.output_translation_error,
         usage_a=_usage(battle, "a"),
         usage_b=_usage(battle, "b"),
     )
@@ -178,9 +195,13 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         question_id=battle.question_id,
         question_number=battle.question.number if battle.question is not None else None,
         input_text=battle.input_text,
+        source_text=battle.source_text,
         status=battle.status,
         output_a=battle.output_a if show_outputs else None,
         output_b=battle.output_b if show_outputs else None,
+        output_translation=_output_translation(battle) if show_outputs else None,
+        output_a_translated=battle.output_a_translated if show_outputs else None,
+        output_b_translated=battle.output_b_translated if show_outputs else None,
         model_a=_model(battle.arena_model_a) if show_models else None,
         model_b=_model(battle.arena_model_b) if show_models else None,
         result=battle.result,
@@ -188,6 +209,14 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         created_at=battle.created_at,
         voted_at=battle.voted_at,
     )
+
+
+def _output_translation(battle: Battle) -> Optional[str]:
+    if battle.source_text is None or battle.output_a is None or battle.output_b is None:
+        return None
+    if battle.output_translation_error is not None:
+        return "failed"
+    return "done" if battle.output_a_translated is not None else "pending"
 
 
 def _model(model: ArenaModel) -> BattleModelRead:
