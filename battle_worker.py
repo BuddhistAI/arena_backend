@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from models.battle import SIDES, Battle, BattleStatus, Side
 from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
+from service import translation
 from ports.model_gateway import (
     GENERATION_SETTINGS,
     Completion,
@@ -56,6 +57,9 @@ STUCK_BATTLE_ERROR = (
     f"Still generating more than {STUCK_BATTLE_AFTER.total_seconds() / 60:g} minutes after it started "
     "(e.g. the server restarted)"
 )
+
+
+LOST_TRANSLATION_ERROR = "The translation of the outputs was lost (e.g. the server restarted)"
 
 
 @dataclass
@@ -91,6 +95,9 @@ class _Request:
 
     prompt: str
     input_text: str
+    # Whether the input is a question's English version: the models are then
+    # told to answer in English, and their outputs are translated back.
+    translated: bool
     models: Dict[Side, str]  # Arena Model ids
 
 
@@ -106,12 +113,14 @@ class BattleWorker:
         gateway: ModelGateway,
         clock: Clock = utc_now,
         worker_id: int = 1,
+        translation_model: Optional[str] = None,
     ) -> None:
         self.battle_queue = battle_queue
         self.session_factory = session_factory
         self.gateway = gateway
         self.clock = clock
         self.worker_id = worker_id
+        self.translation_model = translation_model or translation.translation_model()
         self.is_running = False
 
     def drain(self) -> int:
@@ -168,7 +177,11 @@ class BattleWorker:
             # The transaction is not held open while the models answer.
             db.commit()
             sides = self._generate(request)
-            self._finish(db, task.battle_id, request, sides)
+            ready = self._finish(db, task.battle_id, request, sides)
+            if ready and request.translated:
+                # The Battle can be voted on already (in English); the
+                # translated outputs appear when they are done.
+                translation.translate_outputs(db, self.gateway, self.translation_model, task.battle_id)
         except Exception as exc:  # noqa: BLE001  one bad Battle must not stop the worker
             logger.exception("Battle worker %s: unexpected error on %s", self.worker_id, task.battle_id)
             db.rollback()
@@ -182,9 +195,11 @@ class BattleWorker:
             logger.info("Battle worker %s: Battle %s is not generating", self.worker_id, battle_id)
             return None
         arena_challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
+        translated = battle.source_text is not None
         return _Request(
-            prompt=arena_challenge.prompt,
+            prompt=f"{arena_challenge.prompt}\n\n{translation.ANSWER_IN_ENGLISH}" if translated else arena_challenge.prompt,
             input_text=battle.input_text,
+            translated=translated,
             models={"a": battle.model_a, "b": battle.model_b},
         )
 
@@ -218,12 +233,13 @@ class BattleWorker:
             return _Side(error=f"{model_id}: {exc}")
         return _Side(completion=completion)
 
-    def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> None:
+    def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> bool:
+        """Record both sides; returns whether the Battle is now ready."""
         battle = db.get(Battle, battle_id, with_for_update=True)
         if battle is None or battle.status is not BattleStatus.GENERATING:
             # E.g. the stuck-Battle sweep failed it meanwhile; keep that.
             db.rollback()
-            return
+            return False
         for side, outcome in sides.items():
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage)
@@ -238,6 +254,7 @@ class BattleWorker:
             battle.status = BattleStatus.READY
         db.commit()
         logger.info("Battle worker %s: Battle %s is %s", self.worker_id, battle_id, battle.status.value)
+        return battle.status is BattleStatus.READY
 
     def _fail(self, db: Session, battle_id: uuid.UUID, error: str) -> None:
         """Mark the Battle failed with ``error``, unless it already left
@@ -269,6 +286,23 @@ def sweep_stuck_battles(session_factory: Callable[[], Session], clock: Clock = u
         for battle in stuck:
             battle.status = BattleStatus.FAILED
             battle.error_message = STUCK_BATTLE_ERROR
+        # Outputs whose translation was lost (e.g. to a restart) stop being
+        # shown as "translating".
+        lost = db.scalars(
+            select(Battle)
+            .where(
+                Battle.source_text.isnot(None),
+                Battle.output_a.isnot(None),
+                Battle.output_b.isnot(None),
+                Battle.output_a_translated.is_(None),
+                Battle.output_translation_error.is_(None),
+                Battle.status != BattleStatus.FAILED,
+                Battle.created_at < cutoff,
+            )
+            .with_for_update(skip_locked=True)
+        ).all()
+        for battle in lost:
+            battle.output_translation_error = LOST_TRANSLATION_ERROR
         db.commit()
     finally:
         db.close()
