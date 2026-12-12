@@ -25,6 +25,7 @@ from schemas.battles import (
     BattleAdminRead,
     BattleQuotaRead,
     BattleRead,
+    BattleSkip,
     BattleStart,
     BattleStarted,
     BattleVote,
@@ -253,7 +254,7 @@ def vote_on_battle(
     Arena Models' Ratings in the Arena Challenge. Answers with the voted
     Battle, which now names both models; Rating changes are never returned."""
     try:
-        voted = battles.vote(db, user, battle.id, vote.result, clock())
+        voted = battles.vote(db, user, battle.id, vote.result, clock(), note=vote.note)
     except battles.NotTheStarter:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can vote on it."
@@ -263,3 +264,35 @@ def vote_on_battle(
             status.HTTP_409_CONFLICT, detail="This Battle cannot be voted on: it is not ready, or already voted."
         ) from None
     return battle_read(voted, user)
+
+
+@router.post(
+    "/{battle_id:uuid}/skip",
+    response_model=Union[BattleAdminRead, BattleRead],
+    summary="Skip your Open Battle without voting (its starter only)",
+    responses={
+        **NOT_SIGNED_IN,
+        **NOT_FOUND,
+        403: {"description": "Only the Battle's starter may skip it."},
+        409: {"description": "The Battle is not Open: already voted, skipped or failed."},
+    },
+)
+def skip_battle(
+    db: db_dependency,
+    user: user_dependency,
+    body: Optional[BattleSkip] = None,
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Moves on from a generating or ready Battle: it becomes ``skipped``, no
+    Rating moves, and the next Battle can start. It still counts toward the
+    Daily Battle Limit. An optional note is kept with it. The models stay
+    hidden."""
+    try:
+        skipped = battles.skip(db, user, battle.id, note=body.note if body else None)
+    except battles.NotTheStarter:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can skip it.") from None
+    except battles.NotOpen:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="This Battle cannot be skipped: it is already voted, skipped or failed."
+        ) from None
+    return battle_read(skipped, user)

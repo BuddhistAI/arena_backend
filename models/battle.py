@@ -6,7 +6,7 @@ Model B) with the Arena Challenge's Arena Prompt, then voted on once by that
 user.
 
 States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
-``failed``. An Open Battle is ``generating`` or ``ready``.
+``failed``, or ``generating``/``ready`` → ``skipped``. An Open Battle is ``generating`` or ``ready``.
 """
 
 import enum
@@ -47,6 +47,9 @@ class BattleStatus(str, enum.Enum):
     READY = "ready"
     VOTED = "voted"
     FAILED = "failed"
+    # Its starter moved on without voting (generating or ready). No Rating
+    # moves; it counts toward the Daily Battle Limit like any started Battle.
+    SKIPPED = "skipped"
 
 
 OPEN_BATTLE_STATUSES = (BattleStatus.GENERATING, BattleStatus.READY)
@@ -109,6 +112,9 @@ class Battle(Base):
     output_b = Column(String, nullable=True)
     status = Column(EnumString(BattleStatus), nullable=False, default=BattleStatus.GENERATING)
     result = Column(EnumString(VoteResult), nullable=True)
+    # The evaluator's note on the two outputs (a reason, a correction, a
+    # text reference), given with the Vote or the Skip; null without one.
+    note = Column(String, nullable=True)
     # Why generation failed; for admins only (it can name the models).
     error_message = Column(String, nullable=True)
     # What each side's model call used (see ``Usage``), null until it answered.

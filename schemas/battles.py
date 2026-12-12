@@ -8,9 +8,9 @@ everything, as in their Battle oversight list.
 
 import datetime
 import uuid
-from typing import Optional, Union
+from typing import Annotated, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from models.arena_model import ArenaModel
 from models.battle import Battle, BattleStatus, Side, VoteResult
@@ -66,6 +66,12 @@ class BattleQuotaRead(BaseModel):
         )
 
 
+NOTE_MAX_CHARACTERS = 2000
+"""The longest note an evaluator may give with a Vote or a Skip."""
+
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=NOTE_MAX_CHARACTERS)]
+
+
 class BattleVote(BaseModel):
     """A Vote: "a" (A is better), "b" (B is better), "draw" (Tie) or
     "both_worst" (Both bad)."""
@@ -73,6 +79,29 @@ class BattleVote(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     result: VoteResult = Field(..., description="a, b, draw or both_worst")
+    note: Optional[Note] = Field(
+        None, description=f"Optional note on the outputs, at most {NOTE_MAX_CHARACTERS} characters"
+    )
+
+    @field_validator("note")
+    @classmethod
+    def _empty_note_is_none(cls, note: Optional[str]) -> Optional[str]:
+        return note or None
+
+
+class BattleSkip(BaseModel):
+    """Move on from an Open Battle without voting, optionally with a note."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: Optional[Note] = Field(
+        None, description=f"Optional note, e.g. why it was skipped, at most {NOTE_MAX_CHARACTERS} characters"
+    )
+
+    @field_validator("note")
+    @classmethod
+    def _empty_note_is_none(cls, note: Optional[str]) -> Optional[str]:
+        return note or None
 
 
 class BattleModelRead(BaseModel):
@@ -99,6 +128,7 @@ class BattleRead(BaseModel):
     model_a: Optional[BattleModelRead] = None
     model_b: Optional[BattleModelRead] = None
     result: Optional[VoteResult] = None
+    note: Optional[str] = Field(None, description="The evaluator's note, given with the Vote or the Skip")
     created_at: datetime.datetime
     voted_at: Optional[datetime.datetime] = None
 
@@ -112,7 +142,7 @@ class BattleAdminRead(BattleRead):
     usage_b: Optional[UsageRead] = None
 
 
-_SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED)
+_SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED, BattleStatus.SKIPPED)
 
 
 def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRead]:
@@ -154,6 +184,7 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         model_a=_model(battle.arena_model_a) if show_models else None,
         model_b=_model(battle.arena_model_b) if show_models else None,
         result=battle.result,
+        note=battle.note,
         created_at=battle.created_at,
         voted_at=battle.voted_at,
     )
