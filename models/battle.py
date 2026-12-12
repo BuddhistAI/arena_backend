@@ -26,9 +26,11 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy import func, select
+from sqlalchemy.orm import column_property, relationship
 
 from database import Base
+from models.arena_challenge import ArenaChallenge
 from models.columns import EnumString, one_of
 from ports.model_gateway import Usage
 
@@ -148,3 +150,14 @@ class Battle(Base):
         setattr(self, f"cost_usd_{side}", usage.cost_usd)
         setattr(self, f"served_model_{side}", usage.served_model)
         setattr(self, f"provider_{side}", usage.provider)
+
+
+
+ArenaChallenge.battle_count = column_property(
+    select(func.count(Battle.id))
+    .where(Battle.arena_challenge_id == ArenaChallenge.id, Battle.status == BattleStatus.VOTED)
+    .correlate_except(Battle)
+    .scalar_subquery()
+)
+"""How many Battles in the Arena Challenge have been voted on, by anyone: the
+"N battles" on its Human Eval card."""

@@ -69,6 +69,10 @@ class ArenaChallenge(Base):
     source_language = Column(String, nullable=False)
     target_language = Column(String, nullable=False)
     prompt = Column(String, nullable=False)
+    # A short line for the Human Eval card, e.g. "Emptiness, dependent
+    # origination and the two truths." Optional, and unlike the prompt it
+    # can change at any time.
+    description = Column(String, nullable=True)
     status = Column(EnumString(ArenaChallengeStatus), nullable=False, default=ArenaChallengeStatus.LIVE)
     access = Column(
         EnumString(ArenaChallengeAccess),

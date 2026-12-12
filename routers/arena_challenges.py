@@ -130,8 +130,12 @@ def try_arena_prompt(
 @router.patch(
     "/{arena_challenge_id}",
     response_model=ArenaChallengeRead,
-    summary="Rename an Arena Challenge (admin)",
-    responses={**NOT_ADMIN, **NOT_FOUND, 422: {"description": "A field other than the name was sent."}},
+    summary="Rename an Arena Challenge or change its card description (admin)",
+    responses={
+        **NOT_ADMIN,
+        **NOT_FOUND,
+        422: {"description": "Neither a name nor a description, or another field, was sent."},
+    },
 )
 def rename_arena_challenge(
     change: ArenaChallengeRename,
@@ -139,9 +143,10 @@ def rename_arena_challenge(
     admin: User = Depends(require_signed_in_admin),
     arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
 ):
-    """Only the name changes. The Arena Prompt, the languages and the status
-    are refused (ADR 0002); Close has its own route."""
-    return arena_challenges.rename(db, arena_challenge, change.name)
+    """Only the name and the description change. The Arena Prompt, the
+    languages and the status are refused (ADR 0002); Close has its own
+    route."""
+    return arena_challenges.rename(db, arena_challenge, change.name, change.description)
 
 
 @router.put(

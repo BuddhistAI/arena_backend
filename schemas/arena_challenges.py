@@ -4,13 +4,19 @@ import datetime
 import uuid
 from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, ArenaChallengeType
 from ports.model_gateway import Completion
 from schemas.model_usage import UsageRead
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+DESCRIPTION_MAX_CHARACTERS = 300
+"""The longest description an Arena Challenge's card shows."""
+
+Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=DESCRIPTION_MAX_CHARACTERS)]
+"""A card description; an empty one means none."""
 
 MIN_STARTING_MODELS = 2
 """A Battle needs two different Arena Models, so a new Arena Challenge
@@ -39,6 +45,11 @@ class ArenaChallengeCreate(BaseModel):
     )
     # Not stripped: the Arena Prompt is given to the models exactly as written.
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
+    description: Optional[Description] = Field(
+        None,
+        description=f"One short line for its Human Eval card, at most {DESCRIPTION_MAX_CHARACTERS} characters, "
+        "e.g. 'Emptiness, dependent origination and the two truths.' Optional; can change later.",
+    )
     access: ArenaChallengeAccess = Field(
         ArenaChallengeAccess.OPEN,
         description="Who may start Battles: 'open' (the default: anyone signed in) or 'evaluators' (only "
@@ -60,12 +71,22 @@ class ArenaChallengeCreate(BaseModel):
 
 
 class ArenaChallengeRename(BaseModel):
-    """The only change an Arena Challenge accepts. Any other field, such as
-    the type, the prompt or a language, is refused with 422."""
+    """The changes an Arena Challenge accepts: its name and its description,
+    one or both. Any other field, such as the type, the prompt or a
+    language, is refused with 422."""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: NonEmpty = Field(..., description="The new display name")
+    name: Optional[NonEmpty] = Field(None, description="The new display name")
+    description: Optional[Description] = Field(
+        None, description="The new card description; an empty string removes it"
+    )
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "ArenaChallengeRename":
+        if self.name is None and self.description is None:
+            raise ValueError("Send a new name or description.")
+        return self
 
 
 class ArenaChallengeRead(BaseModel):
@@ -79,6 +100,7 @@ class ArenaChallengeRead(BaseModel):
     source_language: str
     target_language: str
     prompt: str
+    description: Optional[str] = None
     status: ArenaChallengeStatus
     access: ArenaChallengeAccess
     can_battle: bool = Field(
@@ -89,6 +111,7 @@ class ArenaChallengeRead(BaseModel):
     created_by: str
     created_at: datetime.datetime
     closed_at: Optional[datetime.datetime] = None
+    battle_count: int = Field(0, description="Battles voted on in it, by anyone")
     question_count: int = Field(
         0,
         description="How many Arena Questions it has. 0: users type the input text; more: the server gives "
