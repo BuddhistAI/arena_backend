@@ -1,7 +1,7 @@
 """Voting on a Battle: its starter says "A is better", "B is better", "Tie"
 or "Both bad", once, while it is ready. The Vote reveals the two Arena Models
-and moves their Ratings in the Arena Challenge with the Elo calculation the
-template Arena used, unchanged.
+and moves their Ratings in the Arena Challenge with the Elo calculation (see
+service/rating.py and test_rating.py for its K schedule).
 """
 
 import threading
@@ -167,9 +167,8 @@ def test_a_first_vote_creates_both_ratings_at_1000_and_moves_them(
 
     vote_for(client, user_headers, admin_headers, battle_id, "gpt")
 
-    # 1000 vs 1000: the winner gains 16; the loser would drop to 984, but
-    # no Rating goes below 1000.
-    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (1000.0, 1)}
+    # 1000 vs 1000 at K 32: the winner gains 16 and the loser gives them up.
+    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (984.0, 1)}
 
 
 # GPT at 1200 and Claude at 1100: GPT is expected to score 0.640065.
@@ -196,7 +195,7 @@ def test_each_vote_moves_both_ratings_by_the_elo_calculation_and_counts_once(
     assert ratings(db, arena_challenge["id"]) == expected
 
 
-def test_ratings_never_drop_below_1000(
+def test_ratings_can_fall_below_1000(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker, db
 ):
     set_rating(db, arena_challenge["id"], GPT, 1010.0, 1)
@@ -205,7 +204,20 @@ def test_ratings_never_drop_below_1000(
 
     vote_for(client, user_headers, admin_headers, battle_id, "both_worst")
 
-    assert ratings(db, arena_challenge["id"]) == {GPT: (1000.0, 2), CLAUDE: (1000.0, 2)}
+    # Both bad: each loses 32 * 0.7 = 22.4, with no floor at 1000.
+    assert ratings(db, arena_challenge["id"]) == {GPT: (987.6, 2), CLAUDE: (977.6, 2)}
+
+
+def test_each_arena_model_moves_by_the_k_of_its_own_vote_count(
+    client, pool, arena_challenge, user_headers, admin_headers, battle_worker, db
+):
+    set_rating(db, arena_challenge["id"], GPT, 1000.0, 150)  # settled: K 4
+    set_rating(db, arena_challenge["id"], CLAUDE, 1000.0, 10)  # new: K 32
+    battle_id = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
+
+    vote_for(client, user_headers, admin_headers, battle_id, "gpt")
+
+    assert ratings(db, arena_challenge["id"]) == {GPT: (1002.0, 151), CLAUDE: (984.0, 11)}
 
 
 def test_a_refused_vote_moves_no_rating(
@@ -217,7 +229,7 @@ def test_a_refused_vote_moves_no_rating(
     vote_for(client, user_headers, admin_headers, battle_id, "gpt")
     vote(client, admin_headers, battle_id, "a")
 
-    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (1000.0, 1)}
+    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (984.0, 1)}
 
 
 GEMINI = "google/gemini-3-pro"
@@ -272,11 +284,11 @@ def test_two_votes_at_once_that_share_an_arena_model_both_count(
     assert answers == {gpt_vs_claude: 200, gpt_vs_gemini: 200}
     # GPT beats one 1000 then the other, in either order: 1100 -> 1111.52
     # -> 1122.55. Had one Vote overwritten the other, GPT would be at 1111.52.
-    assert ratings(db, arena_challenge["id"]) == {
-        GPT: (1122.55, 6),
-        CLAUDE: (1000.0, 1),
-        GEMINI: (1000.0, 1),
-    }
+    # The first loser drops to 988.48, the second (against a stronger GPT)
+    # to 988.97; which is which depends on which Vote went first.
+    after = ratings(db, arena_challenge["id"])
+    assert after[GPT] == (1122.55, 6)
+    assert {after[CLAUDE], after[GEMINI]} == {(988.48, 1), (988.97, 1)}
 
 
 def test_a_vote_counts_when_one_of_its_arena_models_was_removed_from_the_pool_meanwhile(
@@ -288,7 +300,7 @@ def test_a_vote_counts_when_one_of_its_arena_models_was_removed_from_the_pool_me
     response = vote_for(client, user_headers, admin_headers, battle_id, "gpt")
 
     assert response.status_code == 200, response.text
-    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (1000.0, 1)}
+    assert ratings(db, arena_challenge["id"]) == {GPT: (1016.0, 1), CLAUDE: (984.0, 1)}
 
 
 def test_a_vote_counts_when_the_arena_challenge_was_closed_meanwhile(
@@ -301,7 +313,7 @@ def test_a_vote_counts_when_the_arena_challenge_was_closed_meanwhile(
     response = vote_for(client, user_headers, admin_headers, battle_id, "claude")
 
     assert response.status_code == 200, response.text
-    assert ratings(db, arena_challenge["id"]) == {GPT: (1000.0, 1), CLAUDE: (1016.0, 1)}
+    assert ratings(db, arena_challenge["id"]) == {GPT: (984.0, 1), CLAUDE: (1016.0, 1)}
 
 
 def test_an_arena_challenge_with_voted_battles_cannot_be_deleted(

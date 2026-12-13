@@ -33,7 +33,7 @@ def test_anyone_reads_the_arena_models_by_rating_with_display_name_and_vote_coun
     # Not signed in.
     assert leaderboard(client, arena_challenge["id"]) == [
         {"arena_model_id": CLAUDE, "display_name": POOL[CLAUDE], "rating": 1016.0, "vote_count": 1},
-        {"arena_model_id": GPT, "display_name": POOL[GPT], "rating": 1000.0, "vote_count": 1},
+        {"arena_model_id": GPT, "display_name": POOL[GPT], "rating": 984.0, "vote_count": 1},
     ]
 
 
@@ -79,8 +79,8 @@ def test_an_arena_model_added_back_to_the_pool_keeps_its_rating(
 
     voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
 
-    # 1016 beats 1000 again (expected 0.523): 1016 -> 1031.26.
-    assert standings(client, arena_challenge["id"]) == {GPT: (1031.26, 2), CLAUDE: (1000.0, 2)}
+    # 1016 beats 984 again (expected 0.546): 1016 -> 1030.53, 984 -> 969.47.
+    assert standings(client, arena_challenge["id"]) == {GPT: (1030.53, 2), CLAUDE: (969.47, 2)}
 
 
 def test_ratings_of_one_arena_challenge_never_appear_on_another_s_leaderboard(
@@ -96,10 +96,10 @@ def test_ratings_of_one_arena_challenge_never_appear_on_another_s_leaderboard(
     to_english = standings(client, arena_challenge["id"])
     to_chinese = standings(client, to_chinese_id)
 
-    assert to_english == {GPT: (1016.0, 1), CLAUDE: (1000.0, 1)}
-    # Claude beats GPT twice: 1000 -> 1016 -> 1031.26 (expected 0.523 the
-    # second time); GPT stays at the floor.
-    assert to_chinese == {CLAUDE: (1031.26, 2), GPT: (1000.0, 2)}
+    assert to_english == {GPT: (1016.0, 1), CLAUDE: (984.0, 1)}
+    # Claude beats GPT twice: 1000 -> 1016 -> 1030.53 (expected 0.546 the
+    # second time); GPT gives up the same points.
+    assert to_chinese == {CLAUDE: (1030.53, 2), GPT: (969.47, 2)}
 
 
 def test_a_closed_arena_challenge_keeps_its_leaderboard(
