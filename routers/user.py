@@ -7,7 +7,7 @@ from models.challenge import Challenge
 from database import get_db
 from schemas.user import UserCreate, UserRead, UserUpdate, UserResponse
 from fastapi import Body
-from auth import get_current_active_user
+from auth import get_current_active_user, require_signed_in_admin
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -22,10 +22,18 @@ def read_users_me(db: db_dependency, current_user: User = Depends(get_current_ac
     # always be a valid User object (either existing or newly created)
     return current_user
 
-# for listing all users
+# for listing all users (admins only: it holds every user's email)
 
-@router.get("", response_model=List[UserRead], status_code=status.HTTP_200_OK)
-async def list_all_users(db: db_dependency):
+@router.get(
+    "",
+    response_model=List[UserRead],
+    status_code=status.HTTP_200_OK,
+    responses={
+        401: {"description": "Not signed in."},
+        403: {"description": "Not an admin."},
+    },
+)
+async def list_all_users(db: db_dependency, admin: User = Depends(require_signed_in_admin)):
     try:
         return db.query(User).all()
     except Exception as e:

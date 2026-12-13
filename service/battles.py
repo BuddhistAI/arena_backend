@@ -28,7 +28,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy import and_, func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from models.battle import (
     INPUT_TEXT_MAX_CHARACTERS,
@@ -452,8 +452,9 @@ def skip(db: Session, user: User, battle_id: uuid.UUID, note: Optional[str] = No
 
 def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List[Battle]:
     """Every Battle of the Arena Challenge, by any user and in any status,
-    newest first. Admin oversight only: Battles are otherwise private to
-    their starter.
+    newest first, each with its starter (``Battle.user``) loaded in the same
+    query. Admin oversight only: Battles are otherwise private to their
+    starter.
 
     Raises:
         ArenaChallengeNotFound.
@@ -462,6 +463,7 @@ def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List
         raise ArenaChallengeNotFound()
     return (
         db.query(Battle)
+        .options(joinedload(Battle.user))
         .filter(Battle.arena_challenge_id == arena_challenge_id)
         .order_by(Battle.created_at.desc(), Battle.id)
         .all()

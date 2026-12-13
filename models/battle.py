@@ -148,6 +148,8 @@ class Battle(Base):
     arena_model_a = relationship("ArenaModel", foreign_keys=[model_a])
     arena_model_b = relationship("ArenaModel", foreign_keys=[model_b])
     question = relationship("ArenaQuestion")
+    # The Battle's starter (the evaluator).
+    user = relationship("User")
 
     def usage(self, side: Side) -> Optional[Usage]:
         """What ``side`` used, or None before it answered."""
