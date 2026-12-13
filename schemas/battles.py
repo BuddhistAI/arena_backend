@@ -152,6 +152,10 @@ class BattleAdminRead(BattleRead):
     """A Battle as an admin sees it: models, usage and error always."""
 
     user_id: str
+    evaluator_name: Optional[str] = Field(
+        None,
+        description="The starter's display name: first and last name, else username, else email",
+    )
     error_message: Optional[str] = None
     output_translation_error: Optional[str] = None
     usage_a: Optional[UsageRead] = None
@@ -168,11 +172,21 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
     return BattleAdminRead(
         **_fields(battle, show_models=True, show_outputs=True),
         user_id=battle.user_id,
+        evaluator_name=display_name(battle.user),
         error_message=battle.error_message,
         output_translation_error=battle.output_translation_error,
         usage_a=_usage(battle, "a"),
         usage_b=_usage(battle, "b"),
     )
+
+
+def display_name(user: Optional[User]) -> Optional[str]:
+    """``user``'s first and last name, else username, else email; None
+    without a user."""
+    if user is None:
+        return None
+    full = " ".join(part.strip() for part in (user.first_name, user.last_name) if part and part.strip())
+    return full or user.username or user.email or None
 
 
 def starter_read(battle: Battle) -> BattleRead:

@@ -175,3 +175,30 @@ def test_the_list_shows_a_voted_battles_result_and_vote_time(
     assert listed["status"] == "voted"
     assert listed["result"] == "both_worst"
     assert listed["voted_at"] == "2026-12-01T09:03:00"
+
+
+def test_the_list_names_each_battles_evaluator(
+    client, pool, arena_challenge, make_user, headers_for, admin_headers, db
+):
+    named, unnamed = make_user(name="pema"), make_user(name="dawa")
+    named.first_name, named.last_name = "Pema", "Lhamo"
+    db.commit()
+    start_battle(client, headers_for(named), arena_challenge["id"])
+    start_battle(client, headers_for(unnamed), arena_challenge["id"])
+
+    listed = list_battles(client, admin_headers, arena_challenge["id"]).json()
+
+    assert {b["user_id"]: b["evaluator_name"] for b in listed} == {
+        named.id: "Pema Lhamo",
+        unnamed.id: "dawa",
+    }
+
+
+def test_a_battle_read_by_its_starter_does_not_carry_the_evaluator_name(
+    client, pool, arena_challenge, user_headers
+):
+    battle_id = start_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+
+    battle = client.get(f"/arena/battles/{battle_id}", headers=user_headers).json()
+
+    assert "evaluator_name" not in battle
