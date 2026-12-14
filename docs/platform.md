@@ -154,9 +154,16 @@ The actual output remains empty; saved usage includes `outcome` (`visible_answer
 or `no_visible_answer`), `outcome_policy`, and the provider's optional
 `finish_reason`, `reasoning_tokens`, and `generation_id`. Missing finish/billing
 evidence or an interrupted/error response remains a failed call. The gateway
-still rejects empty responses for existing human callers; AI judges must still
-return a valid JSON verdict. The AI run's `answer_count` counts cached outcomes,
-while `visible_answer_count` and `no_visible_answer_count` distinguish their kinds.
+raises a distinct `ModelGatewayNoVisibleAnswer` for confirmed completed empty
+responses. Human voting retains that outcome's exact text, reported token usage,
+charge, served model and provider; the battle becomes ready when both sides
+complete. Evaluators see **No visible answer** and can use any existing vote,
+including **Both are poor** when appropriate. Empty outputs are not sent for
+translation; they remain empty in both language views. Genuine provider failures,
+interruptions and timeouts still fail the battle and cancel an in-flight peer.
+AI judges must still return a valid JSON verdict. The AI run's `answer_count`
+counts cached outcomes, while `visible_answer_count` and
+`no_visible_answer_count` distinguish their kinds.
 
 The `buddhist-ai-pairwise-v2` judging protocol explicitly treats an empty response
 as no answer and instructs judges to return `both_worst` when both are empty.
