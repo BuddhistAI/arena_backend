@@ -56,6 +56,10 @@ def may_battle(db: Session, arena_challenge: ArenaChallenge, user: Optional[User
     access goes (it must still be Live, and the user signed in, to start
     one). Anyone may in an ``open`` one; in an ``evaluators`` one, only its
     Arena Evaluators and admins."""
+    from service import platform_access
+    evaluation = platform_access.for_arena(db, arena_challenge.id)
+    if evaluation is not None and ("human" not in evaluation.methods or not platform_access.participates(db, evaluation, user)):
+        return False
     if arena_challenge.access is not ArenaChallengeAccess.EVALUATORS:
         return True
     if user is None:

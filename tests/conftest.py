@@ -36,6 +36,28 @@ def pytest_configure(config):
         )
     # database.py builds its engine from DATABASE_URL at import time.
     os.environ["DATABASE_URL"] = url
+    os.environ["ENABLE_BACKGROUND_WORKERS"] = "false"
+    os.environ["AUTO_CREATE_SCHEMA"] = "false"
+    # Uploaded development settings must never become test credentials or
+    # policy inputs. Individual configuration tests explicitly override these.
+    for name, value in {
+        "ARENA_DAILY_BATTLE_LIMIT": "10", "ARENA_MODEL_PROVIDERS": "[]", "OPENROUTER_API_KEY": "",
+        "MONLAM_API_KEY": "", "AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+        "S3_BUCKET_NAME": "testing", "AWS_REGION": "us-east-1", "AUTH0_DOMAIN": "auth.test",
+        "AUTH0_AUDIENCE": "https://api.test", "GITHUB_APP_PRIVATE_KEY": "", "GITHUB_APP_ID": "",
+        "GITHUB_APP_INSTALLATION_ID": "", "REDIS_URL": "redis://127.0.0.1:6379/15",
+    }.items():
+        os.environ[name] = value
+
+
+def pytest_collection_modifyitems(config, items):
+    """SQLite is an explicit, socket-free fallback, not a Postgres certification."""
+    if os.environ.get("TEST_DATABASE_URL", "").startswith("sqlite:"):
+        for item in items:
+            if "migration" in item.path.name:
+                item.add_marker(pytest.mark.skip(reason="PostgreSQL migration test requires a PostgreSQL test database"))
+            if item.name in {"test_two_votes_at_once_that_share_an_arena_model_both_count", "test_two_starts_at_once_with_one_battle_left_never_both_pass"}:
+                item.add_marker(pytest.mark.skip(reason="PostgreSQL row-lock concurrency assertion; SQLite ignores SELECT FOR UPDATE"))
 
 
 @pytest.fixture(scope="session")
@@ -45,10 +67,37 @@ def app():
     import database
     import models  # noqa: F401  registers every table on Base.metadata
 
-    with database.engine.begin() as conn:
-        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
-        conn.execute(text("CREATE SCHEMA public"))
+    if database.engine.dialect.name == "sqlite":
+        import uuid
+        from sqlalchemy import inspect
+        from sqlalchemy.orm import Session, sessionmaker
+        class SQLiteTestSession(Session):
+            def get(self, entity, ident, **kwargs):
+                columns = inspect(entity).primary_key
+                if isinstance(ident, str) and len(columns) == 1 and getattr(columns[0].type, "as_uuid", False):
+                    ident = uuid.UUID(ident)
+                return super().get(entity, ident, **kwargs)
+        database.SessionLocal = sessionmaker(bind=database.engine, class_=SQLiteTestSession, autocommit=False, autoflush=False)
+        database.Base.metadata.drop_all(bind=database.engine)
+    else:
+        with database.engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+            conn.execute(text("CREATE SCHEMA public"))
     database.Base.metadata.create_all(bind=database.engine)
+
+    # Cache is not the subject of these DB/API tests. Keep them offline in
+    # both modes and avoid imported settings ever contacting a live cache.
+    import redis_client
+    class EmptyCache:
+        def get(self, key): return None
+        def setex(self, *args): return True
+        def delete(self, *args): return 0
+        def keys(self, *args): return []
+        def ping(self): return True
+        def flushall(self): return True
+        def info(self): return {}
+        def dbsize(self): return 0
+    redis_client.redis_client.redis_client = EmptyCache()
 
     import main
 
@@ -60,9 +109,13 @@ def _clean_tables(app):
     yield
     import database
 
-    tables = ", ".join(f'"{t.name}"' for t in database.Base.metadata.sorted_tables)
     with database.engine.begin() as conn:
-        conn.exec_driver_sql(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
+        if database.engine.dialect.name == "sqlite":
+            for table in reversed(database.Base.metadata.sorted_tables):
+                conn.execute(table.delete())
+        else:
+            tables = ", ".join(f'"{t.name}"' for t in database.Base.metadata.sorted_tables)
+            conn.exec_driver_sql(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
 
 
 @pytest.fixture
@@ -192,7 +245,7 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     from database import get_db
     from models.user import User
     from ports.clock import get_clock
-    from ports.model_gateway import get_model_gateway
+    from ports.model_gateway import get_model_gateway, get_model_gateway_lazily
     from ports.object_storage import get_object_storage, get_object_storage_lazily
     from ports.skill_source import get_skill_source
     from ports.repo_host import get_repo_host
@@ -220,6 +273,7 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     app.dependency_overrides[get_skill_source] = lambda: skill_source
     app.dependency_overrides[get_repo_host] = lambda: repo_host
     app.dependency_overrides[get_model_gateway] = lambda: model_gateway
+    app.dependency_overrides[get_model_gateway_lazily] = lambda: (lambda: model_gateway)
     app.dependency_overrides[get_submission_queue] = lambda: submission_queue
     app.dependency_overrides[get_battle_queue] = lambda: battle_queue
     app.dependency_overrides[get_clock] = lambda: clock

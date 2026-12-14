@@ -1,0 +1,2 @@
+# Match the source-package build constraint used by the API CI workflow.
+setuptools<81

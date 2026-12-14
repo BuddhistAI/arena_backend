@@ -1,0 +1,226 @@
+"""The discovery/Studio layer. Existing battle and scoring tables remain authoritative.
+
+Dataset versions and AI comparisons are immutable evidence. Human ratings never
+receive an AI vote. Money on a pledge is an intention, never an available balance.
+"""
+import datetime
+import uuid
+
+from sqlalchemy import (Boolean, CheckConstraint, Column, DateTime, ForeignKey,
+                        Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, text)
+from sqlalchemy.dialects.postgresql import UUID
+from database import Base
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+class Evaluation(Base):
+    __tablename__ = "platform_evaluation"
+    __table_args__ = (
+        CheckConstraint("participant_access IN ('public','team')", name="ck_platform_participants"),
+        CheckConstraint("result_visibility IN ('public','team')", name="ck_platform_visibility"),
+        CheckConstraint("status IN ('draft','published','archived')", name="ck_platform_status"),
+        CheckConstraint("reference_mode IN ('blind','reference')", name="ck_platform_reference_mode"),
+        UniqueConstraint("parent_id", "source_dataset_version", name="uq_platform_evaluation_revision"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    parent_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=True)
+    source_dataset_version = Column(Integer, nullable=True)
+    revision = Column(Integer, nullable=False, default=1, server_default="1")
+    name = Column(String(180), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    task = Column(String(80), nullable=False)
+    input_language = Column(String(40), nullable=False)
+    output_language = Column(String(40), nullable=False)
+    tags = Column(JSON, nullable=False, default=list)
+    methods = Column(JSON, nullable=False, default=list)
+    participant_access = Column(String(16), nullable=False, default="public")
+    result_visibility = Column(String(16), nullable=False, default="public")
+    status = Column(String(16), nullable=False, default="draft")
+    prompt = Column(Text, nullable=True)
+    skill_url = Column(Text, nullable=True)
+    model_ids = Column(JSON, nullable=False, default=list)
+    judge_model_ids = Column(JSON, nullable=False, default=list)
+    rubric = Column(Text, nullable=True)
+    reference_mode = Column(String(16), nullable=False, default="blind", server_default="blind")
+    arena_id = Column(UUID(as_uuid=True), ForeignKey("arena_challenge.id"), nullable=True, unique=True)
+    benchmark_id = Column(UUID(as_uuid=True), ForeignKey("challenge.id"), nullable=True, unique=True)
+    dataset_version = Column(Integer, nullable=False, default=0, server_default="0")
+    benchmark_dataset_version = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+    updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
+
+
+class EvaluationMember(Base):
+    __tablename__ = "platform_evaluation_member"
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, ForeignKey("user.id"), primary_key=True)
+    added_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class DatasetVersion(Base):
+    __tablename__ = "platform_dataset_version"
+    __table_args__ = (UniqueConstraint("evaluation_id", "version", name="uq_platform_dataset_version"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    cases = Column(JSON, nullable=False)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class CaseContribution(Base):
+    __tablename__ = "platform_case_contribution"
+    __table_args__ = (CheckConstraint("status IN ('pending','accepted','rejected')", name="ck_platform_case_status"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
+    user_id = Column(String, ForeignKey("user.id"), nullable=False)
+    filename = Column(String(180), nullable=True)
+    note = Column(Text, nullable=False, default="")
+    cases = Column(JSON, nullable=False)
+    status = Column(String(16), nullable=False, default="pending")
+    review_note = Column(Text, nullable=True)
+    reviewed_by = Column(String, ForeignKey("user.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    dataset_version = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class AiRun(Base):
+    __tablename__ = "platform_ai_run"
+    __table_args__ = (
+        CheckConstraint("budget_usd > 0 AND spent_usd >= 0", name="ck_platform_ai_budget"),
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled','budget_exhausted')", name="ck_platform_ai_status"),
+        Index("uq_platform_active_ai_run", "evaluation_id", unique=True,
+              postgresql_where=text("status IN ('queued','running')"),
+              sqlite_where=text("status IN ('queued','running')")),
+        UniqueConstraint("created_by", "request_id", name="uq_platform_ai_request"),
+        CheckConstraint("reference_mode IN ('blind','reference')", name="ck_platform_run_reference_mode"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False)
+    request_id = Column(String(100), nullable=True)
+    source_run_id = Column(UUID(as_uuid=True), ForeignKey("platform_ai_run.id"), nullable=True)
+    status = Column(String(24), nullable=False, default="queued")
+    model_ids = Column(JSON, nullable=False)
+    judge_model_ids = Column(JSON, nullable=False)
+    rubric = Column(Text, nullable=False)
+    rubric_version = Column(String(64), nullable=False)
+    judging_protocol = Column(String(80), nullable=False)
+    judge_instructions = Column(Text, nullable=False)
+    generation_settings = Column(JSON, nullable=False)
+    reference_mode = Column(String(16), nullable=False, default="blind")
+    reference_set_hash = Column(String(64), nullable=True)
+    answer_set_hash = Column(String(64), nullable=False)
+    answer_content_hash = Column(String(64), nullable=True)
+    pairing_protocol = Column(String(80), nullable=False)
+    pairings = Column(JSON, nullable=False)
+    generate_all_answers = Column(Boolean, nullable=False, default=False)
+    expected_answers = Column(Integer, nullable=False)
+    answer_count = Column(Integer, nullable=False, default=0)
+    prompt = Column(Text, nullable=False)
+    dataset_version = Column(Integer, nullable=False)
+    # Input/price snapshots make a queued run independent of later edits.
+    inputs = Column(JSON, nullable=False)
+    prices = Column(JSON, nullable=False)
+    max_pairs = Column(Integer, nullable=False)
+    total_pairs = Column(Integer, nullable=False)
+    completed_pairs = Column(Integer, nullable=False, default=0)
+    failed_pairs = Column(Integer, nullable=False, default=0)
+    budget_usd = Column(Numeric(16, 8), nullable=False)
+    spent_usd = Column(Numeric(16, 8), nullable=False, default=0)
+    candidate_spent_usd = Column(Numeric(16, 8), nullable=False, default=0)
+    judge_spent_usd = Column(Numeric(16, 8), nullable=False, default=0)
+    cost_complete = Column(Boolean, nullable=False, default=True)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+    started_at = Column(DateTime, nullable=True)
+    heartbeat_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class AiAnswer(Base):
+    """A single generated answer, reused across pairings and paired judge runs."""
+    __tablename__ = "platform_ai_answer"
+    __table_args__ = (UniqueConstraint("run_id", "input_id", "model_id", name="uq_platform_ai_answer"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_ai_run.id"), nullable=False, index=True)
+    input_id = Column(String(100), nullable=False)
+    model_id = Column(String, nullable=False)
+    output = Column(Text, nullable=False)
+    output_sha256 = Column(String(64), nullable=False)
+    usage = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class AiComparison(Base):
+    __tablename__ = "platform_ai_comparison"
+    __table_args__ = (UniqueConstraint("run_id", "sequence", name="uq_platform_ai_sequence"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_ai_run.id"), nullable=False, index=True)
+    sequence = Column(Integer, nullable=False)
+    input_text = Column(Text, nullable=False)
+    input_id = Column(String(100), nullable=False)
+    model_a = Column(String, nullable=False)
+    model_b = Column(String, nullable=False)
+    output_a = Column(Text, nullable=True)
+    output_b = Column(Text, nullable=True)
+    usage_a = Column(JSON, nullable=True)
+    usage_b = Column(JSON, nullable=True)
+    judgements = Column(JSON, nullable=False, default=list)
+    result = Column(String(16), nullable=True)
+    status = Column(String(16), nullable=False, default="pending")
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class ResourceSuggestion(Base):
+    __tablename__ = "platform_resource_suggestion"
+    __table_args__ = (CheckConstraint("status IN ('pending','accepted','rejected')", name="ck_platform_resource_status"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(String, ForeignKey("user.id"), nullable=False)
+    name = Column(String(180), nullable=False)
+    url = Column(Text, nullable=True)
+    category = Column(String(32), nullable=False)
+    description = Column(Text, nullable=False)
+    languages = Column(JSON, nullable=False, default=list)
+    tags = Column(JSON, nullable=False, default=list)
+    contact = Column(String(320), nullable=True)
+    license = Column(String(200), nullable=True)
+    workflow = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="pending")
+    review_note = Column(Text, nullable=True)
+    reviewed_by = Column(String, ForeignKey("user.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class FundingPledge(Base):
+    __tablename__ = "platform_funding_pledge"
+    __table_args__ = (CheckConstraint("amount_usd > 0", name="ck_platform_pledge_amount"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(String, ForeignKey("user.id"), nullable=False)
+    amount_usd = Column(Numeric(16, 2), nullable=False)
+    frequency = Column(String(16), nullable=False)
+    focus = Column(String(180), nullable=True)
+    contact = Column(String(320), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class FundingSnapshot(Base):
+    __tablename__ = "platform_funding_snapshot"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    remaining_usd = Column(Numeric(16, 2), nullable=False)
+    spent_usd = Column(Numeric(16, 2), nullable=True)
+    reset_at = Column(DateTime, nullable=True)
+    source = Column(Text, nullable=False)
+    updated_by = Column(String, ForeignKey("user.id"), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=now)

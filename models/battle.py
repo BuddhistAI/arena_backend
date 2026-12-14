@@ -87,6 +87,7 @@ class Battle(Base):
             "user_id",
             unique=True,
             postgresql_where=text(one_of("status", OPEN_BATTLE_STATUSES)),
+            sqlite_where=text(one_of("status", OPEN_BATTLE_STATUSES)),
         ),
     )
 

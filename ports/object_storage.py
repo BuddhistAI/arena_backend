@@ -30,6 +30,10 @@ class PrivateObjectError(ValueError):
     """A public URL was asked for an object outside the public prefix."""
 
 
+class ObjectTooLarge(ValueError):
+    """A bounded private-object read exceeded its explicit limit."""
+
+
 def public_key(*parts: str) -> str:
     return PUBLIC_PREFIX + "/".join(parts)
 
@@ -47,6 +51,8 @@ class ObjectStorage(Protocol):
     def put(self, key: str, body: Body, content_type: Optional[str] = None) -> None: ...
 
     def get(self, key: str) -> bytes: ...
+
+    def get_limited(self, key: str, *, max_bytes: int) -> bytes: ...
 
     def delete(self, key: str) -> None:
         """Remove the object; removing a missing object is not an error."""
@@ -90,6 +96,12 @@ class InMemoryObjectStorage:
             return self.objects[key]
         except KeyError:
             raise ObjectNotFound(key) from None
+
+    def get_limited(self, key: str, *, max_bytes: int) -> bytes:
+        content = self.get(key)
+        if len(content) > max_bytes:
+            raise ObjectTooLarge("The object exceeds the configured size limit.")
+        return content
 
     def delete(self, key: str) -> None:
         self.objects.pop(key, None)
@@ -152,6 +164,24 @@ class S3ObjectStorage:
         except self.client.exceptions.NoSuchKey:
             raise ObjectNotFound(key) from None
         return response["Body"].read()
+
+    def get_limited(self, key: str, *, max_bytes: int) -> bytes:
+        if max_bytes < 1:
+            raise ValueError("The object read limit must be positive.")
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=key)
+        except self.client.exceptions.NoSuchKey:
+            raise ObjectNotFound(key) from None
+        body = response["Body"]
+        try:
+            if response.get("ContentLength", 0) > max_bytes:
+                raise ObjectTooLarge("The object exceeds the configured size limit.")
+            content = body.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ObjectTooLarge("The object exceeds the configured size limit.")
+            return content
+        finally:
+            body.close()
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)

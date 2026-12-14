@@ -29,6 +29,7 @@ from submission_worker import SubmissionQueue, get_queue_stats, get_submission_q
 from submission_cache import get_cache_stats
 from auth import get_current_active_user, get_optional_user, require_admin
 from models.submission import SubmissionStatus
+from service import platform_access
 import datetime
 import math
 import uuid
@@ -71,7 +72,7 @@ async def list_my_submissions(
     return models.Submission.live(db).filter(models.Submission.user_id == current_user.id).all()
 
 @router.get("/preferred-models", response_model=List[str])
-def list_preferred_models(db: db_dependency) -> List[str]:
+def list_preferred_models(db: db_dependency, viewer: Optional[User] = Depends(get_optional_user)) -> List[str]:
     """List the Preferred Model ids already used, for the form's autocomplete.
 
     Returns:
@@ -79,13 +80,14 @@ def list_preferred_models(db: db_dependency) -> List[str]:
         were not deleted, sorted.
     """
     rows = (
-        db.query(models.Submission.preferred_model)
+        db.query(models.Submission.preferred_model, models.Submission.challenge_id)
         .filter(models.Submission.preferred_model.isnot(None), models.Submission.is_live)
         .distinct()
         .order_by(models.Submission.preferred_model)
         .all()
     )
-    return [preferred_model for (preferred_model,) in rows]
+    return sorted({preferred_model for preferred_model, challenge_id in rows
+        if (evaluation := platform_access.for_benchmark(db, challenge_id)) is None or platform_access.results_visible(db, evaluation, viewer)})
 
 @router.get(
     "/{submission_id}",
@@ -122,6 +124,7 @@ def get_submission(
 )
 def download_submission(
     db: db_dependency,
+    viewer: Optional[User] = Depends(get_optional_user),
     storage: ObjectStorage = Depends(get_object_storage),
     submission_id: uuid.UUID = Path(..., description=SUBMISSION_ID_PATH_DESCRIPTION),
 ) -> RedirectResponse:
@@ -132,6 +135,7 @@ def download_submission(
     GitHub sync status. A Model has no download.
     """
     try:
+        platform_access.guard_submission(db, db.get(models.Submission, submission_id), viewer, materials=True)
         return RedirectResponse(presigned_download_url(db, storage, submission_id))
     except DownloadNotFound:
         raise HTTPException(status_code=404, detail=SUBMISSION_NOT_FOUND_MESSAGE)
@@ -323,6 +327,7 @@ def create_submission(
     ``GET /submissions/{id}/status``.
     """
     challenge = _live_challenge_or_404(db, challenge_id)
+    platform_access.guard_benchmark(db, challenge_id, current_user, participation=True)
     try:
         submission = intake.submit(challenge, current_user, form)
     except DailyLimitReached as exc:

@@ -17,13 +17,8 @@ class RedisClient:
         
         self.redis_client = redis.from_url(redis_url, decode_responses=True)
         
-        # Test connection
-        try:
-            self.redis_client.ping()
-            print("✅ Redis connection successful")
-        except redis.ConnectionError as e:
-            print(f"❌ Redis connection failed: {e}")
-            raise e
+        # redis.from_url is lazy. Importing the application must not connect
+        # to external services; cache operations already handle outages.
     
     def set_cache(self, key: str, value: Any, expire_seconds: int = 3600) -> bool:
         """

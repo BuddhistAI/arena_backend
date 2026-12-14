@@ -1,0 +1,456 @@
+[
+  {
+    "id": "dharmamitra",
+    "name": "Dharmamitra",
+    "category": "tools",
+    "description": "Translation, OCR, search, and parallel-passage tools for classical Buddhist languages.",
+    "url": "https://dharmamitra.org/",
+    "languages": [
+      "Sanskrit",
+      "Pāli",
+      "Tibetan",
+      "Chinese"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [
+      {
+        "label": "Guide",
+        "url": "https://dharmamitra.github.io/dharmamitra-guides/"
+      }
+    ],
+    "license": null
+  },
+  {
+    "id": "monlam",
+    "name": "Monlam AI",
+    "category": "tools",
+    "description": "Tibetan language tools for translation, speech recognition, speech synthesis, and OCR.",
+    "url": "https://monlam.ai/",
+    "languages": [
+      "Tibetan",
+      "English"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "bdrc-ocr",
+    "name": "BDRC Tibetan OCR",
+    "category": "tools",
+    "description": "Desktop software for turning Tibetan page images and PDFs into editable text.",
+    "url": "https://github.com/buda-base/tibetan-ocr-app",
+    "languages": [
+      "Tibetan"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "cbss",
+    "name": "CBETA semantic search",
+    "category": "tools",
+    "description": "Search the Chinese Buddhist canon by meaning through CBETA Online’s AI search tools.",
+    "url": "https://cbetaonline.dila.edu.tw/cbss/",
+    "languages": [
+      "Chinese"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "buddhist-consensus",
+    "name": "Buddhist Consensus",
+    "category": "tools",
+    "description": "WeBuddhist’s Tibetan–English search and question-answering project with cited Buddhist sources.",
+    "url": "https://github.com/WeBuddhist/buddhist-consensus",
+    "languages": [
+      "Tibetan",
+      "English"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "buddhist-nlp",
+    "name": "Dharmamitra models",
+    "category": "tools",
+    "description": "Published models for Buddhist language processing, translation, retrieval, and OCR.",
+    "url": "https://huggingface.co/buddhist-nlp",
+    "languages": [
+      "Sanskrit",
+      "Pāli",
+      "Tibetan",
+      "Chinese"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "84000",
+    "name": "84000",
+    "category": "projects",
+    "description": "A translation project making the Tibetan Kangyur and Tengyur available in English.",
+    "url": "https://84000.co/",
+    "languages": [
+      "Tibetan",
+      "English"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [
+      {
+        "label": "Contact",
+        "url": "https://84000.co/contact"
+      }
+    ],
+    "license": null
+  },
+  {
+    "id": "lotsawa-house",
+    "name": "Lotsawa House",
+    "category": "projects",
+    "description": "Tibetan Buddhist texts with translations into English and other modern languages.",
+    "url": "https://www.lotsawahouse.org/",
+    "languages": [
+      "Tibetan",
+      "English",
+      "Chinese",
+      "French",
+      "German",
+      "Spanish",
+      "Portuguese",
+      "Italian",
+      "Dutch"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "suttacentral",
+    "name": "SuttaCentral",
+    "category": "projects",
+    "description": "Early Buddhist texts, translations, parallel passages, and openly published text data.",
+    "url": "https://suttacentral.net/",
+    "languages": [
+      "Pāli",
+      "Chinese",
+      "Sanskrit",
+      "Tibetan",
+      "English"
+    ],
+    "tags": [
+      "Early Buddhism",
+      "Theravāda"
+    ],
+    "links": [
+      {
+        "label": "Data",
+        "url": "https://github.com/suttacentral/sc-data"
+      }
+    ],
+    "license": null
+  },
+  {
+    "id": "bdk",
+    "name": "BDK English Tripiṭaka",
+    "category": "projects",
+    "description": "English translations of texts from the Chinese Buddhist canon, with downloadable publications.",
+    "url": "https://www.bdkamerica.org/",
+    "languages": [
+      "Chinese",
+      "English"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "bdrc",
+    "name": "Buddhist Digital Resource Center",
+    "category": "datasets",
+    "description": "A library and catalog of Buddhist texts, scans, and bibliographic records.",
+    "url": "https://www.bdrc.io/",
+    "languages": [
+      "Tibetan",
+      "Sanskrit",
+      "Chinese",
+      "Pāli",
+      "Khmer"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "openpecha",
+    "name": "OpenPecha / WeBuddhist datasets",
+    "category": "datasets",
+    "description": "Tibetan text, OCR, speech, and language-processing datasets and models on Hugging Face.",
+    "url": "https://huggingface.co/openpecha",
+    "languages": [
+      "Tibetan",
+      "English"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "cbeta",
+    "name": "CBETA",
+    "category": "datasets",
+    "description": "Digital editions of Chinese Buddhist texts, with reading tools and downloadable data.",
+    "url": "https://cbeta.org/",
+    "languages": [
+      "Chinese"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "sat",
+    "name": "SAT Daizōkyō Text Database",
+    "category": "datasets",
+    "description": "Searchable text and reference tools for the Taishō edition of the Buddhist canon.",
+    "url": "https://21dzk.l.u-tokyo.ac.jp/SAT/index_en.html",
+    "languages": [
+      "Chinese",
+      "Japanese"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "sarit",
+    "name": "SARIT Corpus Search",
+    "category": "datasets",
+    "description": "Search Sanskrit and other Indian-language texts with references to scholarly editions.",
+    "url": "https://wujastyk.github.io/SARIT-corpus/",
+    "languages": [
+      "Sanskrit",
+      "Pāli"
+    ],
+    "tags": [
+      "Buddhist and other Indian traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "gretil",
+    "name": "GRETIL",
+    "category": "datasets",
+    "description": "Machine-readable Indian-language texts, including Sanskrit Buddhist works and Pāli literature.",
+    "url": "https://gretil.sub.uni-goettingen.de/gretil.html",
+    "languages": [
+      "Sanskrit",
+      "Pāli",
+      "Tibetan"
+    ],
+    "tags": [
+      "Buddhist and other Indian traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "dila-authority",
+    "name": "DILA Authority Databases",
+    "category": "datasets",
+    "description": "Reference records for people, places, dates, and catalogs in Buddhist sources.",
+    "url": "https://authority.dila.edu.tw/",
+    "languages": [
+      "Chinese",
+      "English"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [
+      {
+        "label": "Data",
+        "url": "https://authority.dila.edu.tw/docs/open_content/download.php"
+      }
+    ],
+    "license": null
+  },
+  {
+    "id": "dpd",
+    "name": "Digital Pāḷi Dictionary",
+    "category": "tools",
+    "description": "Pāli dictionary and grammar tools for looking up words, compounds, and inflections.",
+    "url": "https://www.dpdict.net/",
+    "languages": [
+      "Pāli",
+      "English"
+    ],
+    "tags": [
+      "Theravāda"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "ddb",
+    "name": "Digital Dictionary of Buddhism",
+    "category": "tools",
+    "description": "A scholarly reference for Buddhist terminology, especially East Asian textual traditions.",
+    "url": "https://www.buddhism-dict.net/ddb/",
+    "languages": [
+      "Chinese",
+      "English",
+      "Sanskrit",
+      "Pāli",
+      "Tibetan"
+    ],
+    "tags": [
+      "East Asian Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "botok",
+    "name": "Botok",
+    "category": "tools",
+    "description": "A Python library for splitting Tibetan text into words.",
+    "url": "https://github.com/WeBuddhist/Botok",
+    "languages": [
+      "Tibetan"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "pyewts",
+    "name": "pyewts",
+    "category": "tools",
+    "description": "Convert between Tibetan Unicode and Extended Wylie transliteration.",
+    "url": "https://github.com/WeBuddhist/pyewts",
+    "languages": [
+      "Tibetan"
+    ],
+    "tags": [
+      "Tibetan Buddhism"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "buddhistai-learn",
+    "name": "BuddhistAI tutorials",
+    "category": "guides",
+    "description": "Practical guides to running an evaluation, writing a skill, and adding a benchmark.",
+    "url": "https://buddhistai.github.io/knowledge-base/learn/",
+    "languages": [
+      "English"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "dharmamitra-guides",
+    "name": "Dharmamitra guides",
+    "category": "guides",
+    "description": "Documentation for MITRA translation, OCR, search, models, and datasets.",
+    "url": "https://dharmamitra.github.io/dharmamitra-guides/",
+    "languages": [
+      "English"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "buddhistai-directory",
+    "name": "BuddhistAI project & dataset directory",
+    "category": "guides",
+    "description": "A broader community-maintained collection of Buddhist projects, datasets, and related tools.",
+    "url": "https://buddhistai.github.io/knowledge-base/directory/",
+    "languages": [
+      "Multiple languages"
+    ],
+    "tags": [
+      "Multiple traditions"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "gepa-optimize-anything",
+    "name": "Improve prompts and skills with GEPA",
+    "category": "guides",
+    "description": "Official introduction to optimize_anything: refine prompts, skills, and other text-based workflows using evaluation feedback.",
+    "url": "https://gepa.dev/blog/2026/02/18/introducing-optimize-anything/",
+    "languages": [
+      "English"
+    ],
+    "tags": [
+      "Multiple traditions",
+      "Guide",
+      "Advanced",
+      "Optimization",
+      "GEPA"
+    ],
+    "links": [],
+    "license": null
+  },
+  {
+    "id": "buddhistai-gepa",
+    "name": "Improve your Buddhist AI skill with GEPA",
+    "category": "guides",
+    "description": "BuddhistAI’s practical tutorial on refining a skill with evaluation feedback.",
+    "url": "https://buddhistai.github.io/knowledge-base/learn/improve-your-skill-with-gepa.html",
+    "languages": [
+      "English"
+    ],
+    "tags": [
+      "Guide",
+      "Optimization",
+      "GEPA"
+    ],
+    "links": [],
+    "license": null
+  }
+]

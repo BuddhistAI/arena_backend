@@ -1,0 +1,174 @@
+"""Small, stable API contract shared by Find AI, Evaluate AI and Studio."""
+from decimal import Decimal
+from typing import Annotated, Literal, Optional
+from urllib.parse import urlsplit
+import datetime
+import uuid
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+Method = Literal["human", "ai", "script"]
+Access = Literal["public", "team"]
+Task = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+Language = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class Fields(BaseModel):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+
+def safe_url(value):
+    if value is None:
+        return value
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        raise ValueError("Use a public http or https URL without credentials.")
+    return value
+
+
+class EvaluationCreate(Fields):
+    name: Name
+    description: str = Field("", max_length=5000)
+    task: Task
+    input_language: Language
+    output_language: Language
+    tags: list[Tag] = Field(default_factory=list, max_length=30)
+    methods: list[Method] = Field(min_length=1, max_length=3)
+    participant_access: Access = "public"
+    result_visibility: Access = "public"
+    prompt: Optional[str] = Field(None, max_length=16000)
+    skill_url: Optional[str] = Field(None, max_length=2000)
+    model_ids: list[Name] = Field(default_factory=list, max_length=20)
+    judge_model_ids: list[Name] = Field(default_factory=list, max_length=3)
+    rubric: Optional[str] = Field(None, max_length=8000)
+    reference_mode: Literal["blind", "reference"] = "blind"
+    # Convenience for clients; spending only occurs through POST /runs.
+    budget_usd: Optional[Decimal] = Field(None, gt=0, le=100)
+
+    @field_validator("tags", "methods", "model_ids", "judge_model_ids")
+    @classmethod
+    def distinct(cls, values):
+        return list(dict.fromkeys(values))
+
+    @field_validator("skill_url")
+    @classmethod
+    def validate_skill_url(cls, value):
+        return safe_url(value)
+
+    @model_validator(mode="after")
+    def prompt_or_skill(self):
+        if self.prompt and self.skill_url:
+            raise ValueError("Choose written instructions or an imported skill, not both.")
+        return self
+
+
+class EvaluationPatch(Fields):
+    name: Optional[Name] = None
+    description: Optional[str] = Field(None, max_length=5000)
+    task: Optional[Task] = None
+    input_language: Optional[Language] = None
+    output_language: Optional[Language] = None
+    tags: Optional[list[Tag]] = Field(None, max_length=30)
+    methods: Optional[list[Method]] = Field(None, min_length=1, max_length=3)
+    participant_access: Optional[Access] = None
+    result_visibility: Optional[Access] = None
+    prompt: Optional[str] = Field(None, max_length=16000)
+    skill_url: Optional[str] = Field(None, max_length=2000)
+    model_ids: Optional[list[Name]] = Field(None, max_length=20)
+    judge_model_ids: Optional[list[Name]] = Field(None, max_length=3)
+    rubric: Optional[str] = Field(None, max_length=8000)
+    reference_mode: Optional[Literal["blind", "reference"]] = None
+    status: Optional[Literal["archived"]] = None
+
+    @field_validator("skill_url")
+    @classmethod
+    def validate_skill_url(cls, value):
+        return safe_url(value)
+
+
+class MemberAdd(Fields):
+    user_id: Optional[str] = Field(None, min_length=1, max_length=320)
+    username_or_email: Optional[str] = Field(None, min_length=1, max_length=320)
+
+    @model_validator(mode="after")
+    def one_identifier(self):
+        if bool(self.user_id) == bool(self.username_or_email):
+            raise ValueError("Supply a user id or username/email.")
+        return self
+
+
+class Review(Fields):
+    decision: Literal["accepted", "rejected"]
+    note: str = Field("", max_length=3000)
+
+
+class AiRunCreate(Fields):
+    budget_usd: Decimal = Field(..., gt=0, le=100, max_digits=12, decimal_places=6)
+    max_pairs: int = Field(20, ge=1, le=10000)
+    judge_model_ids: Optional[list[Name]] = Field(None, min_length=1, max_length=3)
+    rubric: Optional[str] = Field(None, min_length=1, max_length=8000)
+    request_id: Optional[str] = Field(None, min_length=8, max_length=100)
+    reference_mode: Optional[Literal["blind", "reference"]] = None
+    source_run_id: Optional[uuid.UUID] = None
+    generate_all_answers: bool = False
+
+
+class WorkflowSetup(Fields):
+    task: Task
+    input_language: Language
+    output_language: Language
+    model_ids: list[Name] = Field(default_factory=list, max_length=20)
+    prompt: Optional[str] = Field(None, max_length=16000)
+    skill_urls: list[str] = Field(default_factory=list, max_length=10)
+    steps: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]] = Field(min_length=1, max_length=20)
+    evaluation_id: Optional[str] = Field(None, min_length=1, max_length=100)
+    notes: Optional[str] = Field(None, max_length=3000)
+
+    @field_validator("skill_urls")
+    @classmethod
+    def validate_skill_urls(cls, values):
+        if any(len(value) > 2000 for value in values):
+            raise ValueError("Skill links must be at most 2,000 characters.")
+        return list(dict.fromkeys(safe_url(value) for value in values))
+
+
+class ResourceCreate(Fields):
+    name: Name
+    url: Optional[str] = Field(None, max_length=2000)
+    category: Literal["projects", "tools", "datasets", "guides", "workflows"]
+    description: str = Field(..., min_length=10, max_length=3000)
+    languages: list[Tag] = Field(default_factory=list, max_length=25)
+    tags: list[Tag] = Field(default_factory=list, max_length=30)
+    contact: Optional[str] = Field(None, max_length=320)
+    license: Optional[str] = Field(None, max_length=200)
+    workflow: Optional[WorkflowSetup] = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value):
+        return safe_url(value)
+
+    @model_validator(mode="after")
+    def validate_workflow(self):
+        if self.category == "workflows" and self.workflow is None:
+            raise ValueError("A workflow needs its task, languages and steps.")
+        if self.category != "workflows" and (self.workflow is not None or not self.url):
+            raise ValueError("Other resources need a website URL and cannot contain workflow setup fields.")
+        return self
+
+
+class PledgeCreate(Fields):
+    amount_usd: Decimal = Field(..., gt=0, le=1000000, max_digits=12, decimal_places=2)
+    frequency: Literal["once", "monthly"]
+    focus: Optional[str] = Field(None, max_length=180)
+    contact: Optional[str] = Field(None, max_length=320)
+    note: Optional[str] = Field(None, max_length=3000)
+
+
+class BudgetUpdate(Fields):
+    remaining_usd: Decimal = Field(..., ge=0, le=10000000, max_digits=12, decimal_places=2)
+    spent_usd: Optional[Decimal] = Field(None, ge=0, le=10000000, max_digits=12, decimal_places=2)
+    reset_at: Optional[datetime.datetime] = None
+    source: str = Field(..., min_length=5, max_length=2000)

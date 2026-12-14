@@ -1,0 +1,42 @@
+name: buddhistai-arena
+
+x-backend: &backend
+  image: ${ARENA_BACKEND_IMAGE:-buddhistai-backend:release}
+  build:
+    context: .
+  env_file:
+    - ${ARENA_BACKEND_ENV_FILE:?Set ARENA_BACKEND_ENV_FILE to the operator-managed backend environment file}
+  environment:
+    AUTO_CREATE_SCHEMA: "false"
+
+services:
+  api:
+    <<: *backend
+    init: true
+    restart: unless-stopped
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    ports:
+      - "127.0.0.1:${ARENA_API_PORT:-8000}:8000"
+    stop_grace_period: 2m
+
+  migrate:
+    <<: *backend
+    profiles: [maintenance]
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  frontend:
+    profiles: [frontend]
+    image: ${ARENA_FRONTEND_IMAGE:-buddhistai-frontend:release}
+    build:
+      context: ${ARENA_FRONTEND_CONTEXT:-../arena_frontend}
+      args:
+        VITE_SERVER_URL: ${VITE_SERVER_URL:-}
+        VITE_AUTH0_DOMAIN: ${VITE_AUTH0_DOMAIN:-}
+        VITE_AUTH0_CLIENT_ID: ${VITE_AUTH0_CLIENT_ID:-}
+        VITE_AUTH0_AUDIENCE: ${VITE_AUTH0_AUDIENCE:-}
+        VITE_AUTH0_REDIRECT_URI: ${VITE_AUTH0_REDIRECT_URI:-}
+        VITE_USERBACK_ID: ${VITE_USERBACK_ID:-}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ARENA_WEB_PORT:-8080}:8080"

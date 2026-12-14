@@ -317,3 +317,8 @@ def get_model_gateway() -> ModelGateway:
     Raises ``ModelGatewayNotConfigured`` when no inference provider has a
     key, and ``ProviderConfigError`` for a malformed config."""
     return _model_gateway_from_env()
+
+
+def get_model_gateway_lazily():
+    """For workflows which need inference only for voting, not script scoring."""
+    return get_model_gateway

@@ -1,0 +1,3 @@
+# Optional user-space services for development; not deployed with the API.
+pgserver==0.1.4
+redislite==6.2.912183

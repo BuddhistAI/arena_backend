@@ -5,3 +5,9 @@ __pycache__
 .DS_Store
 .vscode
 .env
+.env.*
+!.env.example
+.local-services/
+.pytest_cache/
+.coverage
+htmlcov/

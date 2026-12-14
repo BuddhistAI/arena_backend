@@ -1,0 +1,327 @@
+"""Discovery and rankings from existing evidence, never fixture scores.
+
+Every recommendation refers to one evaluation and one method. Best value uses
+a disclosed eligibility rule, not division by Elo's arbitrary starting value.
+"""
+import uuid
+import unicodedata
+from collections import defaultdict
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from models import ArenaChallenge, ArenaModel, Battle, Challenge, Rating, Submission
+from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus
+from models.arena_model_pool import ArenaModelPoolEntry
+from models.battle import BattleStatus, VoteResult
+from models.platform import AiComparison, AiRun, Evaluation, EvaluationMember, DatasetVersion
+from models.user import User
+from service import platform_access as access
+from service.leaderboard import read_leaderboard
+from service.rating import new_ratings, k_factor
+
+TASKS = [
+    {"id": "translation", "label": "Translation"},
+    {"id": "question_answer", "label": "Questions & answers"},
+    {"id": "ocr", "label": "OCR & text recognition"},
+    {"id": "transcription", "label": "Speech transcription"},
+    {"id": "text_correction", "label": "Text correction"},
+    {"id": "summarization", "label": "Summarization"},
+    {"id": "search", "label": "Search & retrieval"},
+    {"id": "other", "label": "Other tasks"},
+]
+LANGUAGES = [
+    {"code": code, "label": label} for code, label in [
+        ("bo", "Tibetan"), ("en", "English"), ("pi", "Pāli"), ("sa", "Sanskrit"),
+        ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("th", "Thai"),
+        ("vi", "Vietnamese"), ("my", "Burmese"), ("si", "Sinhala"), ("hi", "Hindi"),
+        ("ne", "Nepali"), ("dz", "Dzongkha"), ("km", "Khmer"), ("mn", "Mongolian"),
+        ("fr", "French"), ("de", "German"), ("es", "Spanish"), ("it", "Italian"),
+        ("pt", "Portuguese"), ("ru", "Russian"),
+    ]
+]
+METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
+DEFAULT_TAGS = ["Tibetan Buddhism", "Theravāda", "East Asian Buddhism", "Mahāyāna", "Vajrayāna", "Early Buddhism", "Madhyamaka", "Yogācāra", "Abhidharma", "Abhidhamma", "Vinaya", "Meditation", "Ethics", "Buddhist history", "Buddhist philosophy", "Prajñāpāramitā", "Lamrim", "Dzogchen", "Mahāmudrā", "Multiple traditions"]
+VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
+
+
+def fold(value):
+    return "".join(c for c in unicodedata.normalize("NFD", str(value or "")) if not unicodedata.combining(c)).casefold()
+
+
+def public_id(evaluation):
+    return getattr(evaluation, "_legacy_id", None) or str(evaluation.id)
+
+
+def legacy_arena(db, arena):
+    evaluation = Evaluation(
+        id=arena.id, owner_id=arena.created_by, name=arena.name,
+        description=arena.description or "", task=arena.type.value,
+        input_language=arena.source_language, output_language=arena.target_language,
+        tags=[], methods=["human"], participant_access="team" if arena.access == ArenaChallengeAccess.EVALUATORS else "public",
+        result_visibility="public", status="published" if arena.status == ArenaChallengeStatus.LIVE else "archived",
+        prompt=arena.prompt, model_ids=[r.arena_model_id for r in db.query(ArenaModelPoolEntry).filter(ArenaModelPoolEntry.arena_challenge_id == arena.id)],
+        judge_model_ids=[], arena_id=arena.id, dataset_version=0,
+        created_at=arena.created_at, updated_at=arena.closed_at or arena.created_at,
+    )
+    evaluation._legacy_id = f"arena:{arena.id}"
+    return evaluation
+
+
+def legacy_benchmark(benchmark):
+    name = fold(benchmark.category.name if benchmark.category else "")
+    task = {"mt": "translation", "stt": "transcription", "asr": "transcription", "qa": "question_answer", "mcq": "question_answer"}.get(name, name or "other")
+    evaluation = Evaluation(
+        id=benchmark.id, owner_id=benchmark.created_by, name=benchmark.title,
+        description=benchmark.description or "", task=task, input_language="", output_language="",
+        tags=[], methods=["script"], participant_access="public", result_visibility="public",
+        status="published", model_ids=[], judge_model_ids=[], benchmark_id=benchmark.id,
+        dataset_version=0, created_at=benchmark.created_at, updated_at=benchmark.updated_at,
+    )
+    evaluation._legacy_id = f"benchmark:{benchmark.id}"
+    return evaluation
+
+
+def lookup(db: Session, evaluation_id: str, user: User | None, *, manage=False):
+    try:
+        prefix, raw = evaluation_id.split(":", 1) if ":" in evaluation_id else ("", evaluation_id)
+        identifier = uuid.UUID(raw)
+    except (ValueError, AttributeError):
+        raise HTTPException(404, "Evaluation not found.") from None
+    if prefix == "arena":
+        result = access.for_arena(db, identifier)
+        if result is None:
+            arena = db.get(ArenaChallenge, identifier)
+            result = legacy_arena(db, arena) if arena else None
+    elif prefix == "benchmark":
+        result = access.for_benchmark(db, identifier)
+        if result is None:
+            benchmark = db.get(Challenge, identifier)
+            result = legacy_benchmark(benchmark) if benchmark and benchmark.deleted_at is None else None
+    elif not prefix:
+        result = db.get(Evaluation, identifier)
+    else:
+        result = None
+    if result is None or not access.visible(db, result, user):
+        raise HTTPException(404, "Evaluation not found or not shared with you.")
+    if manage and not access.manages(result, user):
+        raise HTTPException(403, "Only the evaluation owner or an administrator can manage it.")
+    return result
+
+
+def stored(db, evaluation):
+    """Adopt an owned legacy evaluation only when an owner edits it."""
+    if not getattr(evaluation, "_legacy_id", None):
+        return evaluation
+    del evaluation._legacy_id
+    evaluation.id = uuid.uuid4()
+    db.add(evaluation)
+    db.flush()
+    if evaluation.arena_id:
+        from models.arena_challenge_evaluator import ArenaChallengeEvaluator
+        for member in db.query(ArenaChallengeEvaluator).filter(ArenaChallengeEvaluator.arena_challenge_id == evaluation.arena_id):
+            db.add(EvaluationMember(evaluation_id=evaluation.id, user_id=member.user_id, added_by=member.added_by, created_at=member.added_at))
+    return evaluation
+
+
+def _human_rows(db, evaluation):
+    if evaluation.arena_id is None:
+        return [], 0, None
+    arena = db.get(ArenaChallenge, evaluation.arena_id)
+    skill = (arena.skill_source or {}) if arena else {}
+    ratings = db.query(Rating, ArenaModel.display_name).join(ArenaModel, ArenaModel.id == Rating.arena_model_id).filter(Rating.arena_challenge_id == evaluation.arena_id).order_by(Rating.rating.desc(), Rating.vote_count.desc(), ArenaModel.display_name).all()
+    battles = db.query(Battle).filter(Battle.arena_challenge_id == evaluation.arena_id, Battle.status == BattleStatus.VOTED).all()
+    costs, credits, counts = defaultdict(list), defaultdict(float), defaultdict(int)
+    for battle in battles:
+        for side, model in (("a", battle.model_a), ("b", battle.model_b)):
+            value = getattr(battle, f"cost_usd_{side}")
+            if value is not None:
+                costs[model].append(float(value))
+            counts[model] += 1
+            credits[model] += 1 if battle.result == side else 0.5 if battle.result == VoteResult.DRAW else 0
+    rows = []
+    for position, (rating, name) in enumerate(ratings, 1):
+        measured = costs[rating.arena_model_id]
+        rows.append(dict(rank=position, model_id=rating.arena_model_id, name=name, score=float(rating.rating), sample_count=rating.vote_count,
+            win_rate=credits[rating.arena_model_id] / counts[rating.arena_model_id] if counts[rating.arena_model_id] else None,
+            avg_cost_usd=sum(measured) / len(measured) if measured else None, cost_sample_count=len(measured),
+            skill_name=skill.get("name"), setup_url=skill.get("url"), skill_download_available=bool(skill.get("snapshot_key")), download_url=None, submission_id=None))
+    return rows, len(battles), max((b.voted_at for b in battles if b.voted_at), default=None)
+
+
+def _ai_rows(db, evaluation, run_id=None):
+    runs = db.query(AiRun).filter(AiRun.evaluation_id == evaluation.id, AiRun.status.in_(["completed", "budget_exhausted"]))
+    if run_id:
+        try:
+            runs = runs.filter(AiRun.id == uuid.UUID(run_id))
+        except ValueError:
+            raise HTTPException(404, "AI run not found.") from None
+    else:
+        runs = runs.filter(AiRun.dataset_version == evaluation.dataset_version, AiRun.status == "completed")
+    run = runs.order_by(AiRun.created_at.desc(), AiRun.id).first()
+    if run is None:
+        return [], 0, None, None
+    comparisons = db.query(AiComparison).filter(AiComparison.run_id == run.id, AiComparison.status == "completed").order_by(AiComparison.sequence).all()
+    ratings, counts, credits, costs = defaultdict(lambda: 1000.0), defaultdict(int), defaultdict(float), defaultdict(list)
+    cost_samples = set()
+    for comparison in comparisons:
+        a, b = comparison.model_a, comparison.model_b
+        ratings[a], ratings[b] = new_ratings(ratings[a], ratings[b], VoteResult(comparison.result), k_factor(counts[a]), k_factor(counts[b]))
+        for model, side in ((a, "a"), (b, "b")):
+            counts[model] += 1
+            credits[model] += 1 if comparison.result == side else 0.5 if comparison.result == "draw" else 0
+            usage = getattr(comparison, f"usage_{side}") or {}
+            key = (comparison.input_id, model)
+            if usage.get("cost_usd") is not None and key not in cost_samples:
+                costs[model].append(float(usage["cost_usd"]))
+                cost_samples.add(key)
+    names = {model.id: model.display_name for model in db.query(ArenaModel).filter(ArenaModel.id.in_(list(counts)))}
+    arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
+    skill = (arena.skill_source or {}) if arena else {}
+    ordered = sorted(counts, key=lambda model: (-ratings[model], -counts[model], names.get(model, model)))
+    rows = [dict(rank=i, model_id=model, name=names.get(model, model), score=ratings[model], sample_count=counts[model],
+                 win_rate=credits[model] / counts[model], avg_cost_usd=sum(costs[model]) / len(costs[model]) if costs[model] else None,
+                 cost_sample_count=len(costs[model]), skill_name=skill.get("name"), setup_url=skill.get("url"), skill_download_available=bool(skill.get("snapshot_key")), download_url=None, submission_id=None) for i, model in enumerate(ordered, 1)]
+    return rows, len(comparisons), run.completed_at, run
+
+
+def ranking(db, evaluation, user, method, *, run_id=None):
+    if method not in evaluation.methods:
+        raise HTTPException(422, "That evaluation does not use this method.")
+    if not access.results_visible(db, evaluation, user):
+        raise HTTPException(403, "These results are shared with the evaluation team.")
+    label, higher, description, run = "Elo rating", True, "Higher Elo means stronger results in this evaluation. Win rate counts a tie as half a win; both-bad votes count as no win. Rankings with few votes are provisional.", None
+    if method == "human":
+        rows, total, updated = _human_rows(db, evaluation)
+    elif method == "ai":
+        rows, total, updated, run = _ai_rows(db, evaluation, run_id)
+        description += " AI ratings are calculated separately from human votes. This table uses one run, with its fixed judges, rubric and dataset version."
+    else:
+        rows, total, updated = [], 0, None
+        if evaluation.benchmark_id:
+            board = read_leaderboard(db, evaluation.benchmark_id, limit=100)
+            benchmark = db.get(Challenge, evaluation.benchmark_id)
+            label, higher = board.scorer.label, board.scorer.direction == "higher_is_better"
+            description = f"Ranked by {label}; {'higher' if higher else 'lower'} is better. Each row uses this benchmark's locked dataset and scorer. Cost evidence is not recorded for uploaded predictions."
+            total = board.total
+            updated = benchmark.updated_at
+            tested_version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.benchmark_dataset_version).first() if evaluation.benchmark_dataset_version else None
+            rows = [dict(rank=row.rank, model_id=row.preferred_model or str(row.submission_id), name=row.name,
+                score=row.headline_metric, sample_count=len(tested_version.cases) if tested_version else None, win_rate=None, avg_cost_usd=None, cost_sample_count=0,
+                skill_name=row.name if row.type == "skill" else None, download_url=row.download_url, submission_id=str(row.submission_id),
+                setup_url=None, skill_download_available=False,
+                submission_type=row.type.value, submitter=row.submitter) for row in board.rows]
+    if not access.materials_visible(db, evaluation, user):
+        for row in rows:
+            row.update(download_url=None, setup_url=None, skill_download_available=False)
+    return dict(evaluation_id=public_id(evaluation), method=method, metric_label=label, higher_is_better=higher,
+                rows=rows, total_votes=total, updated_at=updated, description=description,
+                run_id=str(run.id) if run else None, dataset_version=run.dataset_version if run else evaluation.benchmark_dataset_version if method == "script" else None,
+                run_status=run.status if run else None, completed_pairs=run.completed_pairs if run else None,
+                total_pairs=run.total_pairs if run else None, failed_pairs=run.failed_pairs if run else None,
+                reference_mode=run.reference_mode if run else None, source_run_id=str(run.source_run_id) if run and run.source_run_id else None,
+                answer_set_hash=run.answer_set_hash if run else None, answer_content_hash=run.answer_content_hash if run else None,
+                judge_model_ids=run.judge_model_ids if run else [], rubric_version=run.rubric_version if run else None)
+
+
+def recommendations(board):
+    rows = board["rows"]
+    if not rows:
+        return None, None
+    def recommendation(row):
+        return {**row, "metric_label": board["metric_label"], "method": board["method"]}
+    top = recommendation(rows[0])
+    value = None
+    if board["method"] in ("human", "ai") and rows[0]["sample_count"] >= 10:
+        eligible = [row for row in rows if row["score"] >= rows[0]["score"] - 50 and row["sample_count"] >= 10
+                    and row.get("cost_sample_count", 0) >= 10 and row["avg_cost_usd"] is not None]
+        if len(eligible) >= 2:
+            value = recommendation(min(eligible, key=lambda row: (row["avg_cost_usd"], -row["score"])))
+    return top, value
+
+
+def describe(db, evaluation, user, *, method=None, detail=False):
+    can_manage = access.manages(evaluation, user)
+    can_view = access.results_visible(db, evaluation, user)
+    can_participate = access.participates(db, evaluation, user)
+    arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
+    version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.dataset_version).first() if evaluation.dataset_version else None
+    if getattr(evaluation, "_legacy_id", None) and arena:
+        from service.arena_evaluators import may_battle
+        can_participate = evaluation.status == "published" and may_battle(db, arena, user)
+    top, value = None, None
+    if can_view:
+        for choice in ([method] if method else evaluation.methods):
+            if choice not in evaluation.methods:
+                continue
+            board = ranking(db, evaluation, user, choice)
+            top, value = recommendations(board)
+            if top:
+                break
+    result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
+                  input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
+                  methods=evaluation.methods, participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
+                  reference_mode=evaluation.reference_mode or "blind",
+                  status=evaluation.status, arena_id=str(evaluation.arena_id) if evaluation.arena_id else None,
+                  benchmark_id=str(evaluation.benchmark_id) if evaluation.benchmark_id else None,
+                  can_manage=can_manage, can_participate=can_participate, can_view_results=can_view,
+                  question_count=arena.question_count if arena else 0,
+                  battle_count=arena.battle_count if arena and can_view else 0,
+                  dataset_version=evaluation.dataset_version,
+                  benchmark_dataset_version=evaluation.benchmark_dataset_version,
+                  revision=evaluation.revision or 1, parent_id=str(evaluation.parent_id) if evaluation.parent_id else None,
+                  dataset_case_count=len(version.cases) if version else None,
+                  created_at=evaluation.created_at, updated_at=evaluation.updated_at,
+                  top_performing=top, best_value=value, recommendation_note=VALUE_NOTE)
+    if detail and can_manage:
+        result.update(prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
+                      judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id)
+    return result
+
+
+def all_visible(db, user):
+    persisted = db.query(Evaluation).order_by(Evaluation.created_at.desc()).all()
+    arena_ids = {r.arena_id for r in persisted if r.arena_id}
+    benchmark_ids = {r.benchmark_id for r in persisted if r.benchmark_id}
+    result = [r for r in persisted if access.visible(db, r, user)]
+    result.extend(legacy_arena(db, arena) for arena in db.query(ArenaChallenge).order_by(ArenaChallenge.created_at.desc()) if arena.id not in arena_ids)
+    result.extend(legacy_benchmark(benchmark) for benchmark in db.query(Challenge).filter(Challenge.deleted_at.is_(None)).order_by(Challenge.created_at.desc()) if benchmark.id not in benchmark_ids)
+    return result
+
+
+def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, ranked_only=False, limit=100, offset=0):
+    if mine and user is None:
+        raise HTTPException(401, "Sign in to see your evaluations.")
+    wanted_tags = {fold(tag.strip()) for tag in (tags if isinstance(tags, list) else (tags or "").split(",")) if tag.strip()}
+    result = []
+    for evaluation in all_visible(db, user):
+        if mine and not access.manages(evaluation, user):
+            continue
+        if not mine and evaluation.status == "draft":
+            continue
+        if task and evaluation.task != task or method and method not in evaluation.methods:
+            continue
+        if input_language and fold(evaluation.input_language) != fold(input_language):
+            continue
+        if output_language and fold(evaluation.output_language) != fold(output_language):
+            continue
+        if not wanted_tags.issubset({fold(t) for t in evaluation.tags}):
+            continue
+        haystack = fold(" ".join([evaluation.name, evaluation.description, evaluation.task, *evaluation.tags]))
+        if q and not all(word in haystack for word in fold(q).split()):
+            continue
+        item = describe(db, evaluation, user, method=method)
+        if ranked_only and not item["top_performing"]:
+            continue
+        result.append(item)
+    return {"items": result[offset:offset + limit], "total": len(result)}
+
+
+def options(db, user):
+    entries = all_visible(db, user)
+    tags = sorted(set(DEFAULT_TAGS).union(*(set(e.tags) for e in entries)), key=fold)
+    known_tasks = {t["id"] for t in TASKS}
+    tasks = TASKS + [{"id": t, "label": t.replace("_", " ").title()} for t in sorted({e.task for e in entries} - known_tasks)]
+    known_languages = {language["code"] for language in LANGUAGES}
+    extra = {language for entry in entries for language in (entry.input_language, entry.output_language) if language and language not in known_languages}
+    return {"tasks": tasks, "languages": LANGUAGES + [{"code": code, "label": code} for code in sorted(extra)], "tags": tags, "methods": METHODS}
