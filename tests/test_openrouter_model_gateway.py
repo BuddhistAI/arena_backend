@@ -173,6 +173,8 @@ def test_the_output_and_openrouters_usage_accounting_come_back():
             cost_usd=Decimal("0.000109"),
             served_model="openai/gpt-5-2025-08-07",
             provider="OpenAI",
+            finish_reason="stop",
+            generation_id="gen-1",
         ),
     )
 
@@ -241,7 +243,7 @@ def test_an_output_streamed_in_pieces_comes_back_whole():
     class PiecewiseResponse(FakeResponse):
         def iter_lines(self):
             chunks = [
-                {"model": SERVED["model"], "provider": "OpenAI", "choices": [{"delta": {"content": "Greet"}}]},
+                {"id": SERVED["id"], "model": SERVED["model"], "provider": "OpenAI", "choices": [{"delta": {"content": "Greet"}}]},
                 {"choices": [{"delta": {"content": "ings."}, "finish_reason": "stop"}]},
                 {"choices": [], "usage": SERVED["usage"]},
             ]

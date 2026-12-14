@@ -128,6 +128,9 @@ class Usage:
     cost_usd: Decimal
     served_model: str
     provider: str
+    finish_reason: Optional[str] = None
+    reasoning_tokens: Optional[int] = None
+    generation_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,18 @@ class CompletionCall:
 class ModelGatewayError(Exception):
     """The gateway could not answer (an inference provider's outage, a bad
     response, a provider without a key, ...)."""
+
+
+class ModelGatewayNoVisibleAnswer(ModelGatewayError):
+    """A completed, billed response with no visible text, not a transport error.
+
+    Existing callers still receive a failure. An evaluation with an explicit
+    candidate-outcome policy may retain the actual empty completion as evidence.
+    No fallback text or unreported billing is supplied by this exception.
+    """
+    def __init__(self, completion: Completion):
+        self.completion = completion
+        super().__init__(f"{completion.usage.served_model} gave no output")
 
 
 class ModelGatewayTimeout(ModelGatewayError):

@@ -147,6 +147,33 @@ answer set reusable. The supported judging length is also saved in
 candidate token cap. Full paid answers and their costs are retained; an answer
 beyond that explicit limit is not silently truncated or ranked.
 
+A provider-completed response with no visible text is an observed candidate
+outcome, not an invented answer or a reason to retry. New runs snapshot
+`generation_settings.candidate_outcome_policy=buddhist-ai-candidate-outcomes-v1`.
+The actual output remains empty; saved usage includes `outcome` (`visible_answer`
+or `no_visible_answer`), `outcome_policy`, and the provider's optional
+`finish_reason`, `reasoning_tokens`, and `generation_id`. Missing finish/billing
+evidence or an interrupted/error response remains a failed call. The gateway
+still rejects empty responses for existing human callers; AI judges must still
+return a valid JSON verdict. The AI run's `answer_count` counts cached outcomes,
+while `visible_answer_count` and `no_visible_answer_count` distinguish their kinds.
+
+The `buddhist-ai-pairwise-v2` judging protocol explicitly treats an empty response
+as no answer and instructs judges to return `both_worst` when both are empty.
+It compares the actual response quality and does not automatically prefer a
+harmful nonempty response. This policy changes no candidate generation settings
+or answer fingerprint. An operator adopting it for an already paused study must
+record its instructions/protocol/rubric hash before the first comparison in both
+paired arms. Existing judge evidence must never be silently rewritten.
+
+Candidate output, usage and cost are committed atomically. The internal
+`reconcile_candidate_completion` helper can record an operator-verified provider
+receipt for a paused original run before judging. It requires a generation ID,
+rejects conflicting or reused receipts, and makes exact replay a no-op. It never
+calls a provider, requeues work or clears unrelated billing uncertainty. There
+is no public reconciliation endpoint. Explicit continuation still needs budget
+admission and operator review of any unknown provider charges.
+
 To compare blind and reference-based judging, create two evaluations with the
 same questions/IDs, instructions, languages and candidate models. Run the first,
 then select it using `GET /{id}/reusable-runs` and submit the second with

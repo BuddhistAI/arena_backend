@@ -36,6 +36,7 @@ from ports.model_gateway import (
     GatewayModel,
     GenerationSettings,
     ModelGatewayError,
+    ModelGatewayNoVisibleAnswer,
     ModelGatewayNotConfigured,
     Usage,
 )
@@ -43,6 +44,7 @@ from ports.streamed_chat import (
     InFlightRequest,
     answer_output,
     call_with_deadline,
+    error_message,
     post_streamed_chat,
     price,
     token_count,
@@ -202,9 +204,18 @@ def price_capped_routing(settings: GenerationSettings) -> Optional[Dict[str, Any
 def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = False) -> Completion:
     """The output and OpenRouter's usage accounting of a ``POST
     /chat/completions`` answer."""
-    output = answer_output(OPENROUTER, model_id, body)
+    choices = body.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else None
+    # A finished response and explicit valid billing are required. Missing
+    # choices, interrupted streams and provider errors remain unknown failures.
+    empty_completed = (choice.get("finish_reason") in ("stop", "length", "content_filter")
+                       and content in (None, "") and not error_message(choice) and not error_message(body)
+                       and body.get("_stream_complete", True))
+    output = "" if empty_completed else answer_output(OPENROUTER, model_id, body)
     usage = body.get("usage") or {}
-    if require_billing:
+    if require_billing or empty_completed:
         try:
             if not isinstance(usage, dict):
                 raise ValueError()
@@ -218,7 +229,10 @@ def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = 
             raise ModelGatewayError("OpenRouter returned invalid billing information.") from None
     else:
         cost = price(usage, "cost")
-    return Completion(
+    details = usage.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    reasoning = reasoning if type(reasoning) is int and reasoning >= 0 else None
+    completion = Completion(
         output=output,
         usage=Usage(
             prompt_tokens=token_count(usage.get("prompt_tokens")),
@@ -226,8 +240,14 @@ def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = 
             cost_usd=cost,
             served_model=str(body.get("model") or model_id),
             provider=str(body.get("provider") or ""),
+            finish_reason=choice.get("finish_reason") if isinstance(choice.get("finish_reason"), str) else None,
+            reasoning_tokens=reasoning,
+            generation_id=body.get("id") if isinstance(body.get("id"), str) else None,
         ),
     )
+    if empty_completed:
+        raise ModelGatewayNoVisibleAnswer(completion)
+    return completion
 
 
 def _gateway_model(entry: Any) -> Optional[GatewayModel]:

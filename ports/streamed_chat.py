@@ -170,12 +170,13 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
     which some providers send last, adds its fields, e.g. ``cost``, to the
     usage. Comment lines (keep-alives) and blank lines are skipped."""
     choice: Dict[str, Any] = {"message": {"content": ""}}
-    answer: Dict[str, Any] = {"choices": [choice]}
+    answer: Dict[str, Any] = {"choices": [choice], "_stream_complete": False}
     for line in lines:
         if not line.startswith(b"data:"):
             continue
         data = line[len(b"data:"):].strip()
         if data == b"[DONE]":
+            answer["_stream_complete"] = True
             break
         try:
             chunk = json.loads(data)
@@ -189,7 +190,7 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
                 usage.update(chunk["usage"])
             answer["usage"] = {**(answer.get("usage") or {}), **usage}
             continue
-        for key in ("model", "provider", "usage", "error"):
+        for key in ("id", "model", "provider", "usage", "error"):
             if chunk.get(key):
                 answer[key] = chunk[key]
         choices = chunk.get("choices")
