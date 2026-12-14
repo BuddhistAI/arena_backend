@@ -43,6 +43,7 @@ LANGUAGES = [
 METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
 DEFAULT_TAGS = ["Tibetan Buddhism", "Theravāda", "East Asian Buddhism", "Mahāyāna", "Vajrayāna", "Early Buddhism", "Madhyamaka", "Yogācāra", "Abhidharma", "Abhidhamma", "Vinaya", "Meditation", "Ethics", "Buddhist history", "Buddhist philosophy", "Prajñāpāramitā", "Lamrim", "Dzogchen", "Mahāmudrā", "Multiple traditions"]
 VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
+INCOMPLETE_COST_NOTE = "Average response costs and Best value are unavailable until billing for the run that generated these answers is confirmed complete."
 
 
 def fold(value):
@@ -185,17 +186,38 @@ def _ai_rows(db, evaluation, run_id=None):
     return rows, len(comparisons), run.completed_at, run
 
 
+def _candidate_cost_complete(db, run):
+    """Judge-only reuse does not establish the original answers' billing status."""
+    seen = set()
+    while run is not None:
+        if run.id in seen:
+            return False
+        seen.add(run.id)
+        if run.source_run_id is None:
+            return run.cost_complete is True
+        run = db.get(AiRun, run.source_run_id)
+    return False
+
+
 def ranking(db, evaluation, user, method, *, run_id=None):
     if method not in evaluation.methods:
         raise HTTPException(422, "That evaluation does not use this method.")
     if not access.results_visible(db, evaluation, user):
         raise HTTPException(403, "These results are shared with the evaluation team.")
     label, higher, description, run = "Elo rating", True, "Higher Elo means stronger results in this evaluation. Win rate counts a tie as half a win; both-bad votes count as no win. Rankings with few votes are provisional.", None
+    candidate_cost_complete, cost_note = None, None
     if method == "human":
         rows, total, updated = _human_rows(db, evaluation)
     elif method == "ai":
         rows, total, updated, run = _ai_rows(db, evaluation, run_id)
         description += " AI ratings are calculated separately from human votes. This table uses one run, with its fixed judges, rubric and dataset version."
+        if run is not None:
+            candidate_cost_complete = _candidate_cost_complete(db, run)
+            if not candidate_cost_complete:
+                for row in rows:
+                    row["avg_cost_usd"] = None
+                cost_note = INCOMPLETE_COST_NOTE
+                description += " " + cost_note
     else:
         rows, total, updated = [], 0, None
         if evaluation.benchmark_id:
@@ -216,6 +238,7 @@ def ranking(db, evaluation, user, method, *, run_id=None):
             row.update(download_url=None, setup_url=None, skill_download_available=False)
     return dict(evaluation_id=public_id(evaluation), method=method, metric_label=label, higher_is_better=higher,
                 rows=rows, total_votes=total, updated_at=updated, description=description,
+                candidate_cost_complete=candidate_cost_complete, cost_note=cost_note,
                 run_id=str(run.id) if run else None, dataset_version=run.dataset_version if run else evaluation.benchmark_dataset_version if method == "script" else None,
                 run_status=run.status if run else None, completed_pairs=run.completed_pairs if run else None,
                 total_pairs=run.total_pairs if run else None, failed_pairs=run.failed_pairs if run else None,
@@ -232,7 +255,7 @@ def recommendations(board):
         return {**row, "metric_label": board["metric_label"], "method": board["method"]}
     top = recommendation(rows[0])
     value = None
-    if board["method"] in ("human", "ai") and rows[0]["sample_count"] >= 10:
+    if (board["method"] == "human" or board["method"] == "ai" and board.get("candidate_cost_complete") is True) and rows[0]["sample_count"] >= 10:
         eligible = [row for row in rows if row["score"] >= rows[0]["score"] - 50 and row["sample_count"] >= 10
                     and row.get("cost_sample_count", 0) >= 10 and row["avg_cost_usd"] is not None]
         if len(eligible) >= 2:
@@ -249,7 +272,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
     if getattr(evaluation, "_legacy_id", None) and arena:
         from service.arena_evaluators import may_battle
         can_participate = evaluation.status == "published" and may_battle(db, arena, user)
-    top, value = None, None
+    top, value, cost_note = None, None, None
     if can_view:
         for choice in ([method] if method else evaluation.methods):
             if choice not in evaluation.methods:
@@ -257,6 +280,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
             board = ranking(db, evaluation, user, choice)
             top, value = recommendations(board)
             if top:
+                cost_note = board.get("cost_note")
                 break
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
@@ -272,7 +296,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   revision=evaluation.revision or 1, parent_id=str(evaluation.parent_id) if evaluation.parent_id else None,
                   dataset_case_count=len(version.cases) if version else None,
                   created_at=evaluation.created_at, updated_at=evaluation.updated_at,
-                  top_performing=top, best_value=value, recommendation_note=VALUE_NOTE)
+                  top_performing=top, best_value=value, cost_note=cost_note,
+                  recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         result.update(prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
                       judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id)

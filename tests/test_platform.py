@@ -351,7 +351,7 @@ def test_best_value_requires_separate_cost_samples_and_comparable_quality():
     from service.platform_catalogue import recommendations
     def row(model, score, votes, costs, amount):
         return {"model_id": model, "score": score, "sample_count": votes, "cost_sample_count": costs, "avg_cost_usd": amount}
-    board = {"method": "ai", "metric_label": "Elo rating", "rows": [row("leader", 1100, 30, 15, .01), row("good-value", 1075, 30, 15, .001), row("weak-cheap", 1000, 50, 20, .0001)]}
+    board = {"method": "ai", "metric_label": "Elo rating", "candidate_cost_complete": True, "rows": [row("leader", 1100, 30, 15, .01), row("good-value", 1075, 30, 15, .001), row("weak-cheap", 1000, 50, 20, .0001)]}
     assert recommendations(board)[1]["model_id"] == "good-value"
     board["rows"][1]["cost_sample_count"] = 2
     assert recommendations(board)[1] is None

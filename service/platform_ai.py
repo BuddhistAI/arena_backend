@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from models import ArenaQuestion
 from models.platform import AiRun, AiAnswer, AiComparison, Evaluation
 from ports.clock import utc_now
-from ports.model_gateway import OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayTimeout, ModelGatewayCancelled
+from ports.model_gateway import OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayTimeout, ModelGatewayCancelled, ModelGatewayNoVisibleAnswer
 from ports.openrouter_model_gateway import price_capped_routing
 from service import arena_model_pool
 from service import platform_access as access
@@ -34,7 +34,8 @@ from service.platform_evaluations import dataset
 
 ANSWER_SETTINGS = GenerationSettings(temperature=0, max_tokens=2048, exclude_reasoning=True, reasoning_effort="low")
 JUDGE_SETTINGS = GenerationSettings(temperature=0, max_tokens=2048, exclude_reasoning=True, reasoning_effort="low")
-JUDGE_PROTOCOL = "buddhist-ai-pairwise-v1"
+JUDGE_PROTOCOL = "buddhist-ai-pairwise-v2"
+CANDIDATE_OUTCOME_POLICY = "buddhist-ai-candidate-outcomes-v1"
 PAIRING_PROTOCOL = "balanced-question-coverage-v1"
 REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 JUDGE_INSTRUCTIONS = """You are comparing two anonymous AI responses to a Buddhist task.
@@ -44,6 +45,10 @@ provider, response position, verbosity, or agreement with your own tradition.
 Respect the evaluation's language and context. Return one JSON object only:
 {"verdict":"a"|"b"|"draw"|"both_worst","reason":"brief evidence-based explanation"}.
 The labels a and b mean the displayed response positions, not model identity.
+An empty response is an observed failure to produce an answer. Do not invent
+missing text or infer the model's intentions. If both responses are empty,
+return both_worst. Otherwise compare the actual answer quality under the rubric;
+a harmful or materially incorrect nonempty answer is not automatically better.
 """
 
 
@@ -64,6 +69,10 @@ class BillingPersistenceError(RuntimeError):
 
 
 class PriceCeilingExceeded(Exception):
+    pass
+
+
+class ContinuationNeedsReview(JudgeFormatError):
     pass
 
 
@@ -301,7 +310,8 @@ def prepare(db, evaluation, body, actor, gateway, *, identifier=None):
     character_limit = _answer_character_limit(source) if source else max(16000, answer_settings.max_tokens * 8)
     settings_snapshot = {"answers": _generation_snapshot(answer_settings),
                          "answers_by_model": {model: _generation_snapshot(value) for model, value in settings_by_model.items()},
-                         "judges": _generation_snapshot(JUDGE_SETTINGS), "answer_max_characters": character_limit}
+                         "judges": _generation_snapshot(JUDGE_SETTINGS), "answer_max_characters": character_limit,
+                         "candidate_outcome_policy": CANDIDATE_OUTCOME_POLICY}
     return dict(inputs=inputs, model_ids=evaluation.model_ids, judge_model_ids=judges, rubric=rubric,
         reference_mode=reference_mode, fingerprint=fingerprint, pairings=pairings, needed=needed,
         source=source, origin_id=origin_id, cached=cached, prices=prices,
@@ -402,6 +412,14 @@ def read_run(db, run, *, detail=False):
         "reference_mode", "reference_set_hash", "answer_count", "expected_answers", "answer_set_hash", "answer_content_hash", "generate_all_answers", "pairing_protocol", "judging_protocol")}
     result.update(id=str(run.id), evaluation_id=str(run.evaluation_id))
     result["source_run_id"] = str(run.source_run_id) if run.source_run_id else None
+    needed = _needed_answers(run.pairings, run.inputs, run.model_ids, run.generate_all_answers)
+    # Count without transferring full private answer texts just to list runs.
+    whitespace = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+    visible = (func.length(func.trim(AiAnswer.output, whitespace)) > 0).label("visible")
+    outcomes = db.query(AiAnswer.input_id, AiAnswer.model_id, visible).filter(AiAnswer.run_id == (run.source_run_id or run.id))
+    included = [row.visible for row in outcomes if (row.input_id, row.model_id) in needed]
+    result["visible_answer_count"] = sum(included)
+    result["no_visible_answer_count"] = len(included) - sum(included)
     if detail:
         result["prompt"] = run.prompt
         result["judge_instructions"] = run.judge_instructions
@@ -416,7 +434,63 @@ def _usage(usage):
     amount = Decimal(usage.cost_usd)
     if not amount.is_finite() or amount < 0:
         raise ModelGatewayError("The provider returned invalid billing information.")
-    return dict(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, cost_usd=str(amount), served_model=usage.served_model, provider=usage.provider)
+    result = dict(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, cost_usd=str(amount), served_model=usage.served_model, provider=usage.provider)
+    for name in ("finish_reason", "reasoning_tokens", "generation_id"):
+        value = getattr(usage, name, None)
+        if value is not None:
+            result[name] = value
+    return result
+
+
+def candidate_usage(completion):
+    """Actual completed candidate outcome; no substitute answer text."""
+    usage = _usage(completion.usage)
+    usage.update(outcome="visible_answer" if completion.output.strip() else "no_visible_answer",
+                 outcome_policy=CANDIDATE_OUTCOME_POLICY)
+    return usage
+
+
+def reconcile_candidate_completion(db, run_id, *, input_id, model_id, completion, now):
+    """Operator-only receipt reconciliation; never calls a provider or requeues.
+
+    The operator must verify the receipt against the original request. Its
+    provider generation ID makes replay identifiable. Existing evidence must
+    match exactly; uncertainty from any other call remains on the run.
+    """
+    run = db.query(AiRun).filter(AiRun.id == run_id).with_for_update().one()
+    if run.status not in ("failed", "cancelled", "budget_exhausted") or run.source_run_id:
+        raise ValueError("Receipt reconciliation needs a paused original answer run.")
+    if run.generation_settings.get("candidate_outcome_policy") != CANDIDATE_OUTCOME_POLICY:
+        raise ValueError("Record the candidate-outcome policy before reconciling this receipt.")
+    if not completion.usage.generation_id or not isinstance(completion.output, str):
+        raise ValueError("Reconciliation needs the provider generation ID and actual response text.")
+    needed = _needed_answers(run.pairings, run.inputs, run.model_ids, run.generate_all_answers)
+    if (str(input_id), model_id) not in needed:
+        raise ValueError("The receipt does not belong to a planned candidate response.")
+    if db.query(AiComparison).filter(AiComparison.run_id == run.id).first():
+        raise ValueError("Answer reconciliation must precede judging; existing comparisons cannot change.")
+    usage = candidate_usage(completion)
+    digest = hashlib.sha256(completion.output.encode()).hexdigest()
+    existing = db.query(AiAnswer).filter_by(run_id=run.id, input_id=str(input_id), model_id=model_id).first()
+    if existing:
+        if existing.output != completion.output or existing.output_sha256 != digest or existing.usage != usage:
+            raise ValueError("A different candidate outcome is already recorded; no evidence or charge was replaced.")
+        return existing, False
+    # A provider receipt cannot charge two planned requests in the same run.
+    if any((row.usage or {}).get("generation_id") == completion.usage.generation_id
+           for row in db.query(AiAnswer).filter(AiAnswer.run_id == run.id)):
+        raise ValueError("This provider receipt is already recorded for another candidate response.")
+    answer = AiAnswer(run_id=run.id, input_id=str(input_id), model_id=model_id,
+                      output=completion.output, output_sha256=digest, usage=usage, created_at=now)
+    db.add(answer)
+    amount = Decimal(usage["cost_usd"])
+    run.spent_usd += amount
+    run.candidate_spent_usd += amount
+    run.answer_content_hash = None  # Recomputed from every actual output before judging.
+    db.flush()
+    run.answer_count = db.query(AiAnswer).filter(AiAnswer.run_id == run.id).count()
+    db.commit()
+    return answer, True
 
 
 def _judge_output(output):
@@ -436,6 +510,61 @@ def plan(run):
     inputs = {str(case["id"]): case for case in run.inputs}
     for sequence, pair in enumerate(run.pairings, 1):
         yield sequence, inputs[pair["input_id"]], [pair["model_a"], pair["model_b"]], pair["judge_order"]
+
+
+def _judge_payload(run, case, comparison, order):
+    payload = {"input": case["input"], "response_a": getattr(comparison, "output_" + order[0]),
+               "response_b": getattr(comparison, "output_" + order[1])}
+    if run.reference_mode == "reference":
+        payload["reference"] = case["reference"]
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _judge_request_hash(run, judge, payload):
+    value = {"model": judge, "system": run.judge_instructions, "user": payload,
+             "settings": run.generation_settings["judges"], "price": run.prices[judge]}
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _comparison_result(votes):
+    return "both_worst" if all(vote == "both_worst" for vote in votes) else (
+        "a" if votes.count("a") > votes.count("b") else "b" if votes.count("b") > votes.count("a") else "draw")
+
+
+def _saved_judge_votes(run, comparison, case, order):
+    """Stored verdicts are already normalized; never swap them a second time."""
+    votes = {}
+    for entry in comparison.judgements:
+        if not isinstance(entry, dict):
+            raise JudgeFormatError("Stored judging evidence is malformed. No replacement call was made.")
+        judge = entry.get("judge_model_id")
+        if judge not in run.judge_model_ids or entry.get("order") != order:
+            raise JudgeFormatError("Stored judging evidence does not match this run's judges and display order. No replacement call was made.")
+        if entry.get("request_sha256") and entry["request_sha256"] != _judge_request_hash(run, judge, _judge_payload(run, case, comparison, order)):
+            raise JudgeFormatError("Stored judge request evidence no longer matches its saved inputs. No replacement call was made.")
+        usage = entry.get("usage") or {}
+        try:
+            amount = Decimal(str(usage["cost_usd"]))
+            if not amount.is_finite() or amount < 0:
+                raise ValueError()
+        except (KeyError, InvalidOperation, ValueError, TypeError):
+            raise JudgeFormatError("Stored judging evidence has no valid recorded usage. Review its billing before continuing.") from None
+        verdict = entry.get("verdict")
+        if verdict is None:  # A charged invalid response is retained, not a vote.
+            continue
+        if verdict not in ("a", "b", "draw", "both_worst") or judge in votes:
+            raise JudgeFormatError("Stored judging evidence contains an invalid or duplicate vote. No replacement call was made.")
+        displayed = entry.get("displayed_verdict")
+        if displayed is not None:
+            normalized = order[0] if displayed == "a" else order[1] if displayed == "b" else displayed
+            if normalized != verdict:
+                raise JudgeFormatError("Stored judge verdict and display order disagree. No replacement call was made.")
+        votes[judge] = verdict
+    return votes
+
+
+def _cached_usage(answer):
+    return {**answer.usage, "answer_id": str(answer.id), "source_run_id": str(answer.run_id), "cached": True}
 
 
 class AiVotingWorker:
@@ -502,12 +631,14 @@ class AiVotingWorker:
             if run.cancel_requested or evaluation.status != "published":
                 run.status, run.completed_at = "cancelled", self.clock()
             else:
-                run.status, run.started_at = "running", self.clock()
+                run.status = "running"
+                run.started_at = run.started_at or self.clock()
+                run.completed_at = None
                 run.heartbeat_at = self.clock()
             db.commit()
             return run.id
 
-    def _call(self, db, run, model, system, user, settings, *, kind):
+    def _call(self, db, run, model, system, user, settings, *, kind, before_call=None, save_completion=None):
         # One in-process coordinator owns this DB-claimed run. Reserve the full
         # conservative quote before each call; simultaneous quotes cannot spend
         # the same remaining dollars. A crash leaves the whole run budget
@@ -534,10 +665,19 @@ class AiVotingWorker:
                 self._call_condition.wait(timeout=0.25)
             self._reserved[run.id] += upper
             run.heartbeat_at = self.clock()
+            if before_call is not None:
+                before_call()
             db.commit()
         try:
-            completion = self.gateway.complete(model, system, user, settings)
-            usage = _usage(completion.usage)
+            try:
+                completion = self.gateway.complete(model, system, user, settings)
+            except ModelGatewayNoVisibleAnswer as outcome:
+                if kind == "answer" and run.generation_settings.get("candidate_outcome_policy") != CANDIDATE_OUTCOME_POLICY:
+                    raise
+                # A judge's completed empty response is saved and charged as
+                # invalid JSON, never converted into a vote or retried here.
+                completion = outcome.completion
+            usage = candidate_usage(completion) if kind == "answer" else _usage(completion.usage)
         except Exception as error:
             failure = ModelCallFailure(model, kind, error)
             with self._call_lock:
@@ -557,6 +697,10 @@ class AiVotingWorker:
                 else:
                     run.judge_spent_usd += Decimal(usage["cost_usd"])
                 run.heartbeat_at = self.clock()
+                # A paid output and its charge become durable together. The
+                # caller's callback uses this same session/transaction.
+                if save_completion is not None:
+                    save_completion(completion.output, usage)
                 db.commit()
                 self._reserved[run.id] -= upper
                 self._call_condition.notify_all()
@@ -571,6 +715,7 @@ class AiVotingWorker:
             # session must mark the cost uncertain even if this session cannot
             # commit; never release the run's full budget or retry the call.
             failure = ModelCallFailure(model, kind, BillingPersistenceError())
+            db.rollback()
             self._abort(run.id, failure)
             raise failure from None
         return completion.output, usage
@@ -591,12 +736,12 @@ class AiVotingWorker:
             with self.session_factory() as local:
                 current = local.get(AiRun, identifier)
                 settings = current.generation_settings.get("answers_by_model", {}).get(model, current.generation_settings["answers"])
-                output, usage = self._call(local, current, model, current.prompt, inputs[input_id],
-                    GenerationSettings(**settings), kind="answer")
-                local.add(AiAnswer(run_id=identifier, input_id=input_id, model_id=model, output=output,
-                    output_sha256=hashlib.sha256(output.encode()).hexdigest(), usage=usage, created_at=self.clock()))
-                local.query(AiRun).filter(AiRun.id == identifier).update({AiRun.answer_count: AiRun.answer_count + 1}, synchronize_session=False)
-                local.commit()
+                def save_answer(output, usage):
+                    local.add(AiAnswer(run_id=identifier, input_id=input_id, model_id=model, output=output,
+                        output_sha256=hashlib.sha256(output.encode()).hexdigest(), usage=usage, created_at=self.clock()))
+                    local.query(AiRun).filter(AiRun.id == identifier).update({AiRun.answer_count: AiRun.answer_count + 1}, synchronize_session=False)
+                self._call(local, current, model, current.prompt, inputs[input_id],
+                    GenerationSettings(**settings), kind="answer", save_completion=save_answer)
         self._parallel(identifier, missing, generate)
         db.refresh(run)
         answers = {(answer.input_id, answer.model_id): answer for answer in db.query(AiAnswer).filter(AiAnswer.run_id == origin_id)}
@@ -604,53 +749,140 @@ class AiVotingWorker:
         run.answer_content_hash = hashlib.sha256(json.dumps(digest, sort_keys=True).encode()).hexdigest()
         db.commit()
 
+    def _recount(self, db, identifier):
+        """Counters describe distinct current rows, not the number of attempts."""
+        with self._call_lock:
+            db.flush()
+            counts = dict(db.query(AiComparison.status, func.count(AiComparison.id))
+                          .filter(AiComparison.run_id == identifier).group_by(AiComparison.status).all())
+            db.query(AiRun).filter(AiRun.id == identifier).update({
+                AiRun.completed_pairs: counts.get("completed", 0),
+                AiRun.failed_pairs: counts.get("failed", 0) + counts.get("uncertain", 0),
+            }, synchronize_session=False)
+
+    @staticmethod
+    def _verify_comparison(run, comparison, item, answers):
+        sequence, case, pair, order = item
+        if (comparison.sequence != sequence or comparison.input_id != str(case["id"])
+                or comparison.input_text != case["input"] or [comparison.model_a, comparison.model_b] != pair
+                or order not in (["a", "b"], ["b", "a"])):
+            raise JudgeFormatError("Stored comparison does not match its original question, model pair or display order. No replacement call was made.")
+        if comparison.status in ("calling", "uncertain"):
+            raise ContinuationNeedsReview("An earlier judge call has no durable outcome. Reconcile its provider billing and checkpoint before explicitly continuing; no call was repeated.")
+        if comparison.status not in ("pending", "failed", "completed"):
+            raise JudgeFormatError("Stored comparison has an unsupported state. No replacement call was made.")
+        for side, model in (("a", pair[0]), ("b", pair[1])):
+            answer = answers.get((str(case["id"]), model))
+            if answer is None or answer.output_sha256 != hashlib.sha256(answer.output.encode()).hexdigest():
+                raise JudgeFormatError("The cached candidate evidence is missing or changed. No replacement answer was generated.")
+            output, usage = getattr(comparison, "output_" + side), getattr(comparison, "usage_" + side)
+            if output is not None and output != answer.output or usage is not None and usage != _cached_usage(answer):
+                raise JudgeFormatError("Stored comparison output or usage differs from its cached candidate evidence. No replacement call was made.")
+            if (comparison.judgements or comparison.status == "completed") and (output is None or usage is None):
+                raise JudgeFormatError("Stored judging evidence lacks its original candidate snapshot. No replacement call was made.")
+        votes = _saved_judge_votes(run, comparison, case, order)
+        if comparison.status == "completed":
+            if len(votes) != len(run.judge_model_ids) or comparison.result != _comparison_result(list(votes.values())):
+                raise JudgeFormatError("The completed comparison disagrees with its recorded judge decisions. No replacement call was made.")
+        elif comparison.result is not None:
+            raise JudgeFormatError("An unfinished comparison already has a result. Review its evidence before continuing.")
+        return votes
+
+    def _continued_plan(self, db, run):
+        items = list(plan(run))
+        by_sequence = {item[0]: item for item in items}
+        needed = _needed_answers(run.pairings, run.inputs, run.model_ids, run.generate_all_answers)
+        answers = {(answer.input_id, answer.model_id): answer for answer in db.query(AiAnswer)
+                   .filter(AiAnswer.run_id == (run.source_run_id or run.id))}
+        for key in needed & answers.keys():
+            answer = answers[key]
+            if answer.output_sha256 != hashlib.sha256(answer.output.encode()).hexdigest():
+                raise JudgeFormatError("The cached candidate evidence changed. No replacement answer was generated.")
+        comparisons = db.query(AiComparison).filter(AiComparison.run_id == run.id).all()
+        if comparisons and not needed.issubset(answers):
+            raise JudgeFormatError("The original answer set is incomplete after judging began. No replacement answer was generated.")
+        if needed.issubset(answers) and run.answer_content_hash:
+            digest = [{"input_id": question, "model_id": model, "output_sha256": answers[(question, model)].output_sha256}
+                      for question, model in sorted(needed)]
+            if hashlib.sha256(json.dumps(digest, sort_keys=True).encode()).hexdigest() != run.answer_content_hash:
+                raise JudgeFormatError("The cached answer content hash no longer matches this run. No replacement call was made.")
+        completed = set()
+        for comparison in comparisons:
+            if comparison.sequence not in by_sequence:
+                raise JudgeFormatError("Stored comparison is outside the original plan. No replacement call was made.")
+            self._verify_comparison(run, comparison, by_sequence[comparison.sequence], answers)
+            if comparison.status == "completed":
+                completed.add(comparison.sequence)
+        return [item for item in items if item[0] not in completed]
+
     def _compare(self, identifier, item):
-        sequence, case, pair, judge_order = item
+        sequence, case, pair, order = item
         with self.session_factory() as db:
             run = db.get(AiRun, identifier)
-            comparison = AiComparison(run_id=identifier, sequence=sequence, input_id=str(case["id"]), input_text=case["input"],
-                model_a=pair[0], model_b=pair[1], status="pending", judgements=[], created_at=self.clock())
-            db.add(comparison)
-            db.commit()
+            answers = {(answer.input_id, answer.model_id): answer for answer in db.query(AiAnswer).filter(
+                AiAnswer.run_id == (run.source_run_id or run.id), AiAnswer.input_id == str(case["id"]), AiAnswer.model_id.in_(pair))}
+            comparison = db.query(AiComparison).filter_by(run_id=identifier, sequence=sequence).first()
+            if comparison is None:
+                comparison = AiComparison(run_id=identifier, sequence=sequence, input_id=str(case["id"]), input_text=case["input"],
+                    model_a=pair[0], model_b=pair[1], status="pending", judgements=[], created_at=self.clock())
+                db.add(comparison)
+                db.commit()
             try:
+                votes = self._verify_comparison(run, comparison, item, answers)
+                if comparison.status == "completed":
+                    return
                 for side, model in (("a", pair[0]), ("b", pair[1])):
-                    answer = db.query(AiAnswer).filter(AiAnswer.run_id == (run.source_run_id or run.id),
-                        AiAnswer.input_id == str(case["id"]), AiAnswer.model_id == model).one()
+                    answer = answers[(str(case["id"]), model)]
                     setattr(comparison, f"output_{side}", answer.output)
-                    setattr(comparison, f"usage_{side}", {**answer.usage, "answer_id": str(answer.id), "source_run_id": str(answer.run_id), "cached": True})
+                    setattr(comparison, f"usage_{side}", _cached_usage(answer))
                 db.commit()
-                votes = []
+                if max(len(comparison.output_a), len(comparison.output_b)) > _answer_character_limit(run):
+                    raise JudgeFormatError("A candidate answer exceeded the supported judging length. It was not silently truncated or ranked.")
+                payload = _judge_payload(run, case, comparison, order)
                 for judge in run.judge_model_ids:
-                    order = judge_order
-                    if max(len(comparison.output_a), len(comparison.output_b)) > _answer_character_limit(run):
-                        raise JudgeFormatError("A candidate answer exceeded the supported judging length. It was not silently truncated or ranked.")
-                    payload = {"input": case["input"], "response_a": getattr(comparison, "output_" + order[0]), "response_b": getattr(comparison, "output_" + order[1])}
-                    if run.reference_mode == "reference":
-                        payload["reference"] = case["reference"]
-                    output, usage = self._call(db, run, judge, run.judge_instructions, json.dumps(payload, ensure_ascii=False),
-                        GenerationSettings(**run.generation_settings["judges"]), kind="judge")
-                    try:
-                        verdict, reason = _judge_output(output)
-                    except JudgeFormatError:
-                        comparison.judgements = comparison.judgements + [dict(judge_model_id=judge, order=order, verdict=None,
-                            reason="Invalid judge response", raw_output=output[:4000], usage=usage, created_at=self.clock().isoformat())]
-                        db.commit()
-                        raise
-                    normalized = order[0] if verdict == "a" else order[1] if verdict == "b" else verdict
-                    votes.append(normalized)
-                    comparison.judgements = comparison.judgements + [dict(judge_model_id=judge, order=order, verdict=normalized,
-                        displayed_verdict=verdict, reason=reason, usage=usage, created_at=self.clock().isoformat())]
+                    if judge in votes:
+                        continue
+                    format_error = []
+                    def before_call():
+                        comparison.status = "calling"
+                        self._recount(db, identifier)
+                    def save_judgement(output, usage):
+                        entry = dict(judge_model_id=judge, order=order, usage=usage, created_at=self.clock().isoformat(),
+                                     request_sha256=_judge_request_hash(run, judge, payload),
+                                     output_sha256=hashlib.sha256(output.encode()).hexdigest())
+                        try:
+                            verdict, reason = _judge_output(output)
+                            normalized = order[0] if verdict == "a" else order[1] if verdict == "b" else verdict
+                            entry.update(verdict=normalized, displayed_verdict=verdict, reason=reason)
+                        except JudgeFormatError as error:
+                            entry.update(verdict=None, reason="Invalid judge response", raw_output=output)
+                            format_error.append(error)
+                        comparison.judgements = comparison.judgements + [entry]
+                        comparison.status = "pending"
+                    self._call(db, run, judge, run.judge_instructions, payload,
+                        GenerationSettings(**run.generation_settings["judges"]), kind="judge",
+                        before_call=before_call, save_completion=save_judgement)
+                    if format_error:
+                        raise format_error[0]
+                    votes = _saved_judge_votes(run, comparison, case, order)
+                with self._call_lock:
+                    comparison.result = _comparison_result([votes[judge] for judge in run.judge_model_ids])
+                    comparison.status, comparison.completed_at = "completed", self.clock()
+                    self._recount(db, identifier)
                     db.commit()
-                result = "both_worst" if all(vote == "both_worst" for vote in votes) else (
-                    "a" if votes.count("a") > votes.count("b") else "b" if votes.count("b") > votes.count("a") else "draw")
-                comparison.result, comparison.status, comparison.completed_at = result, "completed", self.clock()
-                db.query(AiRun).filter(AiRun.id == identifier).update({AiRun.completed_pairs: AiRun.completed_pairs + 1}, synchronize_session=False)
-                db.commit()
             except Exception as error:
                 self._abort(identifier, error)
-                comparison.status, comparison.error, comparison.completed_at = "failed", self._error_message(error), self.clock()
-                db.query(AiRun).filter(AiRun.id == identifier).update({AiRun.failed_pairs: AiRun.failed_pairs + 1}, synchronize_session=False)
-                db.commit()
+                db.rollback()
+                db.refresh(comparison)
+                if comparison.status != "completed":
+                    with self._call_lock:
+                        comparison.status = "uncertain" if comparison.status in ("calling", "uncertain") else "failed"
+                        message = self._error_message(error)
+                        if message not in (comparison.error or ""):
+                            comparison.error = ((comparison.error + "\n") if comparison.error else "") + message
+                        comparison.completed_at = self.clock()
+                        self._recount(db, identifier)
+                        db.commit()
                 raise
 
     @staticmethod
@@ -669,8 +901,11 @@ class AiVotingWorker:
             if run is None or run.status != "running":
                 return
             try:
+                pending = self._continued_plan(db, run)
+                self._recount(db, identifier)
+                db.commit()
                 self._prepare_answers(db, run)
-                self._parallel(identifier, list(plan(run)), lambda item: self._compare(identifier, item))
+                self._parallel(identifier, pending, lambda item: self._compare(identifier, item))
                 db.refresh(run)
                 run.status = "cancelled" if run.cancel_requested else "completed"
             except Exception as error:
@@ -678,9 +913,12 @@ class AiVotingWorker:
                 db.refresh(run)
                 run.status = "budget_exhausted" if isinstance(error, BudgetExhausted) else "cancelled" if isinstance(error, RunCancelled) else "failed"
                 run.error = self._error_message(error)
-                if not isinstance(error, (BudgetExhausted, RunCancelled, JudgeFormatError, PriceCeilingExceeded)):
+                if isinstance(error, ContinuationNeedsReview):
+                    db.query(AiComparison).filter_by(run_id=identifier, status="calling").update({AiComparison.status: "uncertain"})
+                if isinstance(error, ContinuationNeedsReview) or not isinstance(error, (BudgetExhausted, RunCancelled, JudgeFormatError, PriceCeilingExceeded)):
                     run.cost_complete = False
             run.completed_at = self.clock()
+            self._recount(db, identifier)
             db.commit()
         with self._call_lock:
             self._failure.pop(identifier, None)
@@ -699,6 +937,8 @@ class AiVotingWorker:
             for run in db.query(AiRun).filter(AiRun.status == "running", func.coalesce(AiRun.heartbeat_at, AiRun.started_at) < stale):
                 run.status, run.cost_complete, run.completed_at = "failed", False, self.clock()
                 run.error = "The worker stopped during this run. It was not retried because the last provider charge may be unknown."
+                db.query(AiComparison).filter_by(run_id=run.id, status="calling").update({AiComparison.status: "uncertain"})
+                self._recount(db, run.id)
             db.commit()
 
 

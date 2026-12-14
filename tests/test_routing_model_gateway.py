@@ -323,6 +323,8 @@ def test_an_openrouter_id_still_goes_to_openrouter_exactly_as_before():
         cost_usd=Decimal("0.000109"),
         served_model="openai/gpt-5-2025-08-07",
         provider="OpenAI",
+        finish_reason="stop",
+        generation_id="gen-1",
     )
 
 
