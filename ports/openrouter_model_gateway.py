@@ -22,7 +22,9 @@ OpenRouter's HTTP API; nothing in the test suite calls OpenRouter itself.
 
 import os
 import threading
+import math
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional
 
 import requests
@@ -141,7 +143,7 @@ class OpenRouterModelGateway:
                 self.completion_timeout,
                 request,
             )
-            return _completion(model_id, body)
+            return _completion(model_id, body, require_billing="provider" in payload)
 
         return call_with_deadline(OPENROUTER, model_id, self.completion_timeout, cancel, call)
 
@@ -152,7 +154,9 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
     reasoning: Dict[str, Any] = {"exclude": settings.exclude_reasoning}
     if settings.reasoning_effort is not None:
         reasoning["effort"] = settings.reasoning_effort
-    return {
+    if settings.reasoning_enabled is not None:
+        reasoning["enabled"] = settings.reasoning_enabled
+    payload = {
         "model": model_id,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "temperature": settings.temperature,
@@ -161,19 +165,65 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
         "usage": {"include": True},  # OpenRouter's usage accounting: tokens and cost
         "stream": True,  # so that closing the connection stops the generation
     }
+    routing = price_capped_routing(settings)
+    if routing is not None:
+        payload["provider"] = routing
+    return payload
 
 
-def _completion(model_id: str, body: Dict[str, Any]) -> Completion:
+def price_capped_routing(settings: GenerationSettings) -> Optional[Dict[str, Any]]:
+    """OpenRouter requires USD per million tokens, unlike our per-token prices.
+
+    A catalogue minimum is not a route guarantee. Explicit caps, zero fixed
+    request fees and no fallback prevent a more expensive route being selected.
+    Uncapped legacy requests retain their existing provider routing behavior.
+    """
+    raw = (settings.max_prompt_price, settings.max_completion_price)
+    if all(value is None for value in raw):
+        return None
+    values = []
+    for value in raw:
+        try:
+            if value is None or isinstance(value, bool):
+                raise ValueError()
+            amount = Decimal(str(value))
+            if not amount.is_finite() or amount < 0:
+                raise ValueError()
+            per_million = float(amount * 1000000)
+            if not math.isfinite(per_million) or (amount > 0 and per_million == 0):
+                raise ValueError()
+            values.append(per_million)
+        except (InvalidOperation, ValueError, OverflowError):
+            raise ModelGatewayError("Price ceilings require finite, nonnegative prompt and completion prices.") from None
+    return {"sort": "price", "allow_fallbacks": False,
+            "max_price": {"prompt": values[0], "completion": values[1], "request": 0}}
+
+
+def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = False) -> Completion:
     """The output and OpenRouter's usage accounting of a ``POST
     /chat/completions`` answer."""
     output = answer_output(OPENROUTER, model_id, body)
     usage = body.get("usage") or {}
+    if require_billing:
+        try:
+            if not isinstance(usage, dict):
+                raise ValueError()
+            value = usage.get("cost")
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise ValueError()
+            cost = Decimal(str(value))
+            if not cost.is_finite() or cost < 0:
+                raise ValueError()
+        except (InvalidOperation, ValueError):
+            raise ModelGatewayError("OpenRouter returned invalid billing information.") from None
+    else:
+        cost = price(usage, "cost")
     return Completion(
         output=output,
         usage=Usage(
             prompt_tokens=token_count(usage.get("prompt_tokens")),
             completion_tokens=token_count(usage.get("completion_tokens")),
-            cost_usd=price(usage, "cost"),
+            cost_usd=cost,
             served_model=str(body.get("model") or model_id),
             provider=str(body.get("provider") or ""),
         ),

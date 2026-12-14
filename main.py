@@ -13,6 +13,7 @@ import uvicorn
 
 from dotenv import load_dotenv
 import os
+from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 
 # Load environment variables BEFORE importing routers
@@ -128,20 +129,26 @@ def custom_openapi():
 app.openapi = custom_openapi
 
 
-# CORS configuration
-allowed_origins = os.getenv(
-    "ALLOWED_ORIGINS", 
-    "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
-)
-origins = [origin.strip() for origin in allowed_origins.split(",")]
+def cors_configuration(environ=None):
+    """Extend an existing deployment allow-list without replacing its values."""
+    environ = os.environ if environ is None else environ
+    original = environ.get("ALLOWED_ORIGINS",
+        "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173")
+    extra = [value.strip() for value in environ.get("ADDITIONAL_ALLOWED_ORIGINS", "").split(",") if value.strip()]
+    for origin in extra:
+        try:
+            parsed = urlsplit(origin)
+            if ("*" in origin or parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password):
+                raise ValueError()
+            parsed.port  # Validate an optional port without changing the origin.
+        except ValueError:
+            raise ValueError("ADDITIONAL_ALLOWED_ORIGINS must contain exact HTTP(S) origins without paths, credentials or wildcards.") from None
+    origins = list(dict.fromkeys([value.strip() for value in original.split(",") if value.strip()] + extra))
+    return dict(allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+app.add_middleware(CORSMiddleware, **cors_configuration())
 
 
 

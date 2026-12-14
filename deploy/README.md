@@ -81,6 +81,27 @@ files, databases, backups and uploaded case files are excluded from the Docker
 build context. The Dockerfile uses the same `setuptools<81` source-package build
 constraint as API CI; runtime dependencies come from `requirements.txt`.
 
+### Candidate generation settings
+
+`PLATFORM_AI_ANSWER_MAX_TOKENS` sets the candidate answer limit for newly
+prepared runs. Its default is `2048`; accepted values are integers from `256`
+through `16384`. Judge calls keep their separate 2,048-token limit. Increasing
+the candidate limit does not raise any monetary cap; request a new run estimate
+for the chosen settings before queueing work.
+
+`PLATFORM_AI_ANSWER_REASONING_OVERRIDES` defaults to `{}`. It is a JSON object
+keyed by exact candidate model ID. Each entry may contain only
+`reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or
+`null`) and/or boolean `reasoning_enabled`. An effort of `null` omits that
+parameter. Overrides apply only to candidates, and invalid fields or values
+fail validation before inference.
+
+The resolved settings are saved with the run and included in answer-reuse
+compatibility. Later environment changes do not alter a queued run or make
+answers produced with different settings interchangeable. See
+`docs/platform.md` for the saved settings, character limits and provider price
+controls; `deploy/backend.env.example` contains the default configuration.
+
 ### Worker processes and replicas
 
 Run one Uvicorn worker per process. The PostgreSQL-backed AI queue uses database
@@ -330,6 +351,17 @@ Use `ARENA_FRONTEND_CONTEXT`, `ARENA_FRONTEND_IMAGE` or `ARENA_WEB_PORT` when th
 operator's layout differs. Configure frontend HTTPS, Auth0 callback/web origins,
 and API `ALLOWED_ORIGINS` before switching public traffic. Deploy the backend
 with platform routes before this frontend.
+
+When the existing `ALLOWED_ORIGINS` value must remain intact, set
+`ADDITIONAL_ALLOWED_ORIGINS` to comma-separated exact origins, for example
+`https://buddhistai.org,https://www.buddhistai.org,https://evalai-frontend.onrender.com`.
+The API appends these values, removes duplicates and preserves existing entries.
+Use origins only, without trailing slashes, paths, credentials or wildcards.
+Restart or deploy the API after changing them. Verify both a GET request with
+the frontend's `Origin` header and an OPTIONS preflight requesting
+`authorization,content-type`; each allowed response must echo that exact origin
+in `Access-Control-Allow-Origin`. A successful direct API request without an
+origin header does not verify browser access.
 
 ## Validation limits and rollback
 
