@@ -2,9 +2,9 @@
 
 import datetime
 import uuid
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, ArenaChallengeType
 from ports.model_gateway import Completion
@@ -21,6 +21,77 @@ Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length
 MIN_STARTING_MODELS = 2
 """A Battle needs two different Arena Models, so a new Arena Challenge
 starts with at least this many in its Arena Model Pool."""
+
+
+CommitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+
+class SkillPin(BaseModel):
+    """A skill folder on GitHub pinned to one commit, as a skill preview
+    returns it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    owner: NonEmpty
+    repo: NonEmpty
+    path: str = Field("", description="The skill's folder in the repo; empty for the repo's root")
+    commit_sha: CommitSha = Field(..., description="The full commit SHA the skill is read at")
+    ref: Optional[str] = Field(None, description="The branch or tag the link named, for display only")
+
+
+class SkillPreviewRequest(BaseModel):
+    """A link to a skill on GitHub."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: NonEmpty = Field(
+        ...,
+        description="https://github.com/<owner>/<repo>, optionally followed by /tree/<branch>/<folder> or "
+        "/blob/<branch>/<folder>/SKILL.md",
+    )
+
+
+SkillFileRole = Literal["instructions", "reference", "script", "skipped"]
+
+
+class SkillFileRead(BaseModel):
+    """One file of a skill folder and what importing it does with it."""
+
+    path: str = Field(..., description="Relative to the skill's folder")
+    size: int
+    role: SkillFileRole = Field(
+        ...,
+        description="'instructions' (SKILL.md: the prompt), 'reference' (added to the prompt), 'script' "
+        "(kept, not run yet) or 'skipped' (see note)",
+    )
+    note: Optional[str] = None
+
+
+class SkillPreviewRead(BaseModel):
+    """What creating an Arena Challenge from this skill would use. Nothing
+    is stored."""
+
+    pin: SkillPin = Field(..., description="Send it back as ``skill`` to create the Arena Challenge")
+    url: str = Field(..., description="The skill's folder on GitHub at the pinned commit")
+    name: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
+    description: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
+    license: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
+    prompt: str = Field(..., description="The Arena Prompt it makes: SKILL.md, then its reference files")
+    files: List[SkillFileRead]
+
+
+class ArenaChallengeSkillRead(BaseModel):
+    """Where an Arena Challenge's Arena Prompt was imported from."""
+
+    url: str
+    owner: str
+    repo: str
+    path: str
+    ref: Optional[str] = None
+    commit_sha: str
+    name: Optional[str] = None
+    license: Optional[str] = None
+    files: List[SkillFileRead] = []
 
 
 class ArenaChallengeCreate(BaseModel):
@@ -44,7 +115,16 @@ class ArenaChallengeCreate(BaseModel):
         "question answering it may equal the source language",
     )
     # Not stripped: the Arena Prompt is given to the models exactly as written.
-    prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
+    prompt: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="The Arena Prompt: the system message of every Battle. Send it, or ``skill``, not both",
+    )
+    skill: Optional[SkillPin] = Field(
+        None,
+        description="A skill on GitHub to import the Arena Prompt from, as a skill preview returned it. "
+        "The server reads it again at the pinned commit. Send it, or ``prompt``, not both",
+    )
     description: Optional[Description] = Field(
         None,
         description=f"One short line for its Human Eval card, at most {DESCRIPTION_MAX_CHARACTERS} characters, "
@@ -68,6 +148,12 @@ class ArenaChallengeCreate(BaseModel):
         if len(distinct) < MIN_STARTING_MODELS:
             raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
         return distinct
+
+    @model_validator(mode="after")
+    def _a_prompt_or_a_skill(self) -> "ArenaChallengeCreate":
+        if (self.prompt is None) == (self.skill is None):
+            raise ValueError("Send a prompt or a skill to import it from, not both.")
+        return self
 
 
 class ArenaChallengeRename(BaseModel):
@@ -100,6 +186,11 @@ class ArenaChallengeRead(BaseModel):
     source_language: str
     target_language: str
     prompt: str
+    skill: Optional[ArenaChallengeSkillRead] = Field(
+        None,
+        validation_alias=AliasChoices("skill", "skill_source"),
+        description="Where the Arena Prompt was imported from; null for a prompt an admin wrote",
+    )
     description: Optional[str] = None
     status: ArenaChallengeStatus
     access: ArenaChallengeAccess
