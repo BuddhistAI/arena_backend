@@ -1,0 +1,305 @@
+# Contributor platform and study operations
+
+The `/platform` API adds discovery, contributor-owned evaluations, resources and
+support information around the existing Arena and scorer engines. Existing
+human battles, Elo updates, submissions, skill imports and Auth0 authentication
+remain authoritative. No demonstration scores or model recommendations are
+seeded.
+
+## Discovery and permissions
+
+`GET /platform/options` supplies tasks, input/output languages, flat context
+tags, method labels and operator AI limits. Both `GET /platform/evaluations` and
+`GET /platform/discovery` accept `q`, `task`, `input_language`, `output_language`,
+`method`, repeated `tag`, `limit`, and `offset`. Repeated tags use **AND** matching
+and preserve commas within a text title. Discovery defaults to evaluations that
+have an actual ranking. `mine=true` requires authentication.
+
+Every evaluation has independent `participant_access` and `result_visibility`
+(`public` or `team`). A draft is visible only to its owner or an administrator.
+Public scores do not expose a team's input texts, skill files, reference answers
+or detailed judging evidence. The same guards also cover the older Arena,
+benchmark, result and download routes. Team membership accepts an existing
+username or email; ambiguous case-folded usernames are rejected.
+
+The methods are `human` (**Human voting**), `ai` (**AI voting**) and `script`
+(**Script scoring**). Human and AI ratings never share votes. AI leaderboards use
+one completed run on the current dataset version; explicit historic run IDs can
+also show budget-stopped partial runs with their completion counts. Script rows
+refer to one fixed benchmark and scorer. Missing sample counts and costs remain
+null, rather than being presented as zero observations.
+
+Top-performing means the first actual row in that scoped ranking. Best value
+requires at least two models within 50 Elo of the leader, each with at least ten
+votes and ten separately generated, priced answers; it selects the lowest mean
+answer cost. Reusing an answer in multiple AI pairs does not create additional
+cost samples. Judging costs are excluded from model answer costs. Uploaded
+script predictions have no measured inference cost, so no best-value claim is
+made for them.
+
+## Studio workflow
+
+An authenticated contributor can `POST /platform/evaluations`, edit a draft with
+`PATCH /platform/evaluations/{id}`, then publish it through `POST /{id}/publish`.
+Voting needs instructions or a GitHub skill and at least two candidate models.
+Publishing pins imported skills and creates a real Arena challenge/model pool;
+it does not call inference. `GET /platform/models` exposes the configured model
+catalogue to contributors. Published task/languages/methods/model pool and
+instructions are immutable; a changed setup requires a new evaluation version.
+
+Script scoring uses `POST /{id}/benchmark` with multipart `inputs_file`,
+`ground_truth_file`, optional `media_archive_file`, `category_id`, `scorer_name`
+and JSON `scorer_params`. The existing scorer validation and dataset builder
+run before the benchmark is attached. All platform objects remain private at
+rest. Platform benchmarks are excluded from the legacy automatic public GitHub
+sync queue.
+
+`POST /{id}/contributions` accepts a UTF-8 JSONL/JSON/CSV/text file up to 2 MB
+(at most 1,000 cases per upload), or text. A case contains `id`, `input`, optional
+`reference`, optional flat `tags`, and optional private `metadata` (up to 32 KB).
+Voting inputs are bounded to 2,000 characters; provided voting references to
+32,000. Source document IDs, translation method, human-review status and similar
+provenance belong in `metadata`. Candidate prompts and `/dataset` input exports
+contain only input text or `id` plus `input`. Benchmark ZIP exports include only
+the legitimate `id`, `input`, `media` fields. References and provenance remain in
+the private dataset snapshot.
+
+Contributions start as pending. An owner/admin calls
+`POST /platform/contributions/{id}/review` with `decision: accepted|rejected` and
+a note. Acceptance creates an immutable dataset version. Duplicate IDs with
+changed contents are rejected. Script and reference-mode AI cases need reference
+answers before acceptance. Existing locked script benchmarks are never changed.
+`POST /{id}/next-version` creates an idempotent draft using the reviewed cases
+and, for script scoring, a new benchmark with the same scorer. Old files and
+scores stay attached to the old version.
+
+## AI run protocol
+
+Owners/admins submit `POST /platform/evaluations/{id}/runs`:
+
+```json
+{
+  "budget_usd": 5,
+  "max_pairs": 400,
+  "judge_model_ids": ["provider/verified-judge-id"],
+  "rubric": "Assess factual accuracy, source fidelity and justified nuance.",
+  "reference_mode": "blind",
+  "generate_all_answers": true,
+  "request_id": "a-unique-idempotent-request"
+}
+```
+
+The judge IDs above are placeholders. Select real offered models from the
+catalogue. Judges must be independent of the contestant pool. Runs support up
+to 20 candidates, three judges, 10,000 pairs and 2,000 unique candidate answers.
+`GET /platform/options` returns actual operator caps, including the monetary cap.
+
+`POST /{id}/run-estimate` accepts the same body and makes no inference calls. It
+returns unique/cached answer counts and conservative price/output-cap ceilings;
+these are planning bounds, not a predicted bill. Actual charges come from each
+provider response. The provider price snapshot is retained with the run.
+
+Each input/model answer is generated once and cached. For 15 candidates and 50
+questions, the balanced plan's first 400 pairs cover all 750 unique answers; a
+full round robin contains 5,250 pairs. `generate_all_answers=true` explicitly
+generates the full question-by-model set even for a smaller pair plan. Candidate
+and judge calls use temperature zero, a 2,048-token cap, low reasoning effort
+where supported and excluded reasoning text. Exact settings are snapshotted.
+
+To compare blind and reference-based judging, create two evaluations with the
+same questions/IDs, instructions, languages and candidate models. Run the first,
+then select it using `GET /{id}/reusable-runs` and submit the second with
+`source_run_id` and the source's exact `max_pairs` count. Both runs then use the
+same answer bytes and the same pair/display order. No replacement contestant
+calls are silently issued. Only reference-mode judge payloads contain human
+reference answers; contestants and blind judges never receive them.
+
+Audits retain input/prompt snapshots, model IDs and served provider/model IDs,
+generation settings, judge instructions, rubric/protocol versions, reference
+hashes, answer configuration/content hashes, randomized display order,
+verdicts/reasons, token usage, recorded charges, failures and timestamps.
+`GET /platform/runs/{id}` returns detailed evidence only to authorized material
+viewers. Public-score/private-material viewers receive aggregate progress/costs
+with `details_withheld=true`. `POST /platform/runs/{id}/cancel` stops admission of
+new calls and allows in-flight calls to finish so their outputs and charges can
+be recorded.
+
+The worker claims jobs with PostgreSQL row locking. It uses up to four concurrent
+calls by default, independent database sessions, bounded work admission and a
+shared per-run reservation for each conservative call quote. Pending quotes wait
+for in-flight charges to settle instead of spending the same remaining dollars.
+Provider failures are never automatically retried. Unknown billing sets
+`cost_complete=false`; the admission ledger conservatively reserves that run's
+full budget. Worker recovery repeatedly detects heartbeats older than six
+minutes and marks interrupted work failed. Candidate and judge charges are
+reported separately, including for cancelled/failed runs.
+
+### Operator settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ENABLE_BACKGROUND_WORKERS` | `true` | Start legacy and AI workers at API startup |
+| `ENABLE_AI_VOTING_WORKER` | `true` | Enable the AI queue worker when background workers are enabled |
+| `PLATFORM_AI_CONCURRENCY` | `4` | Concurrent calls per claimed run, between 1 and 8 |
+| `PLATFORM_AI_MAX_RUN_BUDGET_USD` | `10` | Run cap, never above the API maximum of 100 |
+| `PLATFORM_AI_MONTHLY_BUDGET_USD` | `100` | AI-run admission cap for the UTC calendar month |
+| `PLATFORM_AI_DAILY_BUDGET_USD` | `10` | UTC daily platform admission cap |
+| `PLATFORM_AI_USER_DAILY_BUDGET_USD` | `5` | UTC daily contributor admission cap |
+| `AUTO_CREATE_SCHEMA` | `true` | Compatibility startup behavior; use `false` with deployment migrations |
+
+Queued/running reservations remain counted across day/month boundaries. Finished
+spending is conservatively attributed to completion time; a cost-incomplete
+finished run reserves its full budget for that completion period. These caps
+govern AI voting runs, not the legacy human-battle account's external spending.
+Set provider-side spending limits as the final account-wide safeguard. The
+Support page's manually verified balance is a separate reported snapshot, never
+an assumption that a monthly commitment remains unspent.
+
+Run one Uvicorn process per API instance; `python main.py` now honors `PORT`
+(default 8000) with development reload disabled. PostgreSQL-backed AI claims
+and global budget admission support multiple API replicas. Legacy battle and
+submission jobs are enqueued to the request's process and their status is read
+from the shared database; those pending queues can still be lost on a process
+restart, and queue/cache monitoring is per process. One instance is simpler to
+operate, rather than an absolute requirement of the new AI worker. For an
+offline/test process set both `ENABLE_BACKGROUND_WORKERS=false` and
+`AUTO_CREATE_SCHEMA=false`. Instantiating `AiVotingWorker` and explicitly calling
+`drain()` uses the same implementation without starting an API server. SQLite is
+supported for isolated single-coordinator study execution and tests; production
+admission/claim concurrency uses PostgreSQL.
+
+## Migrations and real study transfer
+
+Existing deployments run `alembic upgrade head`; the new additive revision is
+`a7f1b3c5d9e2` after `e3c7a9f1b5d2`. It only adds platform tables and preserves
+legacy data. Historical earlier migrations assume a pre-existing legacy schema.
+For a genuinely empty new database, explicitly run:
+
+```sh
+python scripts/bootstrap_database.py --empty-database
+```
+
+This checks that **no tables exist**, creates the current schema and records its
+Alembic baseline in the same connection. It refuses an existing database rather
+than silently stamping it. It creates no accounts or evaluation records.
+
+To import curated question files as Studio drafts:
+
+```sh
+python scripts/import_platform_evaluations.py \
+  --owner-id EXISTING_ACCOUNT_ID --manifest study.json --cases questions.jsonl
+```
+
+The manifest contains a stable `study_id` and an `evaluations` array of normal
+evaluation-create bodies. `--accept-cases` explicitly records the named owner's
+review; otherwise cases stay pending. All evaluations remain drafts. Repeated
+identical imports are idempotent; changed content requires a new study ID.
+No Auth0 identity is fabricated and no inference is started.
+
+Actual runs executed in a private study database can be moved into the app
+without generating or judging again:
+
+```sh
+# DATABASE_URL selects the source database.
+python scripts/transfer_platform_study.py export \
+  --owner-id EXISTING_ACCOUNT_ID --evaluation-id EVALUATION_UUID --output study-evidence.json
+
+# DATABASE_URL now selects the migrated destination database.
+python scripts/transfer_platform_study.py import \
+  --owner-id EXISTING_ACCOUNT_ID --bundle study-evidence.json
+```
+
+The exporter follows parent/reference-run dependencies, preserves real record
+IDs, and writes a private file with a SHA-256 checksum. The bundle contains
+private questions, reference answers and audit material: keep it outside public
+source repositories. Import requires that same verified owner and any attributed
+team accounts already exist, runs atomically, does not overwrite existing rows,
+and is idempotent for an unchanged bundle. Shared model display names are left
+as configured in the destination. No model/provider call occurs. A checksum
+checks integrity, not external authentication; import only a trusted study
+bundle. Active jobs, script/skill storage dependencies and human arenas already
+containing votes require a separate migration and are refused.
+
+For an initial publication while a private study is active, export with the
+explicit `--metadata-only` flag. This transfers evaluation configuration and
+reviewed cases but **no runs, answers or results**; it never presents queued
+work as completed. A later full bundle adds actual finished evidence without
+replacing those records. The export command reports both `bundle_sha256`
+(the internal manifest integrity check) and `object_sha256` (the exact file
+bytes used by the deployment importer).
+
+### Optional private S3 deployment import
+
+An operator who can configure the service but cannot run a shell can opt into
+the same importer at application startup. Leave these variables absent for
+normal startup; the default performs no import or object-storage access:
+
+```env
+PLATFORM_STUDY_IMPORT_KEY=evalai/private/platform-study-imports/unique-study.json
+PLATFORM_STUDY_IMPORT_SHA256=EXACT_OBJECT_SHA256_FROM_EXPORT
+PLATFORM_STUDY_IMPORT_OWNER_ID=EXISTING_VERIFIED_ACCOUNT_ID
+```
+
+Use the existing configured S3 bucket/credentials and a private object within
+that dedicated prefix. The importer reads at most 128 MB, verifies the exact
+object digest and the bundle's internal checksum, requires existing attributed
+accounts and imports atomically under a PostgreSQL advisory lock before any
+worker starts. Replica startups are serialized and repeat imports are
+idempotent. A configured validation/import failure fails startup with a
+nonsensitive error. There is no public HTTP endpoint, arbitrary URL, command,
+SQL or model call. Remove the import variables after verifying the intended
+records; later imports use a new immutable object/hash.
+
+Deploy privacy-aware code to **all replicas with import disabled first**, then
+activate these variables in a subsequent deployment. An old replica during
+the initial rolling release still has the old public legacy routes and must
+not serve newly imported private evaluations.
+
+The existing native build command can retain `pip install -r requirements.txt`
+when the operator sets `PIP_BUILD_CONSTRAINT=deploy/build-constraints.txt`.
+This checked-in constraint supplies `setuptools<81` to isolated source builds,
+including the pinned pyewts package. It is a build setting, not a runtime
+dependency pin. The repository Dockerfile/CI pass the same build-constraint file.
+
+## Resources and support
+
+Resources include curated projects, tools, datasets and guides. Authenticated
+suggestions are pending until administrator review; accepted records appear in
+the public directory. Support pledges are stored intentions, not payments or
+credits. Only an administrator can set a timestamped verified funding snapshot;
+after its reset time, remaining/spent figures return to unknown until rechecked.
+The legacy diagnostic `/file-upload` route is administrator-only. Participant
+files use their purpose-specific validated endpoints.
+
+The `workflows` resource category supports self-contained community setups with
+no website URL. Its `workflow` object contains `task`, `input_language`,
+`output_language`, `model_ids` (up to 20), optional `prompt`, `skill_urls` (up to
+10), `steps` (1–20), optional `evaluation_id` and `notes`. Prompt/steps are stored
+as text; nothing is executed or imported automatically. Other categories still
+require a URL. Workflows follow the same pending/owner-only suggestion and
+administrator-review path, preserving optional license/contact/context tags.
+
+A related evaluation must have public results access before its workflow link
+can be published. Public resource reads return `evidence` with `has_results`
+based on actual ranking rows and `relationship: author_supplied_link`. A link
+does not verify that the shared setup matches that tested evaluation. If the
+evaluation later becomes private, the public link/evidence are removed from
+the resource response. Community workflows should be labelled shared, rather
+than independently verified.
+
+## Verification
+
+The repository's existing fake provider/storage/auth ports keep tests offline.
+Run the full suite against a disposable PostgreSQL database with a name that
+contains `test`; the harness resets its schema. The local service launcher can
+start PostgreSQL/Redis and the test child within one network namespace:
+
+```sh
+../.dev-runtime/bin/python scripts/dev_services.py --run .venv/bin/python -m pytest -q
+```
+
+Focused platform tests cover private legacy routes, real scorer/dataset
+integration, immutable versions, genuine no-data states, moderated resources,
+funding semantics, migration/import safety, reference isolation, exact cache
+reuse, budget races, in-flight cancellation and unknown billing. There are no
+paid model calls in this test suite.

@@ -11,5 +11,6 @@ from .arena_challenge_evaluator import ArenaChallengeEvaluator
 from .arena_question import ArenaQuestion
 from .battle import Battle
 from .rating import Rating
+from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot
 
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "Rating"]

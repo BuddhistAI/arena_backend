@@ -130,6 +130,8 @@ def read_visible_submission(db: Session, submission_id: uuid.UUID, *, viewer: Op
     submission = db.get(Submission, submission_id)
     if submission is None:
         raise SubmissionNotFound(submission_id)
+    from service.platform_access import guard_submission
+    guard_submission(db, submission, viewer, materials=True)
     if not submission.is_live:
         raise SubmissionGone(submission_id)
     if submission.status != SubmissionStatus.COMPLETED and not _may_see_unscored(viewer, submission):

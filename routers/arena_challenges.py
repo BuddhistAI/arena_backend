@@ -32,6 +32,7 @@ from schemas.arena_challenges import (
     TryPromptRead,
 )
 from service import arena_challenges, arena_evaluators, arena_model_pool, arena_skills
+from service import platform_access
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 
@@ -43,10 +44,12 @@ NOT_FOUND = {404: {"description": "No Arena Challenge has this id."}}
 def arena_challenge_or_404(
     db: db_dependency,
     arena_challenge_id: uuid.UUID = Path(..., description="The Arena Challenge's id"),
+    user: Optional[User] = Depends(get_optional_user),
 ) -> ArenaChallenge:
     arena_challenge = arena_challenges.get(db, arena_challenge_id)
     if arena_challenge is None:
         raise arena_challenges.ArenaChallengeNotFound()
+    platform_access.guard_arena(db, arena_challenge_id, user)
     return arena_challenge
 
 
@@ -58,12 +61,20 @@ def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_
     ``evaluators`` one unless they are one of its Arena Evaluators or an
     admin)."""
     evaluator_of = arena_evaluators.evaluating(db, user)
-    return [
-        ArenaChallengeRead.model_validate(arena_challenge).model_copy(
-            update={"can_battle": arena_evaluators.may_battle_in(arena_challenge, user, evaluator_of)}
-        )
-        for arena_challenge in arena_challenges.list_all(db)
-    ]
+    result = []
+    for arena_challenge in arena_challenges.list_all(db):
+        evaluation = platform_access.for_arena(db, arena_challenge.id)
+        if evaluation is not None and not platform_access.visible(db, evaluation, user):
+            continue
+        changes = {"can_battle": arena_evaluators.may_battle_in(arena_challenge, user, evaluator_of)}
+        if evaluation is not None:
+            changes["can_battle"] = changes["can_battle"] and "human" in evaluation.methods and platform_access.participates(db, evaluation, user)
+            if not platform_access.results_visible(db, evaluation, user):
+                changes["battle_count"] = 0
+            if not platform_access.materials_visible(db, evaluation, user):
+                changes.update(prompt="", skill=None)
+        result.append(ArenaChallengeRead.model_validate(arena_challenge).model_copy(update=changes))
+    return result
 
 
 SKILL_REFUSALS = {

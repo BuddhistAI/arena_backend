@@ -118,9 +118,13 @@ class SyncWorker:
             db.close()
 
     def _pending_ids(self, db: Session, respect_backoff: bool) -> List:
+        from models.platform import Evaluation
         rows = (
             db.query(Challenge.id, Challenge.sync_attempts, Challenge.updated_at)
             .filter(Challenge.sync_status == SyncStatus.PENDING)
+            # Studio files are private at rest and downloaded through access-
+            # checked routes. Never turn a team dataset into a public repo.
+            .filter(~db.query(Evaluation.id).filter(Evaluation.benchmark_id == Challenge.id).exists())
             .order_by(Challenge.updated_at)
             .all()
         )

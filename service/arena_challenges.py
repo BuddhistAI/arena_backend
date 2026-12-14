@@ -8,6 +8,7 @@ languages never change (ADR 0002): nothing here writes them after ``create``.
 
 import datetime
 import uuid
+import sqlite3
 from typing import Callable, List, Optional
 
 from psycopg2.errors import ForeignKeyViolation
@@ -50,6 +51,7 @@ def create(
     now: datetime.datetime,
     skill: Optional[ImportedSkill] = None,
     storage: Optional[ObjectStorage] = None,
+    commit: bool = True,
 ) -> ArenaChallenge:
     """Store a new Arena Challenge, Live at once, with its starting models as
     its Arena Model Pool, so Battles can start in it straight away.
@@ -99,7 +101,10 @@ def create(
         db.add(arena_challenge)
         db.flush()
         arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except Exception:
         db.rollback()
         if snapshot_key is not None:
@@ -195,7 +200,9 @@ def delete(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if isinstance(exc.orig, ForeignKeyViolation):
+        if isinstance(exc.orig, ForeignKeyViolation) or (
+            isinstance(exc.orig, sqlite3.IntegrityError) and getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+        ):
             raise HasBattles() from exc
         raise
     if snapshot_key and storage is not None:

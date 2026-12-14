@@ -61,7 +61,10 @@ def check_daily_limit(db: Session, challenge: Challenge, user: User, now: dateti
 def _lock_user_on_challenge(db: Session, challenge: Challenge, user: User) -> None:
     """Wait for, then hold until the transaction ends, the user's Postgres
     advisory lock on the Challenge."""
-    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(user.id), func.hashtext(str(challenge.id)))))
+    if db.bind.dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtext(user.id), func.hashtext(str(challenge.id)))))
+    # SQLite is supported only for offline, single-writer development. Its
+    # tests explicitly exclude PostgreSQL concurrency guarantees.
 
 
 def _stored_since(db: Session, challenge: Challenge, user: User, since: datetime.datetime) -> int:

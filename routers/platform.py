@@ -1,0 +1,334 @@
+"""Find AI, Evaluate AI, Studio, Resources and Support API.
+
+These routes add user-owned orchestration and discovery around the existing
+engines. An uploaded file, AI run or funding pledge is never reported as a
+completed result before that action actually completes.
+"""
+import json
+import uuid
+from typing import Annotated, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from sqlalchemy.orm import Session
+
+from auth import authenticate, get_optional_user, require_signed_in_admin
+from database import get_db
+from models import ArenaChallenge, Submission, User
+from models.platform import AiRun, CaseContribution, DatasetVersion, ResourceSuggestion
+from models.user import ADMIN_ROLE
+from ports.clock import Clock, get_clock
+from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gateway, get_model_gateway_lazily
+from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
+from ports.skill_source import SkillSource, get_skill_source
+from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, Review
+from service import arena_model_pool, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
+from service.challenge_data import media_archive_size_limit
+from service.submission_download import DownloadNotFound, presigned_download_url
+from routers.arena_challenges import SKILL_ERRORS, _skill_failed
+
+router = APIRouter(prefix="/platform", tags=["platform"])
+DB = Annotated[Session, Depends(get_db)]
+Viewer = Annotated[Optional[User], Depends(get_optional_user)]
+Actor = Annotated[User, Depends(authenticate)]
+Admin = Annotated[User, Depends(require_signed_in_admin)]
+Now = Annotated[Clock, Depends(get_clock)]
+
+
+def _provider_error(exc):
+    # Provider error strings can contain URLs/headers. Keep the public error
+    # concrete without serializing transport details.
+    if isinstance(exc, arena_model_pool.ModelNotOffered):
+        return HTTPException(422, "One or more selected model ids are not offered as text models by the configured providers.")
+    return HTTPException(502, "The configured inference provider could not complete this request. Try again later.")
+
+
+@router.get("/options")
+def filter_options(db: DB, user: Viewer):
+    return {**catalogue.options(db, user), "ai_limits": ai.limits()}
+
+
+def filters(q: Optional[str] = Query(None, max_length=300), input_language: Optional[str] = Query(None, max_length=40),
+            output_language: Optional[str] = Query(None, max_length=40), tags: Optional[str] = Query(None, max_length=3000),
+            tag: Optional[list[str]] = Query(None), task: Optional[str] = Query(None, max_length=80),
+            method: Optional[str] = Query(None, pattern="^(human|ai|script)$"), mine: bool = False,
+            limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
+    if tag and (len(tag) > 30 or any(len(value) > 80 for value in tag)):
+        raise HTTPException(422, "Choose at most 30 context tags of 80 characters each.")
+    return dict(q=q, input_language=input_language, output_language=output_language, tags=tag if tag is not None else tags,
+                task=task, method=method, mine=mine, limit=limit, offset=offset)
+
+
+@router.get("/evaluations")
+def evaluation_list(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_only: bool = False):
+    return catalogue.list_evaluations(db, user, **selection, ranked_only=ranked_only)
+
+
+@router.get("/discovery")
+def discovery(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_only: bool = True):
+    return catalogue.list_evaluations(db, user, **selection, ranked_only=ranked_only)
+
+
+@router.get("/models", response_model=OpenRouterListRead)
+def models(_user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+    try:
+        offered = arena_model_pool.offered_models(gateway)
+    except ModelGatewayError as exc:
+        raise _provider_error(exc) from None
+    return OpenRouterListRead(models=[OpenRouterModelRead.from_model(model) for model in offered])
+
+
+@router.post("/evaluations", status_code=201)
+def create_evaluation(body: EvaluationCreate, db: DB, user: Actor, clock: Now):
+    row = evaluations.create(db, body, user, clock())
+    return catalogue.describe(db, row, user, detail=True)
+
+
+@router.get("/evaluations/{evaluation_id}")
+def read_evaluation(evaluation_id: str, db: DB, user: Viewer, method: Optional[str] = Query(None, pattern="^(human|ai|script)$")):
+    return catalogue.describe(db, catalogue.lookup(db, evaluation_id, user), user, detail=True, method=method)
+
+
+@router.patch("/evaluations/{evaluation_id}")
+def update_evaluation(evaluation_id: str, body: EvaluationPatch, db: DB, user: Actor, clock: Now):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    row = evaluations.patch(db, row, body, user, clock())
+    return catalogue.describe(db, row, user, detail=True)
+
+
+@router.post("/evaluations/{evaluation_id}/publish")
+def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now,
+        gateway_factory=Depends(get_model_gateway_lazily), source: SkillSource = Depends(get_skill_source), storage_factory=Depends(get_object_storage_lazily)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    try:
+        gateway = gateway_factory() if set(row.methods) & {"human", "ai"} else None
+        row = evaluations.publish(db, row, user, clock(), gateway, source, storage_factory)
+    except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
+        raise _provider_error(exc) from None
+    except SKILL_ERRORS as exc:
+        raise _skill_failed(exc) from None
+    return catalogue.describe(db, row, user, detail=True)
+
+
+@router.get("/evaluations/{evaluation_id}/leaderboard")
+def leaderboard(evaluation_id: str, db: DB, user: Viewer, method: str = Query("human", pattern="^(human|ai|script)$"), run_id: Optional[str] = None):
+    return catalogue.ranking(db, catalogue.lookup(db, evaluation_id, user), user, method, run_id=run_id)
+
+
+@router.get("/evaluations/{evaluation_id}/download-link")
+def download_link(evaluation_id: str, submission_id: uuid.UUID, db: DB, user: Viewer, storage: ObjectStorage = Depends(get_object_storage)):
+    row = catalogue.lookup(db, evaluation_id, user)
+    access.guard(db, row, user, results=True)
+    access.guard(db, row, user, materials=True)
+    submission = db.get(Submission, submission_id)
+    if submission is None or submission.challenge_id != row.benchmark_id:
+        raise HTTPException(404, "This evaluation has no such submission.")
+    try:
+        return {"url": presigned_download_url(db, storage, submission_id)}
+    except DownloadNotFound:
+        raise HTTPException(404, "No downloadable artifact exists for this submission.") from None
+
+
+@router.get("/evaluations/{evaluation_id}/skill-download-link")
+def skill_download_link(evaluation_id: str, db: DB, user: Viewer, storage: ObjectStorage = Depends(get_object_storage)):
+    row = catalogue.lookup(db, evaluation_id, user)
+    access.guard(db, row, user, results=True)
+    access.guard(db, row, user, materials=True)
+    arena = db.get(ArenaChallenge, row.arena_id) if row.arena_id else None
+    key = ((arena.skill_source or {}) if arena else {}).get("snapshot_key")
+    if not key:
+        raise HTTPException(404, "This evaluation has no imported skill snapshot.")
+    return {"url": storage.presigned_download_url(key, expires_in_seconds=300, file_name="evaluated-skill.zip")}
+
+
+@router.get("/evaluations/{evaluation_id}/members")
+def list_members(evaluation_id: str, db: DB, user: Actor):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    return {"items": evaluations.members(db, row)}
+
+
+@router.post("/evaluations/{evaluation_id}/members", status_code=201)
+def add_member(evaluation_id: str, body: MemberAdd, db: DB, user: Actor, clock: Now):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    return {"items": evaluations.add_member(db, row, body, user, clock())}
+
+
+@router.delete("/evaluations/{evaluation_id}/members/{user_id:path}", status_code=204)
+def remove_member(evaluation_id: str, user_id: str, db: DB, user: Actor):
+    evaluations.remove_member(db, catalogue.lookup(db, evaluation_id, user, manage=True), user_id)
+    return Response(status_code=204)
+
+
+@router.post("/evaluations/{evaluation_id}/benchmark", status_code=201)
+def configure_benchmark(evaluation_id: str, db: DB, user: Actor, clock: Now,
+        category_id: uuid.UUID = Form(...), scorer_name: str = Form(...), scorer_params: str = Form("{}"),
+        inputs_file: UploadFile = File(...), ground_truth_file: UploadFile = File(...), media_archive_file: Optional[UploadFile] = File(None),
+        storage: ObjectStorage = Depends(get_object_storage), max_media_bytes: int = Depends(media_archive_size_limit)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    row = evaluations.configure_benchmark(db, row, user, clock(), storage, category_id=category_id,
+        scorer_name=scorer_name, scorer_params=scorer_params,
+        inputs=inputs_file.file.read(10 * 1024 * 1024 + 1), ground_truth=ground_truth_file.file.read(10 * 1024 * 1024 + 1),
+        media_archive=media_archive_file.file if media_archive_file else None, max_media_bytes=max_media_bytes)
+    return catalogue.describe(db, row, user, detail=True)
+
+
+@router.get("/evaluations/{evaluation_id}/contributions")
+def contributions(evaluation_id: str, db: DB, user: Actor):
+    row = catalogue.lookup(db, evaluation_id, user)
+    query = db.query(CaseContribution).filter(CaseContribution.evaluation_id == row.id)
+    if not access.manages(row, user):
+        query = query.filter(CaseContribution.user_id == user.id)
+    return {"items": [evaluations.contribution_read(item) for item in query.order_by(CaseContribution.created_at.desc())]}
+
+
+@router.post("/evaluations/{evaluation_id}/contributions", status_code=201)
+def contribute(evaluation_id: str, db: DB, user: Actor, clock: Now, file: Optional[UploadFile] = File(None), text: Optional[str] = Form(None), note: str = Form("", max_length=3000)):
+    if (file is None) == (text is None):
+        raise HTTPException(422, "Upload a file or paste test cases, not both.")
+    row = catalogue.lookup(db, evaluation_id, user)
+    content = file.file.read(evaluations.MAX_CONTRIBUTION_BYTES + 1) if file else text.encode()
+    result = evaluations.contribute(db, row, content, file.filename if file else None, note, user, clock())
+    return evaluations.contribution_read(result)
+
+
+@router.post("/contributions/{contribution_id}/review")
+def review_contribution(contribution_id: uuid.UUID, body: Review, db: DB, user: Actor, clock: Now, storage_factory=Depends(get_object_storage_lazily)):
+    row = db.get(CaseContribution, contribution_id)
+    if row is None:
+        raise HTTPException(404, "Contribution not found.")
+    return evaluations.contribution_read(evaluations.review_contribution(db, row, body, user, clock(), storage_factory))
+
+
+@router.get("/evaluations/{evaluation_id}/versions")
+def versions(evaluation_id: str, db: DB, user: Actor):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    return {"items": [{"version": item.version, "case_count": len(item.cases), "created_at": item.created_at} for item in db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == row.id).order_by(DatasetVersion.version.desc())]}
+
+
+@router.get("/evaluations/{evaluation_id}/dataset")
+def download_dataset(evaluation_id: str, db: DB, user: Viewer, version: Optional[int] = Query(None, ge=1)):
+    row = catalogue.lookup(db, evaluation_id, user)
+    if not access.manages(row, user):
+        access.guard(db, row, user, participation=True)
+    item = evaluations.dataset(db, row, version)
+    if item is None:
+        raise HTTPException(404, "No accepted dataset version exists yet.")
+    # Reference answers never leave through a participant download.
+    content = "".join(json.dumps({"id": case["id"], "input": case["input"]}, ensure_ascii=False) + "\n" for case in item.cases)
+    return Response(content, media_type="application/x-ndjson", headers={"Content-Disposition": f'attachment; filename="evaluation-inputs-v{item.version}.jsonl"'})
+
+
+@router.post("/evaluations/{evaluation_id}/next-version", status_code=201)
+def next_evaluation_version(evaluation_id: str, db: DB, user: Actor, clock: Now, storage_factory=Depends(get_object_storage_lazily)):
+    original = catalogue.lookup(db, evaluation_id, user, manage=True)
+    row = evaluations.next_version(db, original, user, clock(), storage_factory)
+    return catalogue.describe(db, row, user, detail=True)
+
+
+@router.post("/evaluations/{evaluation_id}/runs", status_code=202)
+def queue_run(evaluation_id: str, body: AiRunCreate, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    try:
+        run = ai.queue(db, row, body, user, clock(), gateway)
+    except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
+        raise _provider_error(exc) from None
+    return ai.read_run(db, run)
+
+
+@router.post("/evaluations/{evaluation_id}/run-estimate")
+def estimate_run(evaluation_id: str, body: AiRunCreate, db: DB, user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    try:
+        return ai.estimate(db, row, body, user, gateway)
+    except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
+        raise _provider_error(exc) from None
+
+
+@router.get("/evaluations/{evaluation_id}/reusable-runs")
+def reusable_runs(evaluation_id: str, db: DB, user: Actor):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    return ai.reusable_runs(db, row, user)
+
+
+@router.get("/evaluations/{evaluation_id}/runs")
+def runs(evaluation_id: str, db: DB, user: Viewer):
+    row = catalogue.lookup(db, evaluation_id, user)
+    access.guard(db, row, user, results=True)
+    items = db.query(AiRun).filter(AiRun.evaluation_id == row.id).order_by(AiRun.created_at.desc()).limit(100)
+    can_read_materials = access.materials_visible(db, row, user)
+    results = [ai.read_run(db, run) for run in items]
+    if not can_read_materials:
+        for item in results:
+            item.update(rubric=None, details_withheld=True)
+    return {"items": results}
+
+
+@router.get("/runs/{run_id}")
+def run_detail(run_id: uuid.UUID, db: DB, user: Viewer):
+    run = db.get(AiRun, run_id)
+    if run is None:
+        raise HTTPException(404, "AI run not found.")
+    row = catalogue.lookup(db, str(run.evaluation_id), user)
+    access.guard(db, row, user, results=True)
+    can_read_materials = access.materials_visible(db, row, user)
+    result = ai.read_run(db, run, detail=can_read_materials)
+    result["details_withheld"] = not can_read_materials
+    if not can_read_materials:
+        result.update(rubric=None, comparisons=[])
+    return result
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    run = db.get(AiRun, run_id, with_for_update=True)
+    if run is None:
+        raise HTTPException(404, "AI run not found.")
+    catalogue.lookup(db, str(run.evaluation_id), user, manage=True)
+    if run.status not in ("queued", "running"):
+        raise HTTPException(409, "This run has already finished.")
+    run.cancel_requested = True
+    if run.status == "queued":
+        run.status, run.completed_at = "cancelled", clock()
+    db.commit()
+    return ai.read_run(db, run)
+
+
+@router.get("/resources")
+def resources(db: DB, category: Optional[str] = None, q: Optional[str] = Query(None, max_length=300), language: Optional[str] = None, tag: Optional[str] = None):
+    return community.resources(db, category, q, language, tag)
+
+
+@router.get("/resources/suggestions")
+def suggestions(db: DB, user: Actor, mine: bool = True):
+    query = db.query(ResourceSuggestion)
+    if mine or user.role != ADMIN_ROLE:
+        query = query.filter(ResourceSuggestion.user_id == user.id)
+    return {"items": [community.resource_read(row, review=True, db=db) for row in query.order_by(ResourceSuggestion.created_at.desc()).limit(200)]}
+
+
+@router.post("/resources/suggestions", status_code=201)
+def suggest_resource(body: ResourceCreate, db: DB, user: Actor, clock: Now):
+    return community.suggest(db, body, user, clock())
+
+
+@router.patch("/resources/suggestions/{suggestion_id}")
+def review_resource(suggestion_id: uuid.UUID, body: Review, db: DB, admin: Admin, clock: Now):
+    row = db.get(ResourceSuggestion, suggestion_id)
+    if row is None:
+        raise HTTPException(404, "Suggestion not found.")
+    return community.review_resource(db, row, body, admin, clock())
+
+
+@router.get("/support")
+def support(db: DB, clock: Now):
+    return community.support(db, clock())
+
+
+@router.post("/support/pledges", status_code=201)
+def pledge(body: PledgeCreate, db: DB, user: Actor, clock: Now):
+    return community.pledge(db, body, user, clock())
+
+
+@router.put("/support/budget")
+def update_budget(body: BudgetUpdate, db: DB, admin: Admin, clock: Now):
+    return community.record_budget(db, body, admin, clock())

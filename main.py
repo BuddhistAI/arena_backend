@@ -39,6 +39,7 @@ from routers import arena_questions
 from routers import battles
 from routers import battle_oversight
 from routers import arena_leaderboard
+from routers import platform
 from ports.model_gateway import NOT_CONFIGURED, ModelGatewayNotConfigured
 from service.arena_challenges import ArenaChallengeNotFound
 
@@ -68,10 +69,18 @@ app = FastAPI(
 @app.on_event("startup")
 async def startup_event():
     """Initialize submission processing system when FastAPI starts"""
+    if os.getenv("AUTO_CREATE_SCHEMA", "true").lower() == "true":
+        create_table()
+    from service.platform_bootstrap import run_configured_study_import
+    run_configured_study_import()
+    if os.getenv("ENABLE_BACKGROUND_WORKERS", "true").lower() != "true":
+        return
     start_cache_cleanup()  # Start cache cleanup task
     start_submission_workers()  # Start worker threads
     start_sync_worker()  # Publish pending Challenges to their repos
     start_battle_workers()  # Sweep stuck Battles; generate started ones (needs an inference provider's key)
+    from service.platform_ai import start_ai_voting_worker
+    start_ai_voting_worker()
     
 
 def custom_openapi():
@@ -119,8 +128,6 @@ def custom_openapi():
 app.openapi = custom_openapi
 
 
-create_table()
-
 # CORS configuration
 allowed_origins = os.getenv(
     "ALLOWED_ORIGINS", 
@@ -130,7 +137,7 @@ origins = [origin.strip() for origin in allowed_origins.split(",")]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -169,6 +176,7 @@ app.include_router(arena_questions.router)
 app.include_router(battles.router)
 app.include_router(battle_oversight.router)
 app.include_router(arena_leaderboard.router)
+app.include_router(platform.router)
 
 
 @app.exception_handler(ArenaChallengeNotFound)
@@ -183,11 +191,20 @@ async def model_gateway_not_configured(request: Request, exc: ModelGatewayNotCon
     return JSONResponse(status_code=503, content={"detail": f"The Arena cannot reach models: {NOT_CONFIGURED}."})
 
 
-if __name__ == "__main__":
+def run_server():
+    """Native-host entry point; development reload is an explicit CLI choice."""
+    port = int(os.getenv("PORT", "8000"))
+    if not 1 <= port <= 65535:
+        raise ValueError("PORT must be between 1 and 65535.")
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
-        port=8000,
-        reload=True,
+        port=port,
+        reload=False,
+        workers=1,
         log_level="info"
     )
+
+
+if __name__ == "__main__":
+    run_server()

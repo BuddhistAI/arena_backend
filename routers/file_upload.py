@@ -1,15 +1,17 @@
-from fastapi import APIRouter, File, UploadFile, HTTPException
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from fastapi.responses import JSONResponse
 from CRUD.upload_file_to_s3 import simple_upload_to_s3
+from auth import require_signed_in_admin
+from models import User
 import uuid
 
 router = APIRouter(prefix="/file-upload", tags=["file-upload"])
 
 @router.post("")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(file: UploadFile = File(...), _admin: User = Depends(require_signed_in_admin)):
     """
-    Simple file upload to S3 without validation.
-    This endpoint is for testing and general file uploads - no content validation is performed.
+    Administrator-only diagnostic upload. Participant uploads use the validated
+    benchmark, contribution or submission endpoints.
     """
     try:
         # Generate a unique filename to avoid conflicts
@@ -40,5 +42,5 @@ async def upload_file(file: UploadFile = File(...)):
     except HTTPException:
         # Re-raise HTTP exceptions as-is
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"An error occurred: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="The diagnostic upload failed.") from None

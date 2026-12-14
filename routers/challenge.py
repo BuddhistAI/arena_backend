@@ -11,7 +11,8 @@ from database import get_db
 from schemas.challenge import ChallengeAdminRead, ChallengeRead, ChallengeWithCategoryRead
 from uuid import UUID
 from sqlalchemy.orm import joinedload
-from auth import require_admin
+from auth import require_admin, get_optional_user
+from service import platform_access
 import io
 import json
 import logging
@@ -70,11 +71,11 @@ def _challenge_or_404(db: Session, challenge_id: UUID) -> Challenge:
 # for listing all challenges
 
 @router.get("/list", response_model=List[ChallengeWithCategoryRead])
-async def list_challenges_with_category(db: db_dependency):
+async def list_challenges_with_category(db: db_dependency, user: Optional[User] = Depends(get_optional_user)):
     try:
         # Eager load the category relationship
         challenges = _live_challenges(db).options(joinedload(Challenge.category)).all()
-        return challenges
+        return [challenge for challenge in challenges if (evaluation := platform_access.for_benchmark(db, challenge.id)) is None or platform_access.visible(db, evaluation, user)]
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -115,7 +116,8 @@ def admin_get_challenge(
 # for getting a specific challenge
 
 @router.get("/{challenge_id}", response_model=ChallengeRead)
-async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., description="This is the ID of the challenge")):
+async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., description="This is the ID of the challenge"), user: Optional[User] = Depends(get_optional_user)):
+    platform_access.guard_benchmark(db, challenge_id, user)
     return _live_challenge_or_404(db, challenge_id)
 
 
@@ -127,6 +129,7 @@ async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., descri
 )
 def download_challenge_dataset(
     db: db_dependency,
+    user: Optional[User] = Depends(get_optional_user),
     storage: ObjectStorage = Depends(get_object_storage),
     challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
 ) -> RedirectResponse:
@@ -137,6 +140,7 @@ def download_challenge_dataset(
     and submit. Never the Ground Truth. Redirects to a short-lived storage URL.
     """
     challenge = _live_challenge_or_404(db, challenge_id)
+    platform_access.guard_benchmark(db, challenge_id, user, materials=True)
     try:
         return RedirectResponse(presigned_dataset_url(storage, challenge))
     except NoDataset:
@@ -392,6 +396,8 @@ def update_challenge(
     re-publishes the repo.
     """
     challenge = _live_challenge_or_404(db, challenge_id)
+    if platform_access.for_benchmark(db, challenge_id) is not None:
+        raise HTTPException(409, "Manage this evaluation in Studio; create a new benchmark version to change its files or scorer.")
 
     requested_changes = {
         name: value
@@ -574,6 +580,8 @@ def resync_challenge(
     deleted Challenge it retries archiving the repo instead.
     """
     challenge = _challenge_or_404(db, challenge_id)
+    if platform_access.for_benchmark(db, challenge_id) is not None:
+        raise HTTPException(409, "Studio benchmark files stay behind evaluation access controls and are not published to a public repository.")
     challenge.queue_sync()
     db.commit()
     db.refresh(challenge)
