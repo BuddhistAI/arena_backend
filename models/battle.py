@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     Numeric,
     PrimaryKeyConstraint,
     String,
@@ -115,6 +116,9 @@ class Battle(Base):
     source_text = Column(String, nullable=True)
     model_a = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_a"), nullable=False)
     model_b = Column(String, ForeignKey("arena_model.id", name="fk_battle_model_b"), nullable=False)
+    # Effective per-side generation settings at start; null on legacy rows.
+    # Admin audit only: never exposed while a human vote is blind.
+    generation_settings = Column(JSON, nullable=True)
     output_a = Column(String, nullable=True)
     output_b = Column(String, nullable=True)
     # Each output translated into the source text's language (one translation

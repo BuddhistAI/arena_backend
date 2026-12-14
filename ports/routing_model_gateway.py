@@ -25,6 +25,7 @@ import threading
 from typing import Any, List, Mapping, Optional, Sequence, Set, Union
 
 from ports.model_gateway import (
+    COMPLETION_TIMEOUT_SECONDS,
     Completion,
     GatewayModel,
     NOT_CONFIGURED,
@@ -39,6 +40,7 @@ from ports.openrouter_model_gateway import OpenRouterModelGateway
 from ports.provider_config import (
     VARIABLE,
     ProviderConfig,
+    ProviderConfigError,
     check_against_openrouter,
     openrouter_collisions,
     parse_provider_config,
@@ -46,6 +48,17 @@ from ports.provider_config import (
 from ports.streamed_chat_model_gateway import StreamedChatModelGateway
 
 logger = logging.getLogger(__name__)
+
+
+def _completion_timeout(environ: Mapping[str, str]) -> int:
+    """An operator deadline below the existing AI/human stale-job thresholds."""
+    try:
+        seconds = int(environ.get("ARENA_COMPLETION_TIMEOUT_SECONDS", str(COMPLETION_TIMEOUT_SECONDS)))
+        if not 30 <= seconds <= 300:
+            raise ValueError()
+        return seconds
+    except (ValueError, TypeError):
+        raise ProviderConfigError("ARENA_COMPLETION_TIMEOUT_SECONDS must be an integer between 30 and 300.") from None
 
 
 class KeylessProvider:
@@ -102,9 +115,13 @@ class RoutingModelGateway:
 
         Raises:
             ModelGatewayNotConfigured: No inference provider has a key.
-            ProviderConfigError: ``ARENA_MODEL_PROVIDERS`` is malformed.
+            ProviderConfigError: Provider configuration or completion timeout is malformed.
         """
         environ = os.environ if environ is None else environ
+        if "completion_timeout" not in options:
+            # Explicit constructor options remain available to deterministic
+            # tests; the production factory uses this bounded operator setting.
+            options["completion_timeout"] = _completion_timeout(environ)
         providers = parse_provider_config(environ.get(VARIABLE) or "")
         try:
             openrouter: Union[ModelGateway, KeylessProvider] = OpenRouterModelGateway.from_env(environ, **options)

@@ -43,6 +43,8 @@ def pytest_configure(config):
     for name, value in {
         "ARENA_DAILY_BATTLE_LIMIT": "10", "ARENA_MODEL_PROVIDERS": "[]", "OPENROUTER_API_KEY": "",
         "PLATFORM_AI_ANSWER_MAX_TOKENS": "2048", "PLATFORM_AI_ANSWER_REASONING_OVERRIDES": "{}",
+        "ARENA_HUMAN_MAX_TOKENS": "", "ARENA_HUMAN_REASONING_OVERRIDES": "{}",
+        "ARENA_COMPLETION_TIMEOUT_SECONDS": "120",
         "MONLAM_API_KEY": "", "AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
         "S3_BUCKET_NAME": "testing", "AWS_REGION": "us-east-1", "AUTH0_DOMAIN": "auth.test",
         "AUTH0_AUDIENCE": "https://api.test", "GITHUB_APP_PRIVATE_KEY": "", "GITHUB_APP_ID": "",
