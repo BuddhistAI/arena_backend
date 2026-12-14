@@ -178,6 +178,58 @@ def test_configured_provider_rejects_unenforceable_price_caps_before_http():
     assert session.posts == []
 
 
+@pytest.mark.parametrize("configured, expected", [(None, 120), ("30", 30), ("300", 300)])
+def test_operator_completion_deadline_is_sent_to_openrouter_and_configured_providers(configured, expected):
+    class Deadlines(FakeSession):
+        def __init__(self):
+            super().__init__()
+            self.deadlines = []
+        def post(self, *args, timeout=None, **kwargs):
+            self.deadlines.append(timeout)
+            return super().post(*args, timeout=timeout, **kwargs)
+    session = Deadlines()
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=json.dumps([MONLAM]))
+    if configured is not None:
+        environ["ARENA_COMPLETION_TIMEOUT_SECONDS"] = configured
+    routing = RoutingModelGateway.from_env(environ, session=session)
+    assert routing.openrouter.completion_timeout == routing.providers[0].completion_timeout == expected
+    complete(routing, model_id="openai/gpt-5")
+    complete(routing)
+    assert session.deadlines == [expected, expected]
+
+
+@pytest.mark.parametrize("invalid", ["29", "301", "600", "300.5", "NaN", "", "unlimited"])
+def test_invalid_operator_deadline_is_rejected_before_any_http(invalid):
+    class NoNetwork(FakeSession):
+        def get(self, *args, **kwargs):
+            raise AssertionError("Invalid settings must not contact a provider")
+    session = NoNetwork()
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=json.dumps([MONLAM]), ARENA_COMPLETION_TIMEOUT_SECONDS=invalid)
+    with pytest.raises(ProviderConfigError, match="between 30 and 300"):
+        RoutingModelGateway.from_env(environ, session=session)
+    assert session.posts == []
+
+
+def test_explicit_test_deadline_can_override_the_operator_default():
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=json.dumps([MONLAM]), ARENA_COMPLETION_TIMEOUT_SECONDS="300")
+    routing = RoutingModelGateway.from_env(environ, session=FakeSession(), completion_timeout=0.05)
+    assert routing.openrouter.completion_timeout == routing.providers[0].completion_timeout == 0.05
+
+
+@pytest.mark.parametrize("model_id,url", [("monlam/melong-2.8", MONLAM_CHAT), ("openai/gpt-5", OPENROUTER_CHAT)])
+def test_cancellation_stays_prompt_with_the_long_operator_deadline(model_id, url):
+    session = FakeSession()
+    session.answers[url] = response = HangingResponse()
+    environ = dict(ENVIRONMENT, ARENA_MODEL_PROVIDERS=json.dumps([MONLAM]), ARENA_COMPLETION_TIMEOUT_SECONDS="300")
+    routing = RoutingModelGateway.from_env(environ, session=session)
+    cancel = threading.Event()
+    threading.Timer(0.05, cancel.set).start()
+    started = time.monotonic()
+    with pytest.raises(ModelGatewayCancelled):
+        complete(routing, model_id=model_id, cancel=cancel)
+    assert time.monotonic() - started < 1 and response.connection_closed.wait(1)
+
+
 def test_monlams_answer_comes_back_with_the_cost_its_final_usage_event_reports():
     assert complete(gateway(FakeSession())) == Completion(
         output="Greetings.",

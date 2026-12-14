@@ -73,6 +73,32 @@ answers before acceptance. Existing locked script benchmarks are never changed.
 and, for script scoring, a new benchmark with the same scorer. Old files and
 scores stay attached to the old version.
 
+## Human battle generation settings
+
+Human battles retain their original 4,096-token, temperature-zero settings with
+model-default reasoning unless the operator opts into a different configuration.
+`ARENA_HUMAN_MAX_TOKENS` accepts an integer from 256 through 16,384; unset or empty
+keeps the legacy cap. `ARENA_HUMAN_REASONING_OVERRIDES` accepts a JSON object keyed
+by exact model ID, with only `reasoning_effort` and boolean `reasoning_enabled`.
+The effort accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or
+`null` to omit that parameter. Models without an override retain model-default
+reasoning. Invalid operator settings reject a new battle before queueing or
+inference and do not consume a daily battle slot.
+
+Both sides' effective settings are saved when the battle starts, before either
+provider request. The worker uses that snapshot even if environment settings
+change while the battle is queued. The nullable `battle.generation_settings`
+audit field is returned only by administrator oversight responses; ordinary
+voters and the blind open-battle endpoint never receive it. Legacy rows with no
+snapshot continue using their historical defaults. Translation helpers and the
+AI voting configuration are independent.
+
+Migration `b8d2f4a6c0e1` adds only this nullable audit column; historical battles
+and ratings are unchanged. Study export checks only whether a battle ID exists,
+so a prompt-based private study created before this column can still be exported
+without modifying its database. Apply the migration before serving new human
+battles with the updated application.
+
 ## AI run protocol
 
 Owners/admins submit `POST /platform/evaluations/{id}/runs`:
@@ -180,6 +206,7 @@ own account spending limit or guarantee that an external provider bills correctl
 | `PLATFORM_AI_MONTHLY_BUDGET_USD` | `100` | AI-run admission cap for the UTC calendar month |
 | `PLATFORM_AI_DAILY_BUDGET_USD` | `10` | UTC daily platform admission cap |
 | `PLATFORM_AI_USER_DAILY_BUDGET_USD` | `5` | UTC daily contributor admission cap |
+| `ARENA_COMPLETION_TIMEOUT_SECONDS` | `120` | Production completion transport deadline, integer 30–300 seconds |
 | `AUTO_CREATE_SCHEMA` | `true` | Compatibility startup behavior; use `false` with deployment migrations |
 
 Queued/running reservations remain counted across day/month boundaries. Finished
@@ -189,6 +216,14 @@ govern AI voting runs, not the legacy human-battle account's external spending.
 Set provider-side spending limits as the final account-wide safeguard. The
 Support page's manually verified balance is a separate reported snapshot, never
 an assumption that a monthly commitment remains unspent.
+
+The production routing factory applies `ARENA_COMPLETION_TIMEOUT_SECONDS` to
+OpenRouter and configured inference providers. This changes waiting time only;
+it does not alter prompts, token caps, reasoning settings, price ceilings or
+answer-reuse fingerprints. The 300-second maximum remains below the existing
+six-minute AI stale-run recovery and ten-minute human stuck-battle thresholds.
+Cancellation still closes the provider connection promptly. Standalone operator
+code that constructs an adapter directly must supply its own constructor timeout.
 
 Run one Uvicorn process per API instance; `python main.py` now honors `PORT`
 (default 8000) with development reload disabled. PostgreSQL-backed AI claims
@@ -255,6 +290,13 @@ checks integrity, not external authentication; import only a trusted study
 bundle. Active jobs, script/skill storage dependencies and human arenas already
 containing votes require a separate migration and are refused.
 
+Before writing any rows, import checks that every evaluation, arena, run and
+dataset-version relationship resolves inside the same bundle. An unrelated row
+already present in the destination cannot satisfy a missing study dependency.
+Registered author/team accounts and shared model identities are the explicit
+exceptions; their ownership or metadata is not reassigned. Duplicate identities,
+dependency cycles and unattached arenas are rejected during this preflight.
+
 For an initial publication while a private study is active, export with the
 explicit `--metadata-only` flag. This transfers evaluation configuration and
 reviewed cases but **no runs, answers or results**; it never presents queued
@@ -262,6 +304,12 @@ work as completed. A later full bundle adds actual finished evidence without
 replacing those records. The export command reports both `bundle_sha256`
 (the internal manifest integrity check) and `object_sha256` (the exact file
 bytes used by the deployment importer).
+
+Keep the imported evaluation configuration unchanged until the full evidence
+append: even an intervening name, access setting or update timestamp causes an
+intentional conflict instead of an overwrite. A later full bundle may include
+a failed pilot, a fresh completed blind run and its paired reference run; their
+statuses, usage, outputs and source-run links are retained as recorded.
 
 ### Optional private S3 deployment import
 

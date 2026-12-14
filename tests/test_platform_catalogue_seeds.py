@@ -1,0 +1,32 @@
+"""Starter workflows remain usable, explicit templates rather than ranked evidence."""
+from schemas.platform import ResourceCreate, WorkflowSetup
+from service.platform_community import CURATED
+
+
+def test_seeded_workflows_have_complete_schema_and_no_model_or_evaluation_claims():
+    identifiers = [row["id"] for row in CURATED]
+    assert len(identifiers) == len(set(identifiers))
+    starters = [row for row in CURATED if row.get("source") == "BuddhistAI starter template"]
+    assert {row["workflow"]["task"] for row in starters} == {"translation", "question_answer"}
+    assert len(starters) == 2
+    for row in starters:
+        resource = ResourceCreate.model_validate({name: row[name] for name in ResourceCreate.model_fields if name in row})
+        workflow = WorkflowSetup.model_validate(row["workflow"])
+        assert resource.category == "workflows" and resource.url is None
+        assert "starter" in resource.name.lower() and "not been evaluated" in resource.description
+        assert workflow.model_ids == [] and workflow.skill_urls == []
+        assert workflow.evaluation_id is None and row["evidence"] is None
+        assert len(workflow.steps) >= 3 and workflow.prompt and workflow.notes
+        assert "review" in " ".join(workflow.steps).lower()
+
+
+def test_public_catalog_keeps_starter_steps_and_source_without_inference(client, model_gateway):
+    response = client.get("/platform/resources?category=workflows")
+    assert response.status_code == 200
+    starters = [item for item in response.json()["items"] if item.get("source") == "BuddhistAI starter template"]
+    assert len(starters) == 2
+    assert all(item["workflow"]["prompt"] and item["workflow"]["steps"] for item in starters)
+    assert all(item["evidence"] is None for item in starters)
+    translated = client.get("/platform/resources?category=workflows&language=Tibetan&q=glossary").json()["items"]
+    assert [item["id"] for item in translated] == ["buddhistai-starter-glossary-translation"]
+    assert model_gateway.calls == []

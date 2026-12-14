@@ -33,12 +33,13 @@ def test_platform_migration_matches_models_and_keeps_existing_users(app):
 
 def test_empty_baseline_records_head_and_refuses_existing_data(app):
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
     from scripts.bootstrap_database import bootstrap
     engine = create_engine("sqlite://")
     config = Config(str(ROOT / "alembic.ini"))
     bootstrap(engine, config)
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "a7f1b3c5d9e2"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == ScriptDirectory.from_config(config).get_current_head()
         assert connection.execute(text('SELECT COUNT(*) FROM "user"')).scalar() == 0
     assert inspect(engine).has_table("platform_ai_answer")
     with pytest.raises(ValueError, match="not empty"):

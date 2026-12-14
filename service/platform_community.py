@@ -42,7 +42,7 @@ def resource_read(row, *, review=False, db=None):
 
 
 def resources(db, category=None, q=None, language=None, tag=None):
-    items = [dict(row, source="Curated directory", workflow=None, evidence=None) for row in CURATED]
+    items = [dict(row, source=row.get("source", "Curated directory"), workflow=row.get("workflow"), evidence=None) for row in CURATED]
     items.extend(resource_read(row, db=db) for row in db.query(ResourceSuggestion).filter(ResourceSuggestion.status == "accepted").order_by(ResourceSuggestion.name))
     terms = fold(q).split()
     language_aliases = {fold(item["label"]): fold(item["code"]) for item in LANGUAGES}

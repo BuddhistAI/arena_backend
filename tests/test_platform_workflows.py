@@ -19,7 +19,7 @@ def test_self_contained_workflow_is_private_until_review_and_needs_no_website(cl
     suggestion = response.json()
     assert suggestion["url"] is None and suggestion["status"] == "pending"
     assert suggestion["workflow"]["steps"] and suggestion["evidence"] is None
-    assert client.get("/platform/resources?category=workflows").json()["items"] == []
+    assert suggestion["id"] not in {item["id"] for item in client.get("/platform/resources?category=workflows").json()["items"]}
     outsider = make_user(name="other-workflow-author")
     assert client.get("/platform/resources/suggestions?mine=false", headers=headers_for(outsider)).json()["items"] == []
     reviewed = client.patch(f"/platform/resources/suggestions/{suggestion['id']}", json={"decision": "accepted"}, headers=admin_headers)
@@ -46,15 +46,15 @@ def test_workflow_evidence_distinguishes_available_results_without_verifying_the
     suggestion = client.post("/platform/resources/suggestions", json=payload, headers=user_headers).json()
     response = client.patch(f"/platform/resources/suggestions/{suggestion['id']}", json={"decision": "accepted"}, headers=admin_headers)
     assert response.status_code == 200, response.text
-    resource = client.get("/platform/resources?category=workflows").json()["items"][0]
+    resource = next(item for item in client.get("/platform/resources?category=workflows").json()["items"] if item["id"] == suggestion["id"])
     assert resource["evidence"]["has_results"] is False
     assert resource["evidence"]["relationship"] == "author_supplied_link"
     cases(client, user_headers, evaluation)
     queue_run(client, user_headers, evaluation)
     drain_ai(provider, clock)
-    assert client.get("/platform/resources?category=workflows").json()["items"][0]["evidence"]["has_results"] is True
+    assert next(item for item in client.get("/platform/resources?category=workflows").json()["items"] if item["id"] == suggestion["id"])["evidence"]["has_results"] is True
     client.patch(f"/platform/evaluations/{evaluation['id']}", json={"participant_access": "team", "result_visibility": "team"}, headers=user_headers)
-    public = client.get("/platform/resources?category=workflows").json()["items"][0]
+    public = next(item for item in client.get("/platform/resources?category=workflows").json()["items"] if item["id"] == suggestion["id"])
     assert public["evidence"] is None and public["workflow"]["evaluation_id"] is None
 
 
@@ -66,4 +66,4 @@ def test_private_evaluation_cannot_be_published_as_workflow_evidence(client, use
     assert response.status_code == 201
     reviewed = client.patch(f"/platform/resources/suggestions/{response.json()['id']}", json={"decision": "accepted"}, headers=admin_headers)
     assert reviewed.status_code == 422
-    assert client.get("/platform/resources?category=workflows").json()["total"] == 0
+    assert response.json()["id"] not in {item["id"] for item in client.get("/platform/resources?category=workflows").json()["items"]}

@@ -5,7 +5,7 @@ Starting a Battle stores it ``generating`` and puts a ``BattleTask`` on the
 ``BattleQueue`` that routes get from ``Depends(get_battle_queue)``, then
 answers at once. A ``BattleWorker`` takes the task, runs both sides at the
 same time through the model gateway (the Arena Prompt as the system message,
-the input text as the user message, ``GENERATION_SETTINGS``), and sets the
+the input text as the user message, the Battle's saved generation settings), and sets the
 Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
 Nothing here depends on the HTTP request that started the Battle.
 
@@ -36,10 +36,10 @@ from sqlalchemy.orm import Session
 from models.battle import SIDES, Battle, BattleStatus, Side
 from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
-from service import translation
+from service import translation, human_generation
 from ports.model_gateway import (
-    GENERATION_SETTINGS,
     Completion,
+    GenerationSettings,
     ModelGateway,
     ModelGatewayCancelled,
     ModelGatewayError,
@@ -99,6 +99,7 @@ class _Request:
     # told to answer in English, and their outputs are translated back.
     translated: bool
     models: Dict[Side, str]  # Arena Model ids
+    settings: Dict[Side, GenerationSettings]
 
 
 class BattleWorker:
@@ -201,6 +202,7 @@ class BattleWorker:
             input_text=battle.input_text,
             translated=translated,
             models={"a": battle.model_a, "b": battle.model_b},
+            settings={side: human_generation.from_snapshot(battle.generation_settings, side) for side in SIDES},
         )
 
     def _generate(self, request: _Request) -> Dict[Side, _Side]:
@@ -212,17 +214,18 @@ class BattleWorker:
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=len(SIDES), thread_name_prefix="BattleSide") as pool:
             futures = {
-                side: pool.submit(self._run_side, request, request.models[side], cancel) for side in SIDES
+                side: pool.submit(self._run_side, request, side, cancel) for side in SIDES
             }
             return {side: future.result() for side, future in futures.items()}
 
-    def _run_side(self, request: _Request, model_id: str, cancel: threading.Event) -> _Side:
+    def _run_side(self, request: _Request, side: Side, cancel: threading.Event) -> _Side:
+        model_id = request.models[side]
         try:
             completion = self.gateway.complete(
                 model_id,
                 system=request.prompt,
                 user=request.input_text,
-                settings=GENERATION_SETTINGS,
+                settings=request.settings[side],
                 cancel=cancel,
             )
         except ModelGatewayCancelled as exc:

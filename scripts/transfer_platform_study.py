@@ -78,7 +78,7 @@ def export_study(db, owner_id, identifiers, *, include_runs=True):
         pending.update(dependencies - evaluations.keys())
     ids = list(evaluations)
     arenas = [value.arena_id for value in evaluations.values() if value.arena_id]
-    if db.query(Battle).filter(Battle.arena_challenge_id.in_(arenas)).first():
+    if db.query(Battle.id).filter(Battle.arena_challenge_id.in_(arenas)).first():
         raise ValueError("Human challenges with existing battles require a full account/vote migration. No partial bundle was exported.")
     runs = db.query(AiRun).filter(AiRun.evaluation_id.in_(ids)).all() if include_runs else []
     run_ids = [run.id for run in runs]
@@ -140,8 +140,104 @@ def _ordered(rows, dependency):
             pending.remove(row)
 
 
+def _bundle_graph(db, tables, models):
+    """Validate a closed study graph before adding or flushing any target row.
+
+    Accounts and global model identities may already exist independently. Every
+    other relationship must resolve inside this exact bundle, even if a target
+    database happens to contain a row with the requested id.
+    """
+    from models import User, ArenaModel, ArenaChallenge
+    from models.platform import Evaluation, DatasetVersion, CaseContribution, AiRun
+
+    decoded, primary_keys = {}, {}
+    for table, model in models.items():
+        rows = tables[table]
+        if not isinstance(rows, list) or len(rows) > 100000:
+            raise ValueError("Each bundle table must contain at most 100,000 rows.")
+        columns = list(model.__table__.columns)
+        expected = {column.name for column in columns}
+        decoded[table], primary_keys[table] = [], set()
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != expected:
+                raise ValueError(f"The {table} schema differs; use the same application revision for export and import.")
+            values = {column.name: _decode(column, row[column.name]) for column in columns}
+            identity = tuple(values[column.name] for column in model.__table__.primary_key)
+            if identity in primary_keys[table]:
+                raise ValueError(f"The bundle repeats a {table} identity.")
+            primary_keys[table].add(identity)
+            decoded[table].append(values)
+
+    targets, users, existing_models = {}, {}, {}
+    for table, model in models.items():
+        for values in decoded[table]:
+            if model is ArenaModel:
+                # Reusing a global identity does not import its source metadata
+                # or require that its original creator exists in this database.
+                identifier = values["id"]
+                if identifier not in existing_models:
+                    existing_models[identifier] = db.get(ArenaModel, identifier) is not None
+                if existing_models[identifier]:
+                    continue
+            for column in model.__table__.columns:
+                value = values[column.name]
+                if value is None:
+                    continue
+                for foreign_key in column.foreign_keys:
+                    target = foreign_key.column
+                    target_table = target.table.name
+                    if target_table == User.__tablename__:
+                        if value not in users:
+                            users[value] = db.get(User, value) is not None
+                        if not users[value]:
+                            raise ValueError("An attributed author/team account is absent in the target database. No account was fabricated.")
+                        continue
+                    key = (target_table, target.name)
+                    if key not in targets:
+                        targets[key] = {row[target.name] for row in decoded.get(target_table, [])}
+                    if value in targets[key]:
+                        continue
+                    if target_table == ArenaModel.__tablename__:
+                        if value not in existing_models:
+                            existing_models[value] = db.get(ArenaModel, value) is not None
+                        if existing_models[value]:
+                            continue
+                    raise ValueError(f"The {table}.{column.name} relationship points outside this study bundle.")
+
+    evaluations = decoded[Evaluation.__tablename__]
+    arena_ids = {row["id"] for row in decoded[ArenaChallenge.__tablename__]}
+    if arena_ids != {row["arena_id"] for row in evaluations if row["arena_id"] is not None}:
+        raise ValueError("Every bundled arena must belong to a bundled evaluation.")
+    if any(row["skill_source"] for row in decoded[ArenaChallenge.__tablename__]):
+        raise ValueError("Imported skill snapshots need a separate object-storage transfer.")
+
+    versions = {(row["evaluation_id"], row["version"]) for row in decoded[DatasetVersion.__tablename__]}
+    if len(versions) != len(decoded[DatasetVersion.__tablename__]):
+        raise ValueError("The bundle repeats an evaluation dataset version.")
+
+    def version_reference(evaluation_id, version, label, *, allow_zero=False):
+        if version is None or (allow_zero and version == 0):
+            return
+        if (evaluation_id, version) not in versions:
+            raise ValueError(f"The {label} dataset version points outside this study bundle.")
+
+    for row in evaluations:
+        version_reference(row["id"], row["dataset_version"], "evaluation", allow_zero=True)
+        version_reference(row["parent_id"], row["source_dataset_version"], "parent evaluation")
+    for row in decoded[AiRun.__tablename__]:
+        # Runs of legacy arena questions legitimately have no versioned dataset.
+        version_reference(row["evaluation_id"], row["dataset_version"], "AI run", allow_zero=True)
+    for row in decoded[CaseContribution.__tablename__]:
+        version_reference(row["evaluation_id"], row["dataset_version"], "case contribution")
+
+    # Detect cycles now, rather than after earlier table inserts have been flushed.
+    list(_ordered(tables[Evaluation.__tablename__], "parent_id"))
+    list(_ordered(tables[AiRun.__tablename__], "source_run_id"))
+    return decoded
+
+
 def import_study(db, owner_id, bundle):
-    from models import User, ArenaModel
+    from models import ArenaModel
     from models.platform import Evaluation, AiRun
     _owner(db, owner_id)
     if not isinstance(bundle, dict) or bundle.get("format") != FORMAT or bundle.get("source_owner_id") != owner_id:
@@ -154,6 +250,7 @@ def import_study(db, owner_id, bundle):
     tables = bundle.get("tables")
     if not isinstance(tables, dict) or set(tables) != set(models):
         raise ValueError("The bundle table set does not match this supported study format.")
+    decoded = _bundle_graph(db, tables, models)
     source_evaluations = tables[Evaluation.__tablename__]
     if not source_evaluations or sorted(row["id"] for row in source_evaluations) != sorted(bundle.get("evaluation_ids", [])):
         raise ValueError("The evaluation manifest does not match the evidence.")
@@ -169,15 +266,15 @@ def import_study(db, owner_id, bundle):
     try:
         for table, model in models.items():
             rows = tables[table]
-            if not isinstance(rows, list) or len(rows) > 100000:
-                raise ValueError("Each bundle table must contain at most 100,000 rows.")
+            by_identity = {
+                tuple(values[column.name] for column in model.__table__.primary_key): values
+                for values in decoded[table]
+            }
             dependency = "parent_id" if model is Evaluation else "source_run_id" if model is AiRun else None
             ordered = _ordered(rows, dependency) if dependency else rows
             for row in ordered:
-                if not isinstance(row, dict) or set(row) != {column.name for column in model.__table__.columns}:
-                    raise ValueError(f"The {table} schema differs; use the same application revision for export and import.")
-                values = {column.name: _decode(column, row[column.name]) for column in model.__table__.columns}
-                identity = tuple(values[column.name] for column in model.__table__.primary_key)
+                identity = tuple(_decode(column, row[column.name]) for column in model.__table__.primary_key)
+                values = by_identity[identity]
                 existing = db.get(model, identity[0] if len(identity) == 1 else identity)
                 if existing is not None:
                     # Model identity is shared across studies; its current
@@ -186,10 +283,6 @@ def import_study(db, owner_id, bundle):
                         raise ValueError(f"An existing {table} row differs. Import will not overwrite published or local evidence.")
                     reused += 1
                     continue
-                for column in model.__table__.columns:
-                    if any(key.target_fullname == "user.id" for key in column.foreign_keys) and values[column.name] is not None:
-                        if db.get(User, values[column.name]) is None:
-                            raise ValueError("An attributed author/team account is absent in the target database. No account was fabricated.")
                 db.add(model(**values))
                 created += 1
                 if dependency:

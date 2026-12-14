@@ -102,6 +102,33 @@ answers produced with different settings interchangeable. See
 `docs/platform.md` for the saved settings, character limits and provider price
 controls; `deploy/backend.env.example` contains the default configuration.
 
+### Human generation settings
+
+Human battles have independent opt-in settings: `ARENA_HUMAN_MAX_TOKENS` (empty
+keeps the legacy 4,096-token cap; otherwise 256–16,384) and
+`ARENA_HUMAN_REASONING_OVERRIDES` (the same exact model-ID map and allowed fields
+described above). Models without overrides retain their previous reasoning
+behavior. New battles save effective settings before queueing; later environment
+changes cannot alter them. Translation helpers and AI runs are unaffected.
+
+Apply migration `b8d2f4a6c0e1` before serving human battles on this release. It adds
+one nullable audit column and leaves historical rows unchanged. Administrator
+oversight includes this audit; blind voter responses do not reveal it. Prompt
+study export remains compatible with the older private study database because
+its human-battle existence check selects only IDs. Do not alter a running study
+database merely to deploy these human settings.
+
+### Completion transport deadline
+
+`ARENA_COMPLETION_TIMEOUT_SECONDS` controls how long the production routing
+gateway waits for one model completion. It defaults to `120` and accepts integer
+values from `30` through `300`. Set `300` for slower models that legitimately
+need more than two minutes. The same deadline is passed to OpenRouter and any
+configured providers, while cancellation still closes an in-flight request
+promptly. This setting does not change generation fairness or token/price caps.
+The upper bound stays below the existing stale-run recovery thresholds. Restart
+the service to replace its cached gateway after an environment change.
+
 ### Worker processes and replicas
 
 Run one Uvicorn worker per process. The PostgreSQL-backed AI queue uses database

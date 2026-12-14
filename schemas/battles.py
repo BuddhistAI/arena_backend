@@ -160,6 +160,7 @@ class BattleAdminRead(BattleRead):
     output_translation_error: Optional[str] = None
     usage_a: Optional[UsageRead] = None
     usage_b: Optional[UsageRead] = None
+    generation_settings: Optional[dict] = Field(None, description="Saved per-side generation settings; null for legacy battles")
 
 
 _SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED, BattleStatus.SKIPPED)
@@ -177,6 +178,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         output_translation_error=battle.output_translation_error,
         usage_a=_usage(battle, "a"),
         usage_b=_usage(battle, "b"),
+        generation_settings=battle.generation_settings,
     )
 
 
