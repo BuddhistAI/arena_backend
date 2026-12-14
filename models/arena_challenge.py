@@ -8,7 +8,7 @@ renamed this one (ADR 0003).
 import enum
 import uuid
 
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, PrimaryKeyConstraint, String
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, ForeignKey, Index, PrimaryKeyConstraint, String
 from sqlalchemy.dialects.postgresql import UUID
 
 from database import Base
@@ -73,6 +73,11 @@ class ArenaChallenge(Base):
     # origination and the two truths." Optional, and unlike the prompt it
     # can change at any time.
     description = Column(String, nullable=True)
+    # Set when the Arena Prompt was imported from a skill folder on GitHub
+    # (``service.arena_skills``): where it came from, pinned to one commit,
+    # its files and the private object storage key of their snapshot. Never
+    # changes, like the prompt it made (ADR 0002). None for a written prompt.
+    skill_source = Column(JSON, nullable=True)
     status = Column(EnumString(ArenaChallengeStatus), nullable=False, default=ArenaChallengeStatus.LIVE)
     access = Column(
         EnumString(ArenaChallengeAccess),

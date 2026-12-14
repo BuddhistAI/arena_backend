@@ -13,7 +13,7 @@ import mimetypes
 import os
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import BinaryIO, Dict, List, Optional, Protocol, Union
+from typing import BinaryIO, Callable, Dict, List, Optional, Protocol, Union
 from urllib.parse import urlencode
 
 PUBLIC_PREFIX = "evalai/public/"
@@ -185,3 +185,10 @@ def _s3_object_storage() -> S3ObjectStorage:
 def get_object_storage() -> ObjectStorage:
     """FastAPI dependency for the object storage port."""
     return _s3_object_storage()
+
+
+def get_object_storage_lazily() -> Callable[[], ObjectStorage]:
+    """FastAPI dependency for routes that need object storage only
+    sometimes: it returns ``get_object_storage`` uncalled, so the route
+    works without S3 configured until it actually stores something."""
+    return get_object_storage

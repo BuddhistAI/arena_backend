@@ -8,7 +8,7 @@ languages never change (ADR 0002): nothing here writes them after ``create``.
 
 import datetime
 import uuid
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from psycopg2.errors import ForeignKeyViolation
 from sqlalchemy.exc import IntegrityError
@@ -17,8 +17,10 @@ from sqlalchemy.orm import Session
 from models.user import User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
+from ports.object_storage import ObjectStorage, private_key
 from schemas.arena_challenges import ArenaChallengeCreate
 from service import arena_model_pool
+from service.arena_skills import ImportedSkill
 
 
 class ArenaChallengeNotFound(Exception):
@@ -35,12 +37,19 @@ class HasBattles(Exception):
     Ratings."""
 
 
+def skill_snapshot_key(arena_challenge_id: uuid.UUID) -> str:
+    """Where the snapshot of an Arena Challenge's imported skill is stored."""
+    return private_key("arena", "skills", f"{arena_challenge_id}.zip")
+
+
 def create(
     db: Session,
     gateway: ModelGateway,
     fields: ArenaChallengeCreate,
     creator: User,
     now: datetime.datetime,
+    skill: Optional[ImportedSkill] = None,
+    storage: Optional[ObjectStorage] = None,
 ) -> ArenaChallenge:
     """Store a new Arena Challenge, Live at once, with its starting models as
     its Arena Model Pool, so Battles can start in it straight away.
@@ -53,6 +62,10 @@ def create(
             models.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
+        skill: The skill ``fields.skill`` pins, loaded: its prompt becomes
+            the Arena Prompt, and a snapshot of its files is stored. None
+            when ``fields.prompt`` is the Arena Prompt.
+        storage: Where the skill's snapshot is stored; needed with ``skill``.
 
     Returns:
         The stored Arena Challenge.
@@ -65,24 +78,32 @@ def create(
     """
     starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
     arena_challenge = ArenaChallenge(
+        id=uuid.uuid4(),
         name=fields.name,
         type=fields.type,
         source_language=fields.source_language,
         target_language=fields.target_language,
-        prompt=fields.prompt,
+        prompt=skill.prompt if skill is not None else fields.prompt,
         description=fields.description or None,
         status=ArenaChallengeStatus.LIVE,
         access=fields.access,
         created_by=creator.id,
         created_at=now,
     )
+    snapshot_key = None
     try:
+        if skill is not None:
+            snapshot_key = skill_snapshot_key(arena_challenge.id)
+            storage.put(snapshot_key, skill.snapshot(), content_type="application/zip")
+            arena_challenge.skill_source = skill.record(snapshot_key)
         db.add(arena_challenge)
         db.flush()
         arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
         db.commit()
     except Exception:
         db.rollback()
+        if snapshot_key is not None:
+            storage.delete(snapshot_key)
         raise
     db.refresh(arena_challenge)
     return arena_challenge
@@ -149,7 +170,9 @@ def close(db: Session, arena_challenge: ArenaChallenge, now: datetime.datetime) 
     return arena_challenge
 
 
-def delete(db: Session, arena_challenge: ArenaChallenge) -> None:
+def delete(
+    db: Session, arena_challenge: ArenaChallenge, storage: Optional[Callable[[], ObjectStorage]] = None
+) -> None:
     """Delete an Arena Challenge that has no Battles yet, e.g. one with a typo
     in its Arena Prompt.
 
@@ -160,10 +183,13 @@ def delete(db: Session, arena_challenge: ArenaChallenge) -> None:
     Args:
         db: The session; committed here, or rolled back on refusal.
         arena_challenge: The Arena Challenge to delete.
+        storage: Gives the object storage its imported skill's snapshot is
+            in, if it has one; the snapshot is removed once the row is gone.
 
     Raises:
         HasBattles: A Battle (or anything else) still references it.
     """
+    snapshot_key = (arena_challenge.skill_source or {}).get("snapshot_key")
     db.delete(arena_challenge)
     try:
         db.commit()
@@ -172,6 +198,8 @@ def delete(db: Session, arena_challenge: ArenaChallenge) -> None:
         if isinstance(exc.orig, ForeignKeyViolation):
             raise HasBattles() from exc
         raise
+    if snapshot_key and storage is not None:
+        storage().delete(snapshot_key)
 
 
 def try_prompt(gateway: ModelGateway, model_id: str, prompt: str, text: str) -> Completion:
