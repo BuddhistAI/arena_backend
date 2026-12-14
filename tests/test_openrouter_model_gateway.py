@@ -5,6 +5,7 @@ reads back, and how failures, timeouts and cancellation surface."""
 import json
 import threading
 import time
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -174,6 +175,66 @@ def test_the_output_and_openrouters_usage_accounting_come_back():
             provider="OpenAI",
         ),
     )
+
+
+def test_capped_requests_send_saved_token_prices_in_millions_and_never_fallback():
+    openrouter = FakeOpenRouter()
+    settings = replace(GENERATION_SETTINGS, max_tokens=8192, reasoning_effort="none", reasoning_enabled=False,
+                       max_prompt_price=Decimal("0.0000002813"), max_completion_price=Decimal("0.0000012505"))
+    gateway(openrouter).complete("tencent/hy4", "System", "Question", settings)
+    [post] = openrouter.posts
+    assert post["json"]["provider"] == {"sort": "price", "allow_fallbacks": False,
+        "max_price": {"prompt": 0.2813, "completion": 1.2505, "request": 0}}
+    assert post["json"]["reasoning"] == {"exclude": True, "effort": "none", "enabled": False}
+    assert post["json"]["max_tokens"] == 8192
+
+
+def test_disabled_reasoning_with_unset_effort_does_not_send_an_effort():
+    openrouter = FakeOpenRouter()
+    gateway(openrouter).complete("bytedance-seed/seed-2-1-turbo", "System", "Question",
+                                replace(GENERATION_SETTINGS, reasoning_enabled=False))
+    assert openrouter.posts[0]["json"]["reasoning"] == {"exclude": True, "enabled": False}
+
+
+@pytest.mark.parametrize("prompt, completion", [
+    (None, Decimal("1")), (Decimal("1"), None), (Decimal("-1"), Decimal("1")),
+    (Decimal("NaN"), Decimal("1")), (Decimal("1"), Decimal("Infinity")),
+    (True, Decimal("1")), (Decimal("1e999"), Decimal("1")),
+])
+def test_invalid_or_partial_price_caps_fail_before_http(prompt, completion):
+    openrouter = FakeOpenRouter()
+    with pytest.raises(ModelGatewayError, match="Price ceilings"):
+        gateway(openrouter).complete("openai/gpt-5", "System", "Question",
+            replace(GENERATION_SETTINGS, max_prompt_price=prompt, max_completion_price=completion))
+    assert openrouter.posts == []
+
+
+def test_no_route_within_ceiling_is_not_retried_without_the_cap():
+    openrouter = FakeOpenRouter(FakeResponse(404, {"error": {"message": "No providers meet max_price."}}))
+    settings = replace(GENERATION_SETTINGS, max_prompt_price=Decimal("0.000001"), max_completion_price=Decimal("0.000002"))
+    with pytest.raises(ModelGatewayError, match="answered 404"):
+        gateway(openrouter).complete("openai/gpt-5", "System", "Question", settings)
+    assert len(openrouter.posts) == 1 and openrouter.posts[0]["json"]["provider"]["max_price"]["completion"] == 2
+
+
+@pytest.mark.parametrize("reported", [None, "not-a-price", "NaN", "Infinity", -1, True])
+def test_capped_requests_do_not_turn_missing_or_invalid_billing_into_zero(reported):
+    usage = {**SERVED["usage"], "cost": reported}
+    if reported is None:
+        usage.pop("cost")
+    openrouter = FakeOpenRouter(FakeResponse(200, {**SERVED, "usage": usage}))
+    with pytest.raises(ModelGatewayError, match="invalid billing information"):
+        gateway(openrouter).complete("openai/gpt-5", "System", "Question",
+            replace(GENERATION_SETTINGS, max_prompt_price=Decimal("0.000001"), max_completion_price=Decimal("0.000002")))
+    assert len(openrouter.posts) == 1
+
+
+def test_explicitly_reported_zero_billing_is_valid_for_a_capped_request():
+    openrouter = FakeOpenRouter(FakeResponse(200, {**SERVED, "usage": {**SERVED["usage"], "cost": 0}}))
+    result = gateway(openrouter).complete("openai/gpt-5", "System", "Question",
+        replace(GENERATION_SETTINGS, max_prompt_price=Decimal("0"), max_completion_price=Decimal("0")))
+    assert result.usage.cost_usd == 0
+    assert openrouter.posts[0]["json"]["provider"]["max_price"] == {"prompt": 0, "completion": 0, "request": 0}
 
 
 def test_an_output_streamed_in_pieces_comes_back_whole():

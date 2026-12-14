@@ -103,8 +103,23 @@ Each input/model answer is generated once and cached. For 15 candidates and 50
 questions, the balanced plan's first 400 pairs cover all 750 unique answers; a
 full round robin contains 5,250 pairs. `generate_all_answers=true` explicitly
 generates the full question-by-model set even for a smaller pair plan. Candidate
-and judge calls use temperature zero, a 2,048-token cap, low reasoning effort
-where supported and excluded reasoning text. Exact settings are snapshotted.
+and judge calls use temperature zero, low reasoning effort where supported and
+excluded reasoning text. Candidate answers default to a 2,048-token cap; an
+operator can choose 256–16,384 tokens. Judges retain their 2,048-token cap.
+`PLATFORM_AI_ANSWER_REASONING_OVERRIDES` optionally maps candidate model IDs to
+`reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or
+`null`) and/or boolean `reasoning_enabled`. Unknown fields and invalid values
+fail configuration before inference. `null` omits the effort parameter; it does
+not select the default `low` value. These overrides never apply to judges.
+
+Settings are resolved once while preparing the run, then saved as
+`generation_settings.answers`, `answers_by_model`, and `judges`. The candidate
+fingerprint includes each model's effective configuration. Changing the process
+environment cannot change a queued run or silently make a differently configured
+answer set reusable. The supported judging length is also saved in
+`answer_max_characters`: the larger of 16,000 characters and eight times the
+candidate token cap. Full paid answers and their costs are retained; an answer
+beyond that explicit limit is not silently truncated or ranked.
 
 To compare blind and reference-based judging, create two evaluations with the
 same questions/IDs, instructions, languages and candidate models. Run the first,
@@ -117,7 +132,9 @@ reference answers; contestants and blind judges never receive them.
 Audits retain input/prompt snapshots, model IDs and served provider/model IDs,
 generation settings, judge instructions, rubric/protocol versions, reference
 hashes, answer configuration/content hashes, randomized display order,
-verdicts/reasons, token usage, recorded charges, failures and timestamps.
+verdicts/reasons, token usage, recorded charges, failures and timestamps. Detailed
+audits and cost estimates include `prices`: per-token input/output ceilings and
+the exact per-model routing policy sent to OpenRouter.
 `GET /platform/runs/{id}` returns detailed evidence only to authorized material
 viewers. Public-score/private-material viewers receive aggregate progress/costs
 with `details_withheld=true`. `POST /platform/runs/{id}/cancel` stops admission of
@@ -134,6 +151,22 @@ full budget. Worker recovery repeatedly detects heartbeats older than six
 minutes and marks interrupted work failed. Candidate and judge charges are
 reported separately, including for cancelled/failed runs.
 
+Every AI candidate and judge request enforces its saved token prices through
+[OpenRouter's provider price caps](https://openrouter.ai/docs/guides/routing/provider-selection#max-price).
+The gateway converts USD per token to USD per million tokens for `max_price`,
+sets the maximum fixed request fee to zero, sorts eligible routes by price and
+disables provider fallbacks. A missing eligible route fails without retrying at
+a higher price. This matters because a catalogue minimum alone does not constrain
+which provider serves a request. Missing or malformed reported cost is unknown
+billing, never a measured zero. If a completed charge exceeds its reservation,
+the worker records the real charge/output and stops further calls while accounting
+for already in-flight work.
+
+Configured non-OpenRouter adapters currently cannot enforce remote price
+ceilings, so bounded AI runs reject those models before queueing. Their existing
+human-voting calls are unchanged. Request price caps cannot replace a provider's
+own account spending limit or guarantee that an external provider bills correctly.
+
 ### Operator settings
 
 | Variable | Default | Meaning |
@@ -141,6 +174,8 @@ reported separately, including for cancelled/failed runs.
 | `ENABLE_BACKGROUND_WORKERS` | `true` | Start legacy and AI workers at API startup |
 | `ENABLE_AI_VOTING_WORKER` | `true` | Enable the AI queue worker when background workers are enabled |
 | `PLATFORM_AI_CONCURRENCY` | `4` | Concurrent calls per claimed run, between 1 and 8 |
+| `PLATFORM_AI_ANSWER_MAX_TOKENS` | `2048` | Candidate output cap, integer 256–16,384, saved before inference |
+| `PLATFORM_AI_ANSWER_REASONING_OVERRIDES` | `{}` | Operator-only JSON map of candidate model IDs to reasoning effort/enabled settings |
 | `PLATFORM_AI_MAX_RUN_BUDGET_USD` | `10` | Run cap, never above the API maximum of 100 |
 | `PLATFORM_AI_MONTHLY_BUDGET_USD` | `100` | AI-run admission cap for the UTC calendar month |
 | `PLATFORM_AI_DAILY_BUDGET_USD` | `10` | UTC daily platform admission cap |

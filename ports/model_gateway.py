@@ -11,8 +11,9 @@ Operations:
 
 - ``complete(model_id, system, user, settings, cancel=None)``: one system
   message (the Arena Prompt), one user message (the text) and the generation
-  settings, which are always ``GENERATION_SETTINGS``; the output text and its
-  ``Usage`` come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
+  settings (``GENERATION_SETTINGS`` for human battles, immutable per-run
+  settings and price ceilings for AI voting); the output text and its ``Usage``
+  come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
   Failure, timeout and cancellation are distinct ``ModelGatewayError``s.
 
 In production ``get_model_gateway`` returns ``RoutingModelGateway``,
@@ -82,12 +83,19 @@ class GatewayModel:
 @dataclass(frozen=True)
 class GenerationSettings:
     """How a model generates. ``reasoning_effort`` None leaves it at the
-    model's default."""
+    model's default. Optional price ceilings are USD per token and require an
+    adapter that can enforce them before inference. Both ceilings must be set
+    together; fixed per-request charges are disallowed for capped requests.
+    Legacy human battles leave these fields unset.
+    """
 
     temperature: float
     max_tokens: int
     exclude_reasoning: bool
     reasoning_effort: Optional[str] = None
+    reasoning_enabled: Optional[bool] = None
+    max_prompt_price: Optional[Decimal] = None
+    max_completion_price: Optional[Decimal] = None
 
 
 GENERATION_SETTINGS = GenerationSettings(temperature=0, max_tokens=4096, exclude_reasoning=True)

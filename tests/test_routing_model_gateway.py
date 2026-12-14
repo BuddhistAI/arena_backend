@@ -169,6 +169,15 @@ def test_a_monlam_model_is_asked_on_monlams_chat_path_with_its_key_model_name_an
     assert post["stream"] is True
 
 
+def test_configured_provider_rejects_unenforceable_price_caps_before_http():
+    session = FakeSession()
+    settings = dataclasses.replace(GENERATION_SETTINGS, max_prompt_price=Decimal("0.00000080"),
+                                   max_completion_price=Decimal("0.00000216"))
+    with pytest.raises(ModelGatewayError, match="does not support enforceable price ceilings"):
+        gateway(session).complete("monlam/melong-2.8", "System", "Question", settings)
+    assert session.posts == []
+
+
 def test_monlams_answer_comes_back_with_the_cost_its_final_usage_event_reports():
     assert complete(gateway(FakeSession())) == Completion(
         output="Greetings.",

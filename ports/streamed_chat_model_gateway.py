@@ -74,6 +74,10 @@ class StreamedChatModelGateway:
     ) -> Completion:
         """See ``ModelGateway.complete``."""
         provider = self.provider
+        if settings.max_prompt_price is not None or settings.max_completion_price is not None:
+            # Configured prices are descriptive, not a provider-enforced cap.
+            # Never silently ignore a bounded AI request's billing constraint.
+            raise ModelGatewayError(f"{provider.name} does not support enforceable price ceilings.")
         model = self._models.get(model_id)
         if model is None:
             raise ModelGatewayError(f"{provider.name} does not offer {model_id}")
