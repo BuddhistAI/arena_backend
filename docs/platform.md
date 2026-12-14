@@ -189,6 +189,21 @@ same answer bytes and the same pair/display order. No replacement contestant
 calls are silently issued. Only reference-mode judge payloads contain human
 reference answers; contestants and blind judges never receive them.
 
+Every newly queued judge also receives the exact candidate task instructions as
+a quoted JSON string of historical context. This gives the judge the same
+source, school, language and task framing the candidates saw. The quoted text is
+explicitly context, not a command to the judge or proof that an answer or citation
+is correct. Estimates include these bytes. Already queued and historical runs
+retain their snapshotted judge instructions and hashes.
+
+A failed or cancelled run can supply a complete saved answer set for a **new**
+judging run. The source and its original answer run must both be stopped; every
+required answer, its actual text hash, and the aggregate content hash must match.
+Incomplete, changed, unhashed or active caches are rejected before inference and
+omitted from the reusable-answer selector. Reuse keeps the original source status,
+paid history, answer identities and billing uncertainty; it never retries missing
+responses or silently resumes the earlier judging run.
+
 Audits retain input/prompt snapshots, model IDs and served provider/model IDs,
 generation settings, judge instructions, rubric/protocol versions, reference
 hashes, answer configuration/content hashes, randomized display order,
