@@ -1,7 +1,7 @@
 """``/arena/challenges``: the Zero-shot Arena's Arena Challenges."""
 
 import uuid
-from typing import Annotated, List, Optional
+from typing import Annotated, Callable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from sqlalchemy.orm import Session
@@ -18,16 +18,20 @@ from ports.model_gateway import (
     ModelGatewayTimeout,
     get_model_gateway,
 )
+from ports.object_storage import ObjectStorage, get_object_storage_lazily
+from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from routers.arena_models import gateway_failed
 from schemas.arena_challenges import (
     ArenaChallengeAccessChange,
     ArenaChallengeCreate,
     ArenaChallengeRead,
     ArenaChallengeRename,
+    SkillPreviewRead,
+    SkillPreviewRequest,
     TryPrompt,
     TryPromptRead,
 )
-from service import arena_challenges, arena_evaluators, arena_model_pool
+from service import arena_challenges, arena_evaluators, arena_model_pool, arena_skills
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 
@@ -62,6 +66,57 @@ def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_
     ]
 
 
+SKILL_REFUSALS = {
+    400: {"description": "Not a GitHub link to a skill, or a folder Arena cannot import (the detail says why)."},
+    404: {"description": "GitHub has no such repo, branch, tag or commit, or it is private."},
+    502: {"description": "GitHub could not be read."},
+}
+
+
+def _skill_failed(exc: Exception) -> HTTPException:
+    """The answer to a skill that could not be imported."""
+    if isinstance(exc, (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill)):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, SkillSourceNotFound):
+        return HTTPException(
+            status_code=404,
+            detail="GitHub has no repo, branch or folder at this link, or the repo is private.",
+        )
+    return HTTPException(status_code=502, detail=f"GitHub could not be read: {exc}")
+
+
+SKILL_ERRORS = (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill, SkillSourceError)
+
+
+@router.post(
+    "/skill-preview",
+    response_model=SkillPreviewRead,
+    summary="Read a skill on GitHub and show the Arena Prompt it would make (admin)",
+    responses={**NOT_ADMIN, **SKILL_REFUSALS},
+)
+def preview_skill(
+    request: SkillPreviewRequest,
+    admin: User = Depends(require_signed_in_admin),
+    source: SkillSource = Depends(get_skill_source),
+):
+    """Reads the linked folder at the commit its branch or tag points to now
+    and pins that commit. Nothing is stored: send the returned ``pin`` as
+    ``skill`` to create the Arena Challenge, which reads the same commit."""
+    try:
+        skill = arena_skills.load_from_link(source, arena_skills.parse_link(request.url))
+    except SKILL_ERRORS as exc:
+        raise _skill_failed(exc) from None
+    return SkillPreviewRead(
+        pin=skill.pin.__dict__,
+        url=skill.url,
+        name=skill.name,
+        description=skill.description,
+        license=skill.license,
+        prompt=skill.prompt,
+        files=[file.__dict__ for file in skill.files],
+    )
+
+
 @router.post(
     "",
     response_model=ArenaChallengeRead,
@@ -69,9 +124,16 @@ def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_
     summary="Create an Arena Challenge, Live at once, with its starting Arena Model Pool (admin)",
     responses={
         **NOT_ADMIN,
-        400: {"description": "No inference provider lists a starting model as a text model that is not :free."},
-        422: {"description": "A field is missing or empty, or fewer than two different starting models."},
-        502: {"description": "An inference provider failed."},
+        400: {
+            "description": "No inference provider lists a starting model as a text model that is not :free, "
+            "or the skill cannot be imported."
+        },
+        404: {"description": "The skill's repo or commit is not on GitHub (any more)."},
+        422: {
+            "description": "A field is missing or empty, fewer than two different starting models, or both "
+            "or neither of a prompt and a skill."
+        },
+        502: {"description": "An inference provider, or GitHub, failed."},
         503: {"description": "No inference provider is configured."},
     },
 )
@@ -81,12 +143,26 @@ def create_arena_challenge(
     admin: User = Depends(require_signed_in_admin),
     gateway: ModelGateway = Depends(get_model_gateway),
     clock: Clock = Depends(get_clock),
+    source: SkillSource = Depends(get_skill_source),
+    storage: Callable[[], ObjectStorage] = Depends(get_object_storage_lazily),
 ):
     """The languages and the Arena Prompt can never be changed afterwards.
     The starting models become its Arena Model Pool; nothing is stored if
-    no inference provider offers any one of them."""
+    no inference provider offers any one of them.
+
+    With ``skill`` instead of ``prompt``, the skill is read again at its
+    pinned commit: the prompt it makes becomes the Arena Prompt, and a
+    snapshot of its files is stored privately."""
+    skill = None
+    if fields.skill is not None:
+        try:
+            skill = arena_skills.load_pinned(source, arena_skills.SkillPin(**fields.skill.model_dump()))
+        except SKILL_ERRORS as exc:
+            raise _skill_failed(exc) from None
     try:
-        return arena_challenges.create(db, gateway, fields, admin, clock())
+        return arena_challenges.create(
+            db, gateway, fields, admin, clock(), skill=skill, storage=storage() if skill is not None else None
+        )
     except arena_model_pool.ModelNotOffered as exc:
         raise HTTPException(
             status_code=400,
@@ -202,10 +278,12 @@ def delete_arena_challenge(
     db: db_dependency,
     admin: User = Depends(require_signed_in_admin),
     arena_challenge: ArenaChallenge = Depends(arena_challenge_or_404),
+    storage: Callable[[], ObjectStorage] = Depends(get_object_storage_lazily),
 ):
-    """Only while it has no Battles, so Votes and Ratings never vanish."""
+    """Only while it has no Battles, so Votes and Ratings never vanish. An
+    imported skill's snapshot goes with it."""
     try:
-        arena_challenges.delete(db, arena_challenge)
+        arena_challenges.delete(db, arena_challenge, storage if arena_challenge.skill_source else None)
     except arena_challenges.HasBattles:
         raise HTTPException(
             status_code=409,
