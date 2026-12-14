@@ -159,9 +159,10 @@ class ModelGatewayError(Exception):
 class ModelGatewayNoVisibleAnswer(ModelGatewayError):
     """A completed, billed response with no visible text, not a transport error.
 
-    Existing callers still receive a failure. An evaluation with an explicit
-    candidate-outcome policy may retain the actual empty completion as evidence.
-    No fallback text or unreported billing is supplied by this exception.
+    Callers still receive a typed exception. Human battle generation and AI
+    evaluations with an explicit candidate-outcome policy retain the actual
+    empty completion as a votable outcome. Other callers may treat it as a
+    failure. No fallback text or unreported billing is supplied here.
     """
     def __init__(self, completion: Completion):
         self.completion = completion

@@ -9,10 +9,12 @@ the input text as the user message, the Battle's saved generation settings), and
 Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
 Nothing here depends on the HTTP request that started the Battle.
 
-If one side fails or times out, the other side's call is cancelled and the
-Battle fails. ``BattleWorker.sweep_stuck_battles`` fails Battles still
-generating more than 10 minutes (by the clock port) after they started, e.g.
-because a restart lost their task.
+Provider-confirmed completed responses with no visible text are retained with
+their actual usage and can be voted on. If one side fails or times out, the
+other side's call is cancelled and the Battle fails.
+``BattleWorker.sweep_stuck_battles`` fails Battles still generating more than
+10 minutes (by the clock port) after they started, e.g. because a restart lost
+their task.
 
 In production ``start_battle_workers`` runs workers on daemon threads (only
 when an inference provider is configured) plus a thread that sweeps at
@@ -43,6 +45,7 @@ from ports.model_gateway import (
     ModelGateway,
     ModelGatewayCancelled,
     ModelGatewayError,
+    ModelGatewayNoVisibleAnswer,
     ModelGatewayNotConfigured,
 )
 
@@ -228,6 +231,11 @@ class BattleWorker:
                 settings=request.settings[side],
                 cancel=cancel,
             )
+        except ModelGatewayNoVisibleAnswer as exc:
+            # A provider-confirmed, billed empty response is a completed
+            # outcome for human evaluation. Keep its exact text and usage;
+            # do not cancel the other model or manufacture an answer.
+            completion = exc.completion
         except ModelGatewayCancelled as exc:
             return _Side(error=f"{model_id}: {exc}", cancelled=True)
         except ModelGatewayError as exc:

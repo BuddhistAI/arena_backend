@@ -172,6 +172,10 @@ def translate_outputs(db: Session, gateway: ModelGateway, model_id: str, battle_
 
 
 def _translate_output(gateway: ModelGateway, model_id: str, text: str):
+    # A completed empty answer remains empty in either language. Asking a
+    # translator to fill it would add invented content and another charge.
+    if not text.strip():
+        return text, None
     try:
         return translate(gateway, model_id, ANSWER_PROMPT, text), None
     except Exception as exc:  # noqa: BLE001
