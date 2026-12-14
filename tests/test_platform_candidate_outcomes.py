@@ -111,6 +111,9 @@ def test_judge_empty_still_fails_without_fabricating_a_verdict(client, user_head
     detail = client.get(f"/platform/runs/{run['id']}", headers=user_headers).json()
     assert detail["status"] == "failed" and detail["completed_pairs"] == 0
     assert all(comparison["result"] is None for comparison in detail["comparisons"])
+    assert detail["cost_complete"] and Decimal(str(detail["spent_usd"])) == Decimal("0.0005")
+    invalid = detail["comparisons"][0]["judgements"][0]
+    assert invalid["verdict"] is None and invalid["raw_output"] == "" and invalid["usage"]["finish_reason"] == "length"
     assert len([call for call in provider.calls if call.model_id == JUDGE]) == 1
 
 

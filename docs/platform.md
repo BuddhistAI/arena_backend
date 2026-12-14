@@ -204,6 +204,24 @@ full budget. Worker recovery repeatedly detects heartbeats older than six
 minutes and marks interrupted work failed. Candidate and judge charges are
 reported separately, including for cancelled/failed runs.
 
+Explicit operator continuation reuses each saved `(run, comparison sequence)`.
+Completed comparisons and valid per-judge votes are skipped after checking the
+original question, model pair, display order, cached output/usage and recorded
+request hash. Saved verdicts are already normalized to the original model sides
+and are never swapped again. Charged invalid responses stay in the audit; an
+explicit later attempt may add a valid verdict, but each judge contributes only
+one valid vote. Progress counters count distinct current comparison states.
+
+Before a judge call the comparison is durably marked `calling`. Its finished
+response, token usage, charge and normalized verdict (or charged invalid output)
+are then committed together. An interrupted `calling` checkpoint becomes
+`uncertain`; a worker cannot silently repeat it. Provider billing and the
+checkpoint must be reconciled before an operator explicitly admits the remaining
+work under the budget limits. Recovery never requeues work, never clears
+`cost_complete=false`, and never discards a completed in-flight result. There is
+currently no public resume endpoint: a future owner action must enforce these
+billing checks and reserve the run's remaining budget before queuing it again.
+
 Every AI candidate and judge request enforces its saved token prices through
 [OpenRouter's provider price caps](https://openrouter.ai/docs/guides/routing/provider-selection#max-price).
 The gateway converts USD per token to USD per million tokens for `max_price`,
