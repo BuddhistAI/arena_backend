@@ -203,7 +203,7 @@ def submission_queue():
 
 
 @pytest.fixture
-def submission_worker(app, submission_queue, storage):
+def submission_worker(app, submission_queue, storage, clock):
     """The submission worker, storing to the in-memory object storage. Tests
     call ``submission_worker.drain()`` to run every queued submission to
     completion on the test's thread."""
@@ -211,7 +211,7 @@ def submission_worker(app, submission_queue, storage):
     from submission_worker import SubmissionWorker
 
     return SubmissionWorker(
-        submission_queue=submission_queue, session_factory=database.SessionLocal, storage=storage
+        submission_queue=submission_queue, session_factory=database.SessionLocal, storage=storage, clock=clock
     )
 
 

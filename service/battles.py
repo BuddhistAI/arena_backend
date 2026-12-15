@@ -407,6 +407,14 @@ def vote(
             raise NotTheStarter()
         if battle.status is not BattleStatus.READY:
             raise NotReadyToVote()
+        from service import platform_access
+        evaluation = platform_access.for_arena(db, battle.arena_challenge_id)
+        if evaluation is not None and (
+            "human" not in evaluation.methods or not platform_access.participates(db, evaluation, user)
+        ):
+            # Public rankings never grant voting rights. Recheck assignments
+            # when recording a vote, including after a reviewer is removed.
+            raise NotAnArenaEvaluator()
         battle.status = BattleStatus.VOTED
         battle.result = result
         battle.voted_at = now

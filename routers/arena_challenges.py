@@ -68,7 +68,7 @@ def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_
             continue
         changes = {"can_battle": arena_evaluators.may_battle_in(arena_challenge, user, evaluator_of)}
         if evaluation is not None:
-            changes["can_battle"] = changes["can_battle"] and "human" in evaluation.methods and platform_access.participates(db, evaluation, user)
+            changes["can_battle"] = "human" in evaluation.methods and platform_access.participates(db, evaluation, user)
             if not platform_access.results_visible(db, evaluation, user):
                 changes["battle_count"] = 0
             if not platform_access.materials_visible(db, evaluation, user):

@@ -58,8 +58,10 @@ def may_battle(db: Session, arena_challenge: ArenaChallenge, user: Optional[User
     Arena Evaluators and admins."""
     from service import platform_access
     evaluation = platform_access.for_arena(db, arena_challenge.id)
-    if evaluation is not None and ("human" not in evaluation.methods or not platform_access.participates(db, evaluation, user)):
-        return False
+    if evaluation is not None:
+        # Native evaluations have one authoritative reviewer list. Historical
+        # arena evaluator copies must not grant or revoke native participation.
+        return "human" in evaluation.methods and platform_access.participates(db, evaluation, user)
     if arena_challenge.access is not ArenaChallengeAccess.EVALUATORS:
         return True
     if user is None:
