@@ -26,7 +26,7 @@ MAX_CASES_PER_UPLOAD = 1000
 MAX_DATASET_CASES = 10000
 
 
-def create(db, body, user, now):
+def create(db, body, user, now, *, commit=True):
     values = body.model_dump(exclude={"budget_usd"})
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
     configurations.validate(db, evaluation, user)
@@ -36,6 +36,9 @@ def create(db, body, user, now):
         from models.funding import Allocation
         db.flush()
         db.add(Allocation(evaluation_id=evaluation.id))
+    if not commit:
+        db.flush()
+        return evaluation
     db.commit()
     db.refresh(evaluation)
     return evaluation
