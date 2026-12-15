@@ -184,6 +184,47 @@ def test_completed_first_and_actual_finish_date_ordering_happen_before_paginatio
     assert [item["id"] for item in client.get("/platform/evaluations?method=human").json()["items"]] == [human["id"]]
 
 
+def test_rankings_per_method_and_unranked_evaluations_split_and_page_the_whole_list(
+    client, user_headers, provider, clock, battle_worker,
+):
+    both, _ = complete_ai(client, user_headers, provider, clock, name="Both methods", methods=["human", "ai"])
+    only_ai, _ = complete_ai(client, user_headers, provider, clock, name="AI only")
+    clock.advance(datetime.timedelta(days=1))
+    battle_id = ready_battle(client, user_headers, both["arena_id"], battle_worker)
+    assert vote(client, user_headers, battle_id, "a").status_code == 200
+    waiting = publish(client, user_headers, draft(client, user_headers, name="No results yet"))
+    path = "/platform/evaluations"
+
+    def listed(**params):
+        answer = client.get(path, params=params).json()
+        return [(item["id"], item["top_performing"] and item["top_performing"]["method"]) for item in answer["items"]], answer["total"]
+
+    # Completed AI rankings first, newest first; then the human one, still open.
+    rankings = [(only_ai["id"], "ai"), (both["id"], "ai"), (both["id"], "human")]
+    assert listed(ranked_only=True, per_method=True) == (rankings, 3)
+    assert [listed(ranked_only=True, per_method=True, limit=2, offset=offset) for offset in (0, 2)] == [(rankings[:2], 3), (rankings[2:], 3)]
+    assert listed(ranked_only=True, per_method=True, method="human") == (rankings[2:], 1)
+    # An evaluation with any ranking is not among the others, unless the
+    # chosen method has none.
+    assert listed(unranked_only=True) == ([(waiting["id"], None)], 1)
+    assert {id for id, _ in listed(unranked_only=True, method="human")[0]} == {waiting["id"]}
+    # Each entry carries its own method's results, never another's.
+    for item in client.get(path, params={"per_method": True, "ranked_only": True}).json()["items"]:
+        assert item["result_summary"]["method"] == item["ranking_preview"]["method"] == item["top_performing"]["method"]
+
+
+def test_results_hidden_from_a_viewer_are_listed_as_unranked(client, user_headers, provider, clock, db):
+    from models.platform import Evaluation
+    evaluation, _ = complete_ai(client, user_headers, provider, clock)
+    db.get(Evaluation, uuid.UUID(evaluation["id"])).result_visibility = "team"
+    db.commit()
+    path = "/platform/evaluations"
+    assert client.get(path, params={"ranked_only": True, "per_method": True}).json()["total"] == 0
+    other = client.get(path, params={"unranked_only": True}).json()
+    assert [item["id"] for item in other["items"]] == [evaluation["id"]]
+    assert other["items"][0]["can_view_results"] is False and other["items"][0]["result_summary"] is None
+
+
 def test_hidden_result_summary_does_not_expose_state_or_dates(client, user_headers, provider, db, make_user):
     from models.platform import Evaluation
     from service.platform_catalogue import describe

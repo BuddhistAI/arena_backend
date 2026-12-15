@@ -443,12 +443,15 @@ def all_visible(db, user):
     return result
 
 
-def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, ranked_only=False, limit=100, offset=0):
+def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, exclude=None, ranked_only=False,
+                     unranked_only=False, per_method=False, limit=100, offset=0):
     if mine and user is None:
         raise HTTPException(401, "Sign in to see your evaluations.")
     wanted_tags = {fold(tag.strip()) for tag in (tags if isinstance(tags, list) else (tags or "").split(",")) if tag.strip()}
     result = []
     for evaluation in all_visible(db, user):
+        if exclude and public_id(evaluation) == exclude:
+            continue
         if mine and not access.manages(evaluation, user):
             continue
         if not mine and evaluation.status == "draft":
@@ -464,12 +467,14 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
         haystack = fold(" ".join([evaluation.name, evaluation.description, evaluation.task, *evaluation.tags]))
         if q and not all(word in haystack for word in fold(q).split()):
             continue
-        item = describe(db, evaluation, user, method=method)
-        if ranked_only and not item["top_performing"]:
-            continue
-        result.append(item)
-    result.sort(key=lambda item: result_summary_sort_key(item["result_summary"], item["id"]))
-    return {"items": result[offset:offset + limit], "total": len(result)}
+        for choice in evaluation.methods if per_method and not method else [method]:
+            item = describe(db, evaluation, user, method=choice)
+            ranked = bool(item["top_performing"])
+            if ranked_only and not ranked or unranked_only and ranked:
+                continue
+            result.append((choice or "", item))
+    result.sort(key=lambda entry: (*result_summary_sort_key(entry[1]["result_summary"], entry[1]["id"]), entry[0]))
+    return {"items": [item for _, item in result[offset:offset + limit]], "total": len(result)}
 
 
 def options(db, user):

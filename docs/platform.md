@@ -15,6 +15,17 @@ tags, method labels and operator AI limits. Both `GET /platform/evaluations` and
 and preserve commas within a text title. Discovery defaults to evaluations that
 have an actual ranking. `mine=true` requires authentication.
 
+Both lists are paged by the server: they filter and sort first, then return
+`limit` evaluations from `offset` as `items`, with the `total` number of matches.
+`exclude` leaves one evaluation id out of `items` and `total`, for a page that
+already shows that evaluation above the list.
+
+`GET /platform/evaluations` also accepts `per_method=true`, which lists an
+evaluation once for each of its methods with only that method's results, and
+`unranked_only=true`, the opposite of `ranked_only=true`. The Leaderboards page
+uses `ranked_only` with `per_method` for its rankings (`top_performing.method`
+tells which one an item is), and `unranked_only` for the evaluations below them.
+
 Every evaluation has independent `participant_access` and `result_visibility`
 (`public` or `team`). A draft is visible only to its owner or an administrator.
 Public scores do not expose a team's input texts, skill files, reference answers

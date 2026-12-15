@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from test_arena_challenges import openrouter_lists
+from test_arena_challenges import create_arena_challenge, openrouter, openrouter_lists  # noqa: F401
 from test_create_challenge import category, jsonl
 
 MODELS = ["openai/gpt-5", "anthropic/claude-sonnet-4.5"]
@@ -165,6 +165,31 @@ def test_context_tag_filters_are_exact_and_match_all_selected_tags(client, user_
     assert [item["id"] for item in selected["items"]] == [first["id"]]
     assert client.get("/platform/evaluations?input_language=bo").json()["total"] == 0
     assert client.get("/platform/evaluations?limit=1&offset=1").json()["total"] == 2
+
+
+def test_list_pages_hold_every_evaluation_once_and_leave_out_the_excluded_one(client, user_headers, provider):
+    ids = {publish(client, user_headers, draft(client, user_headers, name=f"Evaluation {number}"))["id"] for number in range(5)}
+    excluded = min(ids)
+
+    def pages(**params):
+        answers = [client.get("/platform/evaluations", params={"limit": 2, "offset": offset, **params}).json() for offset in (0, 2, 4)]
+        return [[item["id"] for item in answer["items"]] for answer in answers], {answer["total"] for answer in answers}
+
+    listed, totals = pages()
+    assert [len(page) for page in listed] == [2, 2, 1] and totals == {5}
+    assert {id for page in listed for id in page} == ids
+
+    listed, totals = pages(exclude=excluded)
+    assert [len(page) for page in listed] == [2, 2, 0] and totals == {4}
+    assert {id for page in listed for id in page} == ids - {excluded}
+    assert pages(exclude="no-such-evaluation")[1] == {5}
+
+
+def test_list_can_exclude_an_arena_challenge_without_its_own_evaluation(client, admin_headers, openrouter):
+    ids = {f"arena:{create_arena_challenge(client, admin_headers, name=name).json()['id']}" for name in ("First", "Second")}
+    excluded = min(ids)
+    answer = client.get("/platform/evaluations", params={"exclude": excluded}).json()
+    assert {item["id"] for item in answer["items"]} == ids - {excluded} and answer["total"] == 1
 
 
 def queue_run(client, headers, evaluation, **options):
