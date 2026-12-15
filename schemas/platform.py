@@ -1,11 +1,13 @@
 """Small, stable API contract shared by Find AI, Evaluate AI and Studio."""
 from decimal import Decimal
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 import datetime
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+from service import scorer_catalogue
 
 Method = Literal["human", "ai", "script"]
 Access = Literal["public", "team"]
@@ -38,8 +40,24 @@ class HumanConfiguration(Fields):
     max_tokens: int = Field(4096, ge=256, le=16384, strict=True)
 
 
+class ScorerChoice(Fields):
+    """The Scorer for script scoring; ``params`` gets the Scorer's defaults filled in."""
+
+    name: Name
+    params: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def known_scorer(self):
+        try:
+            self.params = scorer_catalogue.validate_params(self.name, self.params)
+        except scorer_catalogue.ScorerError as exc:
+            raise ValueError(str(exc)) from None
+        return self
+
+
 class EvaluationCreate(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
+    scorer: Optional[ScorerChoice] = None
     name: Name
     description: str = Field("", max_length=5000)
     task: Task
@@ -77,6 +95,7 @@ class EvaluationCreate(Fields):
 
 class EvaluationPatch(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
+    scorer: Optional[ScorerChoice] = None
     name: Optional[Name] = None
     description: Optional[str] = Field(None, max_length=5000)
     task: Optional[Task] = None

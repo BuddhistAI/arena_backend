@@ -417,6 +417,31 @@ def test_script_benchmark_reuses_scorer_and_keeps_files_and_sync_private(client,
     assert client.get(f"/challenges/{evaluation['benchmark_id']}/download/dataset", headers=user_headers, follow_redirects=False).status_code == 307
 
 
+def test_script_draft_keeps_its_scorer_until_the_benchmark_locks_it(client, user_headers, category, storage):
+    evaluation = draft(client, user_headers, methods=["script"], scorer={"name": "wer"})
+    path = f"/platform/evaluations/{evaluation['id']}"
+    assert evaluation["scorer"] == {"name": "wer", "params": {"language": "bo"}}
+
+    changed = client.patch(path, headers=user_headers, json={"scorer": {"name": "cer", "params": {"language": "en"}}})
+    assert changed.status_code == 200, changed.text
+    assert client.get(path, headers=user_headers).json()["scorer"] == {"name": "cer", "params": {"language": "en"}}
+
+    attached = client.post(f"{path}/benchmark", headers=user_headers,
+        data={"category_id": str(category.id), "scorer_name": "cer", "scorer_params": '{"language": "en"}'},
+        files={"inputs_file": ("inputs.jsonl", jsonl({"id": "1", "input": None})), "ground_truth_file": ("truth.jsonl", jsonl({"id": "1", "reference": "text"}))})
+    assert attached.status_code == 201, attached.text
+    assert attached.json()["scorer"] == {"name": "cer", "params": {"language": "en"}}
+    assert client.patch(path, headers=user_headers, json={"scorer": {"name": "wer"}}).status_code == 409
+    assert client.patch(path, headers=user_headers, json={"scorer": {"name": "cer", "params": {"language": "en"}}}).status_code == 200
+
+
+@pytest.mark.parametrize("scorer", [{"name": "no_such_scorer"}, {"name": "span_f1", "params": {"iou_threshold": 2}}, {"name": "cer", "params": {"unknown": 1}}])
+def test_script_draft_rejects_an_unusable_scorer(client, user_headers, scorer):
+    evaluation = draft(client, user_headers, methods=["script"])
+    assert evaluation["scorer"] is None
+    assert client.patch(f"/platform/evaluations/{evaluation['id']}", headers=user_headers, json={"scorer": scorer}).status_code == 422
+
+
 def test_accepted_script_cases_create_a_new_benchmark_without_changing_original(client, user_headers, category, storage, provider, db):
     import io
     import zipfile

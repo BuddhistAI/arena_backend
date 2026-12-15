@@ -386,6 +386,14 @@ def recommendations(board):
     return top, value
 
 
+def scorer_choice(db, evaluation):
+    """The Scorer of the attached benchmark, or the draft's choice before there is one."""
+    benchmark = db.get(Challenge, evaluation.benchmark_id) if evaluation.benchmark_id else None
+    if benchmark:
+        return {"name": benchmark.scorer_name, "params": benchmark.scorer_params or {}}
+    return evaluation.scorer
+
+
 def describe(db, evaluation, user, *, method=None, detail=False):
     can_manage = access.manages(evaluation, user)
     can_view = access.results_visible(db, evaluation, user)
@@ -429,7 +437,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         result.update(configurations=evaluation.configurations, prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
-                      judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id)
+                      judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id,
+                      scorer=scorer_choice(db, evaluation))
     return result
 
 
