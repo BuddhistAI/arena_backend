@@ -215,6 +215,8 @@ def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Resp
     row = catalogue.lookup(db, evaluation_id, user)
     access.guard(db, row, user, results=True)
     full = user is not None and access.materials_visible(db, row, user)
+    if full:
+        evidence.limit_reads(user.id)
     sample = row.status == "published" and row.participant_access == "public" and row.result_visibility == "public"
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
@@ -229,6 +231,7 @@ def download_dataset(evaluation_id: str, db: DB, user: Viewer, version: Optional
         access.guard(db, row, user, participation=True)
     if user is None:
         raise HTTPException(401, "Sign in to download the complete benchmark.")
+    evidence.limit_reads(user.id)
     item = evaluations.dataset(db, row, version)
     if item is None:
         raise HTTPException(404, "No accepted dataset version exists yet.")
@@ -290,6 +293,8 @@ def run_detail(run_id: uuid.UUID, db: DB, user: Viewer):
     row = catalogue.lookup(db, str(run.evaluation_id), user)
     access.guard(db, row, user, results=True)
     can_read_materials = user is not None and access.materials_visible(db, row, user)
+    if can_read_materials:
+        evidence.limit_reads(user.id)
     result = ai.read_run(db, run, detail=can_read_materials)
     result["details_withheld"] = not can_read_materials
     if not can_read_materials:
