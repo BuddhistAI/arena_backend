@@ -50,6 +50,8 @@ def patch(db, evaluation, body, user, now):
     immutable = {"task", "input_language", "output_language", "methods", "prompt", "skill_url", "model_ids", "configurations"}
     if evaluation.status != "draft" and any(name in changes and changes[name] != getattr(evaluation, name) for name in immutable):
         raise HTTPException(409, "Published task, languages, methods, model pool and instructions are fixed. Create a new evaluation to compare a changed setup.")
+    if evaluation.benchmark_id and "scorer" in changes and changes["scorer"] != catalogue.scorer_choice(db, evaluation):
+        raise HTTPException(409, "The attached benchmark files were checked against its scoring method. Create a new evaluation to use another one.")
     nonnullable = {"name", "description", "task", "input_language", "output_language", "tags", "methods", "model_ids", "judge_model_ids", "participant_access", "result_visibility", "reference_mode"}
     if any(name in nonnullable and value is None for name, value in changes.items()):
         raise HTTPException(422, "Required fields cannot be null.")

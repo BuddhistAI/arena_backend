@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from test_arena_challenges import openrouter_lists
+from test_arena_challenges import create_arena_challenge, openrouter, openrouter_lists  # noqa: F401
 from test_create_challenge import category, jsonl
 
 MODELS = ["openai/gpt-5", "anthropic/claude-sonnet-4.5"]
@@ -165,6 +165,31 @@ def test_context_tag_filters_are_exact_and_match_all_selected_tags(client, user_
     assert [item["id"] for item in selected["items"]] == [first["id"]]
     assert client.get("/platform/evaluations?input_language=bo").json()["total"] == 0
     assert client.get("/platform/evaluations?limit=1&offset=1").json()["total"] == 2
+
+
+def test_list_pages_hold_every_evaluation_once_and_leave_out_the_excluded_one(client, user_headers, provider):
+    ids = {publish(client, user_headers, draft(client, user_headers, name=f"Evaluation {number}"))["id"] for number in range(5)}
+    excluded = min(ids)
+
+    def pages(**params):
+        answers = [client.get("/platform/evaluations", params={"limit": 2, "offset": offset, **params}).json() for offset in (0, 2, 4)]
+        return [[item["id"] for item in answer["items"]] for answer in answers], {answer["total"] for answer in answers}
+
+    listed, totals = pages()
+    assert [len(page) for page in listed] == [2, 2, 1] and totals == {5}
+    assert {id for page in listed for id in page} == ids
+
+    listed, totals = pages(exclude=excluded)
+    assert [len(page) for page in listed] == [2, 2, 0] and totals == {4}
+    assert {id for page in listed for id in page} == ids - {excluded}
+    assert pages(exclude="no-such-evaluation")[1] == {5}
+
+
+def test_list_can_exclude_an_arena_challenge_without_its_own_evaluation(client, admin_headers, openrouter):
+    ids = {f"arena:{create_arena_challenge(client, admin_headers, name=name).json()['id']}" for name in ("First", "Second")}
+    excluded = min(ids)
+    answer = client.get("/platform/evaluations", params={"exclude": excluded}).json()
+    assert {item["id"] for item in answer["items"]} == ids - {excluded} and answer["total"] == 1
 
 
 def queue_run(client, headers, evaluation, **options):
@@ -390,6 +415,31 @@ def test_script_benchmark_reuses_scorer_and_keeps_files_and_sync_private(client,
         assert client.get(path).status_code == 404, path
     assert client.get("/results/debug/all-data").json()["challenges"] == []
     assert client.get(f"/challenges/{evaluation['benchmark_id']}/download/dataset", headers=user_headers, follow_redirects=False).status_code == 307
+
+
+def test_script_draft_keeps_its_scorer_until_the_benchmark_locks_it(client, user_headers, category, storage):
+    evaluation = draft(client, user_headers, methods=["script"], scorer={"name": "wer"})
+    path = f"/platform/evaluations/{evaluation['id']}"
+    assert evaluation["scorer"] == {"name": "wer", "params": {"language": "bo"}}
+
+    changed = client.patch(path, headers=user_headers, json={"scorer": {"name": "cer", "params": {"language": "en"}}})
+    assert changed.status_code == 200, changed.text
+    assert client.get(path, headers=user_headers).json()["scorer"] == {"name": "cer", "params": {"language": "en"}}
+
+    attached = client.post(f"{path}/benchmark", headers=user_headers,
+        data={"category_id": str(category.id), "scorer_name": "cer", "scorer_params": '{"language": "en"}'},
+        files={"inputs_file": ("inputs.jsonl", jsonl({"id": "1", "input": None})), "ground_truth_file": ("truth.jsonl", jsonl({"id": "1", "reference": "text"}))})
+    assert attached.status_code == 201, attached.text
+    assert attached.json()["scorer"] == {"name": "cer", "params": {"language": "en"}}
+    assert client.patch(path, headers=user_headers, json={"scorer": {"name": "wer"}}).status_code == 409
+    assert client.patch(path, headers=user_headers, json={"scorer": {"name": "cer", "params": {"language": "en"}}}).status_code == 200
+
+
+@pytest.mark.parametrize("scorer", [{"name": "no_such_scorer"}, {"name": "span_f1", "params": {"iou_threshold": 2}}, {"name": "cer", "params": {"unknown": 1}}])
+def test_script_draft_rejects_an_unusable_scorer(client, user_headers, scorer):
+    evaluation = draft(client, user_headers, methods=["script"])
+    assert evaluation["scorer"] is None
+    assert client.patch(f"/platform/evaluations/{evaluation['id']}", headers=user_headers, json={"scorer": scorer}).status_code == 422
 
 
 def test_accepted_script_cases_create_a_new_benchmark_without_changing_original(client, user_headers, category, storage, provider, db):

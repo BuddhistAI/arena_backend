@@ -386,6 +386,14 @@ def recommendations(board):
     return top, value
 
 
+def scorer_choice(db, evaluation):
+    """The Scorer of the attached benchmark, or the draft's choice before there is one."""
+    benchmark = db.get(Challenge, evaluation.benchmark_id) if evaluation.benchmark_id else None
+    if benchmark:
+        return {"name": benchmark.scorer_name, "params": benchmark.scorer_params or {}}
+    return evaluation.scorer
+
+
 def describe(db, evaluation, user, *, method=None, detail=False):
     can_manage = access.manages(evaluation, user)
     can_view = access.results_visible(db, evaluation, user)
@@ -429,7 +437,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         result.update(configurations=evaluation.configurations, prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
-                      judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id)
+                      judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id,
+                      scorer=scorer_choice(db, evaluation))
     return result
 
 
@@ -443,12 +452,15 @@ def all_visible(db, user):
     return result
 
 
-def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, ranked_only=False, limit=100, offset=0):
+def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, exclude=None, ranked_only=False,
+                     unranked_only=False, per_method=False, limit=100, offset=0):
     if mine and user is None:
         raise HTTPException(401, "Sign in to see your evaluations.")
     wanted_tags = {fold(tag.strip()) for tag in (tags if isinstance(tags, list) else (tags or "").split(",")) if tag.strip()}
     result = []
     for evaluation in all_visible(db, user):
+        if exclude and public_id(evaluation) == exclude:
+            continue
         if mine and not access.manages(evaluation, user):
             continue
         if not mine and evaluation.status == "draft":
@@ -464,12 +476,14 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
         haystack = fold(" ".join([evaluation.name, evaluation.description, evaluation.task, *evaluation.tags]))
         if q and not all(word in haystack for word in fold(q).split()):
             continue
-        item = describe(db, evaluation, user, method=method)
-        if ranked_only and not item["top_performing"]:
-            continue
-        result.append(item)
-    result.sort(key=lambda item: result_summary_sort_key(item["result_summary"], item["id"]))
-    return {"items": result[offset:offset + limit], "total": len(result)}
+        for choice in evaluation.methods if per_method and not method else [method]:
+            item = describe(db, evaluation, user, method=choice)
+            ranked = bool(item["top_performing"])
+            if ranked_only and not ranked or unranked_only and ranked:
+                continue
+            result.append((choice or "", item))
+    result.sort(key=lambda entry: (*result_summary_sort_key(entry[1]["result_summary"], entry[1]["id"]), entry[0]))
+    return {"items": [item for _, item in result[offset:offset + limit]], "total": len(result)}
 
 
 def options(db, user):

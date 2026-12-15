@@ -70,16 +70,20 @@ def filters(q: Optional[str] = Query(None, max_length=300), input_language: Opti
             output_language: Optional[str] = Query(None, max_length=40), tags: Optional[str] = Query(None, max_length=3000),
             tag: Optional[list[str]] = Query(None), task: Optional[str] = Query(None, max_length=80),
             method: Optional[str] = Query(None, pattern="^(human|ai|script)$"), mine: bool = False,
+            exclude: Optional[str] = Query(None, max_length=100, description="Leave out this evaluation id, and do not count it."),
             limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
     if tag and (len(tag) > 30 or any(len(value) > 80 for value in tag)):
         raise HTTPException(422, "Choose at most 30 context tags of 80 characters each.")
     return dict(q=q, input_language=input_language, output_language=output_language, tags=tag if tag is not None else tags,
-                task=task, method=method, mine=mine, limit=limit, offset=offset)
+                task=task, method=method, mine=mine, exclude=exclude, limit=limit, offset=offset)
 
 
 @router.get("/evaluations")
-def evaluation_list(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_only: bool = False):
-    return catalogue.list_evaluations(db, user, **selection, ranked_only=ranked_only)
+def evaluation_list(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_only: bool = False,
+                    unranked_only: bool = Query(False, description="Only evaluations with no ranking this viewer may see."),
+                    per_method: bool = Query(False, description="List an evaluation once for each of its methods, with that method's results.")):
+    return catalogue.list_evaluations(db, user, **selection, ranked_only=ranked_only,
+                                      unranked_only=unranked_only, per_method=per_method)
 
 
 @router.get("/discovery")

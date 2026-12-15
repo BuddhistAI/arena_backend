@@ -43,6 +43,8 @@ class Evaluation(Base):
     prompt = Column(Text, nullable=True)
     skill_url = Column(Text, nullable=True)
     configurations = Column(JSON)
+    # A draft's choice, {"name", "params"}. An attached benchmark's own Scorer replaces it.
+    scorer = Column(JSON)
     model_ids = Column(JSON, nullable=False, default=list)
     judge_model_ids = Column(JSON, nullable=False, default=list)
     rubric = Column(Text, nullable=True)
