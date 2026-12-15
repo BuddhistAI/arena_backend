@@ -3,6 +3,7 @@
 Every recommendation refers to one evaluation and one method. Best value uses
 a disclosed eligibility rule, not division by Elo's arbitrary starting value.
 """
+import datetime
 import uuid
 import unicodedata
 from collections import defaultdict
@@ -15,6 +16,7 @@ from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus
 from models.arena_model_pool import ArenaModelPoolEntry
 from models.battle import BattleStatus, VoteResult
 from models.platform import AiComparison, AiRun, Evaluation, EvaluationMember, DatasetVersion
+from models.submission import SubmissionStatus
 from models.user import User
 from service import platform_access as access
 from service.leaderboard import read_leaderboard
@@ -199,6 +201,99 @@ def _candidate_cost_complete(db, run):
     return False
 
 
+def _utc_iso(value):
+    """Database timestamps are naive UTC; never send an ambiguous local time."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _case_count(db, evaluation, method, run=None):
+    if run is not None:
+        return len(run.inputs)
+    number = evaluation.benchmark_dataset_version if method == "script" else evaluation.dataset_version
+    version = db.query(DatasetVersion).filter_by(evaluation_id=evaluation.id, version=number).first() if number else None
+    if version is not None:
+        return len(version.cases)
+    arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
+    return arena.question_count if arena and method == "human" else None
+
+
+def _result_summary(db, evaluation, method, rows, total, updated, run, run_id):
+    """Describe the evidence actually shown, independently of publication state."""
+    summary = dict(method=method, status="not_started", evaluated_at=None, date_kind=None,
+                   has_results=bool(rows), entry_count=total if method == "script" else len(rows),
+                   case_count=None, comparison_count=total if method != "script" else None,
+                   completed_count=None, total_count=None)
+    if method == "ai":
+        # An active/newer attempt must not relabel an older completed board.
+        # Without a board, report only this dataset's latest attempt (or the
+        # explicitly requested run), never an unrelated historical result.
+        evidence_run = run
+        if evidence_run is None:
+            query = db.query(AiRun).filter(AiRun.evaluation_id == evaluation.id)
+            if run_id:
+                query = query.filter(AiRun.id == uuid.UUID(run_id))
+            else:
+                query = query.filter(AiRun.dataset_version == evaluation.dataset_version)
+            evidence_run = query.order_by(AiRun.created_at.desc(), AiRun.id).first()
+        if evidence_run is not None:
+            summary.update(
+                status={"queued": "in_progress", "running": "in_progress", "budget_exhausted": "incomplete"}.get(evidence_run.status, evidence_run.status),
+                completed_count=evidence_run.completed_pairs,
+                total_count=evidence_run.total_pairs,
+            )
+            # A selected partial board has a genuine terminal evidence date,
+            # but remains incomplete. A budget stop with no results has none.
+            if run is not None and run.completed_at is not None and (
+                run.status == "completed" or run.status == "budget_exhausted" and rows
+            ):
+                summary.update(evaluated_at=_utc_iso(run.completed_at), date_kind="completed")
+        summary["case_count"] = _case_count(db, evaluation, method, evidence_run)
+    elif method == "human":
+        arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
+        if total:
+            summary["status"] = "completed" if arena and arena.status == ArenaChallengeStatus.CLOSED else "in_progress"
+            if updated is not None:
+                summary.update(evaluated_at=_utc_iso(updated), date_kind="last_vote")
+        summary["case_count"] = _case_count(db, evaluation, method)
+    else:
+        if rows:
+            summary.update(status="completed", completed_count=total)
+            # Match the ranked live submissions. Do not use editable challenge
+            # or sync timestamps, and do not invent dates for historic scores.
+            scored_at = db.query(func.max(Submission.scored_at)).filter(
+                Submission.challenge_id == evaluation.benchmark_id,
+                Submission.status == SubmissionStatus.COMPLETED,
+                Submission.is_live,
+            ).scalar()
+            if scored_at is not None:
+                summary.update(evaluated_at=_utc_iso(scored_at), date_kind="scored")
+        elif evaluation.benchmark_id:
+            attempts = db.query(Submission.status).filter(
+                Submission.challenge_id == evaluation.benchmark_id, Submission.is_live,
+            ).all()
+            if any(status in (SubmissionStatus.PENDING, SubmissionStatus.PROCESSING) for (status,) in attempts):
+                summary["status"] = "in_progress"
+            elif any(status == SubmissionStatus.FAILED for (status,) in attempts):
+                summary["status"] = "failed"
+        summary["case_count"] = _case_count(db, evaluation, method)
+    return summary
+
+
+def result_summary_sort_key(summary, stable_id=""):
+    """Shared catalogue/board priority, applied before any pagination."""
+    summary = summary or {}
+    has_results = summary.get("has_results", False)
+    status = summary.get("status")
+    group = 0 if has_results and status == "completed" else 1 if has_results else 2 if status == "in_progress" else 3
+    moment = summary.get("evaluated_at")
+    latest = -datetime.datetime.fromisoformat(moment.replace("Z", "+00:00")).timestamp() if moment else float("inf")
+    return (group, latest, -(summary.get("comparison_count") or 0), -(summary.get("entry_count") or 0), stable_id)
+
+
 def ranking(db, evaluation, user, method, *, run_id=None):
     if method not in evaluation.methods:
         raise HTTPException(422, "That evaluation does not use this method.")
@@ -238,6 +333,7 @@ def ranking(db, evaluation, user, method, *, run_id=None):
             row.update(download_url=None, setup_url=None, skill_download_available=False)
     return dict(evaluation_id=public_id(evaluation), method=method, metric_label=label, higher_is_better=higher,
                 rows=rows, total_votes=total, updated_at=updated, description=description,
+                result_summary=_result_summary(db, evaluation, method, rows, total, updated, run, run_id),
                 candidate_cost_complete=candidate_cost_complete, cost_note=cost_note,
                 run_id=str(run.id) if run else None, dataset_version=run.dataset_version if run else evaluation.benchmark_dataset_version if method == "script" else None,
                 run_status=run.status if run else None, completed_pairs=run.completed_pairs if run else None,
@@ -272,16 +368,15 @@ def describe(db, evaluation, user, *, method=None, detail=False):
     if getattr(evaluation, "_legacy_id", None) and arena:
         from service.arena_evaluators import may_battle
         can_participate = evaluation.status == "published" and may_battle(db, arena, user)
-    top, value, cost_note = None, None, None
+    top, value, cost_note, result_summary = None, None, None, None
     if can_view:
-        for choice in ([method] if method else evaluation.methods):
-            if choice not in evaluation.methods:
-                continue
-            board = ranking(db, evaluation, user, choice)
+        boards = [ranking(db, evaluation, user, choice)
+                  for choice in ([method] if method else evaluation.methods) if choice in evaluation.methods]
+        if boards:
+            board = min(boards, key=lambda item: result_summary_sort_key(item["result_summary"], item["method"]))
             top, value = recommendations(board)
-            if top:
-                cost_note = board.get("cost_note")
-                break
+            result_summary = board["result_summary"]
+            cost_note = board.get("cost_note")
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
                   methods=evaluation.methods, participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
@@ -296,7 +391,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   revision=evaluation.revision or 1, parent_id=str(evaluation.parent_id) if evaluation.parent_id else None,
                   dataset_case_count=len(version.cases) if version else None,
                   created_at=evaluation.created_at, updated_at=evaluation.updated_at,
-                  top_performing=top, best_value=value, cost_note=cost_note,
+                  top_performing=top, best_value=value, cost_note=cost_note, result_summary=result_summary,
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         result.update(prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
@@ -339,6 +434,7 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
         if ranked_only and not item["top_performing"]:
             continue
         result.append(item)
+    result.sort(key=lambda item: result_summary_sort_key(item["result_summary"], item["id"]))
     return {"items": result[offset:offset + limit], "total": len(result)}
 
 

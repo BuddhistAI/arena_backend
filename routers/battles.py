@@ -255,6 +255,10 @@ def vote_on_battle(
     Battle, which now names both models; Rating changes are never returned."""
     try:
         voted = battles.vote(db, user, battle.id, vote.result, clock(), note=vote.note)
+    except battles.NotAnArenaEvaluator:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="You no longer have permission to vote in this evaluation."
+        )
     except battles.NotTheStarter:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can vote on it."

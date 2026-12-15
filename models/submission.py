@@ -58,6 +58,9 @@ class Submission(Base):
     # Unrounded, so ranking ties are broken by the real value.
     headline_metric = Column(Float, nullable=True)
     score_details = Column(JSON, nullable=True)
+    # Actual successful scoring time. Historical rows remain unknown; neither
+    # submission nor synchronization timestamps establish when scoring finished.
+    scored_at = Column(DateTime, nullable=True)
     # Challenge Repo: the Submission's folder, set once it is published.
     # Its sync rides on the Challenge's (see ``sync_worker``).
     repo_path = Column(String, nullable=True)

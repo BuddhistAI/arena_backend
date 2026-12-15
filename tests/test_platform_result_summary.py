@@ -1,0 +1,202 @@
+"""Result state and dates come from scored evidence, never metadata edits."""
+import datetime
+import uuid
+
+import pytest
+
+from test_platform import (accept, cases, contribute, draft, drain_ai, provider,
+                           publish, queue_run)
+from test_battle_vote import vote
+from test_model_submission import category, challenge, participant, submit
+
+
+def board(client, evaluation, method="ai", **params):
+    response = client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard", params={"method": method, **params})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def complete_ai(client, headers, provider, clock, *, name="Completed AI", methods=None):
+    evaluation = publish(client, headers, draft(client, headers, name=name, methods=methods or ["ai"]))
+    cases(client, headers, evaluation)
+    run = queue_run(client, headers, evaluation)
+    clock.advance(datetime.timedelta(hours=1))
+    drain_ai(provider, clock)
+    return evaluation, run
+
+
+def ready_battle(client, headers, arena_id, worker):
+    response = client.post("/arena/battles", json={"arena_challenge_id": arena_id}, headers=headers)
+    assert response.status_code == 202, response.text
+    worker.drain()
+    return response.json()["id"]
+
+
+def test_ai_result_date_is_actual_completion_and_survives_metadata_edits_and_a_new_attempt(
+    client, user_headers, provider, clock,
+):
+    evaluation, run = complete_ai(client, user_headers, provider, clock)
+    expected = dict(method="ai", status="completed", evaluated_at=clock().isoformat() + "Z",
+                    date_kind="completed", has_results=True, entry_count=2, case_count=2,
+                    comparison_count=2, completed_count=2, total_count=2)
+    assert board(client, evaluation)["result_summary"] == expected
+    clock.advance(datetime.timedelta(days=1))
+    edited = client.patch(f"/platform/evaluations/{evaluation['id']}", headers=user_headers,
+                          json={"description": "Updated description, same completed results."}).json()
+    assert edited["result_summary"] == expected
+    assert edited["updated_at"] != expected["evaluated_at"]
+    queue_run(client, user_headers, evaluation)
+    current = board(client, evaluation)
+    assert current["run_id"] == run["id"] and current["result_summary"] == expected
+
+
+def test_old_dataset_completion_does_not_complete_a_new_dataset(client, user_headers, provider, clock):
+    evaluation, _ = complete_ai(client, user_headers, provider, clock)
+    entry = contribute(client, user_headers, evaluation, {"id": "q3", "input": "Another question?", "reference": "A reference."})
+    accept(client, user_headers, entry)
+    result = board(client, evaluation)
+    assert result["rows"] == []
+    summary = result["result_summary"]
+    assert summary["status"] == "not_started" and summary["case_count"] == 3
+    assert summary["evaluated_at"] is summary["date_kind"] is None
+    assert not summary["has_results"]
+    assert client.get("/platform/discovery?method=ai").json()["total"] == 0
+
+
+@pytest.mark.parametrize("state,expected", [("queued", "in_progress"), ("running", "in_progress"), ("failed", "failed"), ("cancelled", "cancelled")])
+def test_latest_current_attempt_state_never_fabricates_a_result_date(
+    client, user_headers, provider, clock, db, state, expected,
+):
+    from models.platform import AiRun
+    evaluation = publish(client, user_headers, draft(client, user_headers, methods=["ai"]))
+    cases(client, user_headers, evaluation)
+    run = queue_run(client, user_headers, evaluation)
+    stored = db.get(AiRun, uuid.UUID(run["id"]))
+    stored.status = state
+    stored.completed_at = clock() if state in ("failed", "cancelled") else None
+    db.commit()
+    summary = board(client, evaluation)["result_summary"]
+    assert summary["status"] == expected and not summary["has_results"]
+    assert summary["evaluated_at"] is summary["date_kind"] is None
+    assert (summary["completed_count"], summary["total_count"]) == (0, 2)
+    assert provider.calls == []
+
+
+def test_explicit_partial_run_has_incomplete_summary_and_is_not_default_ranked_results(
+    client, user_headers, provider, clock, db,
+):
+    from models.platform import AiRun
+    evaluation, run = complete_ai(client, user_headers, provider, clock)
+    stored = db.get(AiRun, uuid.UUID(run["id"]))
+    stored.status = "budget_exhausted"
+    stored.total_pairs = 4
+    db.commit()
+    current = board(client, evaluation)
+    assert current["rows"] == [] and current["result_summary"]["status"] == "incomplete"
+    historical = board(client, evaluation, run_id=run["id"])
+    summary = historical["result_summary"]
+    assert historical["run_id"] == run["id"] and summary["has_results"]
+    assert summary["status"] == "incomplete" and summary["comparison_count"] == 2
+    assert (summary["completed_count"], summary["total_count"]) == (2, 4)
+    assert summary["evaluated_at"] == clock().isoformat() + "Z"
+    assert summary["date_kind"] == "completed"
+    assert client.get("/platform/discovery?method=ai").json()["total"] == 0
+
+
+def test_completed_ai_recommendation_and_status_beat_newer_human_vote_in_multi_method_evaluation(
+    client, user_headers, provider, clock, battle_worker,
+):
+    evaluation, _ = complete_ai(client, user_headers, provider, clock, methods=["human", "ai"])
+    clock.advance(datetime.timedelta(days=1))
+    battle_id = ready_battle(client, user_headers, evaluation["arena_id"], battle_worker)
+    assert vote(client, user_headers, battle_id, "a").status_code == 200
+    described = client.get(f"/platform/evaluations/{evaluation['id']}").json()
+    assert described["top_performing"]["method"] == described["result_summary"]["method"] == "ai"
+    assert described["result_summary"]["status"] == "completed"
+    human = client.get(f"/platform/evaluations/{evaluation['id']}?method=human").json()
+    assert human["top_performing"]["method"] == human["result_summary"]["method"] == "human"
+    assert human["result_summary"]["status"] == "in_progress"
+
+
+def test_human_voting_status_and_last_vote_are_independent_of_archive_date(
+    client, user_headers, provider, clock, battle_worker,
+):
+    evaluation = publish(client, user_headers, draft(client, user_headers, methods=["human"]))
+    cases(client, user_headers, evaluation)
+    assert board(client, evaluation, "human")["result_summary"]["status"] == "not_started"
+    battle_id = ready_battle(client, user_headers, evaluation["arena_id"], battle_worker)
+    clock.advance(datetime.timedelta(hours=2))
+    assert vote(client, user_headers, battle_id, "a").status_code == 200
+    last_vote = clock().isoformat() + "Z"
+    summary = board(client, evaluation, "human")["result_summary"]
+    assert summary["status"] == "in_progress" and summary["comparison_count"] == 1
+    assert summary["date_kind"] == "last_vote" and summary["evaluated_at"] == last_vote
+    clock.advance(datetime.timedelta(days=3))
+    archived = client.patch(f"/platform/evaluations/{evaluation['id']}", headers=user_headers, json={"status": "archived"})
+    assert archived.status_code == 200, archived.text
+    summary = board(client, evaluation, "human")["result_summary"]
+    assert summary["status"] == "completed" and summary["evaluated_at"] == last_vote
+    assert summary["date_kind"] == "last_vote"
+
+
+def test_script_records_scoring_clock_and_historical_scores_keep_unknown_dates(
+    client, challenge, participant, headers_for, submission_worker, clock, db,
+):
+    from models import Submission, Challenge
+    evaluation = {"id": f"benchmark:{challenge['id']}"}
+    assert board(client, evaluation, "script")["result_summary"]["status"] == "not_started"
+    response = submit(client, headers_for(participant), challenge)
+    assert response.status_code == 202, response.text
+    assert board(client, evaluation, "script")["result_summary"]["status"] == "in_progress"
+    clock.advance(datetime.timedelta(hours=2))
+    assert submission_worker.drain() == 1
+    summary = board(client, evaluation, "script")["result_summary"]
+    assert summary["status"] == "completed" and summary["entry_count"] == 1
+    assert summary["date_kind"] == "scored" and summary["evaluated_at"] == clock().isoformat() + "Z"
+    stored = db.get(Submission, uuid.UUID(response.json()["id"]))
+    assert stored.scored_at == clock()
+    stored.scored_at = None  # An old scored row has no reliable finish date.
+    stored.updated_at = clock() + datetime.timedelta(days=10)
+    db.get(Challenge, uuid.UUID(challenge["id"])).updated_at = stored.updated_at
+    db.commit()
+    summary = board(client, evaluation, "script")["result_summary"]
+    assert summary["status"] == "completed" and summary["has_results"]
+    assert summary["evaluated_at"] is summary["date_kind"] is None
+
+
+def test_completed_first_and_actual_finish_date_ordering_happen_before_pagination(
+    client, user_headers, provider, clock, battle_worker, db,
+):
+    from models.platform import Evaluation
+    first, _ = complete_ai(client, user_headers, provider, clock, name="First completed")
+    second, _ = complete_ai(client, user_headers, provider, clock, name="Second completed")
+    # Creation/metadata times intentionally conflict with finish order.
+    db.get(Evaluation, uuid.UUID(first["id"])).created_at = clock() + datetime.timedelta(days=100)
+    db.commit()
+    clock.advance(datetime.timedelta(days=1))
+    human = publish(client, user_headers, draft(client, user_headers, name="New human vote", methods=["human"]))
+    cases(client, user_headers, human)
+    battle_id = ready_battle(client, user_headers, human["arena_id"], battle_worker)
+    assert vote(client, user_headers, battle_id, "a").status_code == 200
+    expected = [second["id"], first["id"], human["id"]]
+    for path in ("/platform/evaluations", "/platform/discovery"):
+        assert [client.get(path, params={"limit": 1, "offset": offset}).json()["items"][0]["id"] for offset in range(3)] == expected
+    assert [item["id"] for item in client.get("/platform/evaluations?method=human").json()["items"]] == [human["id"]]
+
+
+def test_hidden_result_summary_does_not_expose_state_or_dates(client, user_headers, provider, db, make_user):
+    from models.platform import Evaluation
+    from service.platform_catalogue import describe
+    evaluation = draft(client, user_headers, participant_access="team", result_visibility="team")
+    stored = db.get(Evaluation, uuid.UUID(evaluation["id"]))
+    outsider = make_user(name="summary-outsider")
+    for viewer in (None, outsider):
+        item = describe(db, stored, viewer)
+        assert item["can_view_results"] is False
+        assert item["result_summary"] is item["top_performing"] is None
+
+
+def test_utc_serializer_converts_aware_dates_without_local_time_ambiguity():
+    from service.platform_catalogue import _utc_iso
+    india = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    assert _utc_iso(datetime.datetime(2026, 12, 15, 5, 14, 20, tzinfo=india)) == "2026-12-14T23:44:20Z"

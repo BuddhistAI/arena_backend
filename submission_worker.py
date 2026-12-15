@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 import models
 from models.submission import SubmissionStatus
+from ports.clock import Clock, utc_now
 from ports.object_storage import ObjectNotFound, ObjectStorage
 from service import scorer_catalogue
 
@@ -99,11 +100,13 @@ class SubmissionWorker:
         session_factory: Callable[[], Session],
         storage: ObjectStorage,
         worker_id: int = 1,
+        clock: Clock = utc_now,
     ) -> None:
         self.submission_queue = submission_queue
         self.session_factory = session_factory
         self.storage = storage
         self.worker_id = worker_id
+        self.clock = clock
         self.is_running = False
 
     def drain(self) -> int:
@@ -184,6 +187,7 @@ class SubmissionWorker:
         submission.headline_metric = result.headline_metric
         submission.score_details = result.details
         submission.status = SubmissionStatus.COMPLETED
+        submission.scored_at = self.clock()
         submission.status_message = None
         challenge.queue_sync()
         db.commit()
