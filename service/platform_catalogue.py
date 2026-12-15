@@ -386,9 +386,14 @@ def ranking(db, evaluation, user, method, *, run_id=None):
 
 
 def _eligible(board):
-    return bool(board["rows"]) and (
-        board["method"] != "human" or board["result_summary"]["least_votes"] >= MIN_HUMAN_VOTES
-    )
+    if not board["rows"]:
+        return False
+    if board["method"] != "human":
+        return True
+    # Standalone boards can supply just the participant rows. Catalogue boards
+    # always include a summary that also covers never-rated participants.
+    coverage = board.get("result_summary") or _human_coverage(board["rows"], ())
+    return coverage["least_votes"] >= MIN_HUMAN_VOTES
 
 
 def recommendations(board):
