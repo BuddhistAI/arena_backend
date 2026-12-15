@@ -16,8 +16,8 @@ def board(client, evaluation, method="ai", **params):
     return response.json()
 
 
-def complete_ai(client, headers, provider, clock, *, name="Completed AI", methods=None):
-    evaluation = publish(client, headers, draft(client, headers, name=name, methods=methods or ["ai"]))
+def complete_ai(client, headers, provider, clock, *, name="Completed AI"):
+    evaluation = publish(client, headers, draft(client, headers, name=name, methods=["ai"]))
     cases(client, headers, evaluation)
     run = queue_run(client, headers, evaluation)
     clock.advance(datetime.timedelta(hours=1))
@@ -188,9 +188,13 @@ def test_completed_first_and_actual_finish_date_ordering_happen_before_paginatio
 
 
 def test_rankings_per_method_and_unranked_evaluations_split_and_page_the_whole_list(
-    client, user_headers, provider, clock, battle_worker,
+    client, user_headers, provider, clock, battle_worker, db,
 ):
-    both, _ = complete_ai(client, user_headers, provider, clock, name="Both methods", methods=["human", "ai"])
+    both = legacy_study(client, user_headers, db, name="Both methods")
+    cases(client, user_headers, both)
+    queue_run(client, user_headers, both)
+    clock.advance(datetime.timedelta(hours=1))
+    drain_ai(provider, clock)
     only_ai, _ = complete_ai(client, user_headers, provider, clock, name="AI only")
     clock.advance(datetime.timedelta(days=1))
     battle_id = ready_battle(client, user_headers, both["arena_id"], battle_worker)
