@@ -11,7 +11,7 @@ request without headers comes from an anonymous visitor.
 
 The outside world is faked: ``storage`` (object storage), ``repo_host``
 (Challenge Repos), ``skill_source`` (GitHub, for skills), ``model_gateway``
-(OpenRouter) and ``clock`` (now). Background work runs only when a test
+(OpenRouter), ``sandbox`` (the script runner) and ``clock`` (now). Background work runs only when a test
 drains ``sync_worker``, ``submission_worker`` or ``battle_worker``.
 """
 
@@ -45,6 +45,7 @@ def pytest_configure(config):
         "PLATFORM_AI_ANSWER_MAX_TOKENS": "2048", "PLATFORM_AI_ANSWER_REASONING_OVERRIDES": "{}",
         "ARENA_HUMAN_MAX_TOKENS": "", "ARENA_HUMAN_REASONING_OVERRIDES": "{}",
         "ARENA_COMPLETION_TIMEOUT_SECONDS": "120",
+        "CLOUDFLARE_RUNNER_URL": "", "CLOUDFLARE_RUNNER_TOKEN": "",
         "MONLAM_API_KEY": "", "AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
         "S3_BUCKET_NAME": "testing", "AWS_REGION": "us-east-1", "AUTH0_DOMAIN": "auth.test",
         "AUTH0_AUDIENCE": "https://api.test", "GITHUB_APP_PRIVATE_KEY": "", "GITHUB_APP_ID": "",
@@ -185,6 +186,15 @@ def model_gateway():
 
 
 @pytest.fixture
+def sandbox():
+    """The in-memory sandbox that stands in for the script runner during a
+    test. ``sandbox.script(path, outcome)`` says how a script ends."""
+    from ports.sandbox import InMemorySandbox
+
+    return InMemorySandbox()
+
+
+@pytest.fixture
 def clock():
     """The clock the API and the workers read "now" from during a test.
     ``clock.set(...)`` and ``clock.advance(...)`` move it."""
@@ -225,7 +235,7 @@ def battle_queue():
 
 
 @pytest.fixture
-def battle_worker(app, battle_queue, model_gateway, clock):
+def battle_worker(app, battle_queue, model_gateway, clock, storage, sandbox):
     """The Battle generation worker, asking the in-memory model gateway and
     reading the test's clock. Tests call ``battle_worker.drain()`` to
     generate every queued Battle on the test's thread, and
@@ -234,12 +244,17 @@ def battle_worker(app, battle_queue, model_gateway, clock):
     from battle_worker import BattleWorker
 
     return BattleWorker(
-        battle_queue=battle_queue, session_factory=database.SessionLocal, gateway=model_gateway, clock=clock
+        battle_queue=battle_queue,
+        session_factory=database.SessionLocal,
+        gateway=model_gateway,
+        clock=clock,
+        storage=lambda: storage,
+        sandbox=lambda: sandbox,
     )
 
 
 @pytest.fixture
-def client(app, storage, repo_host, model_gateway, submission_queue, battle_queue, clock, skill_source):
+def client(app, storage, repo_host, model_gateway, submission_queue, battle_queue, clock, skill_source, sandbox):
     from fastapi import Depends, HTTPException
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -250,6 +265,7 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     from ports.clock import get_clock
     from ports.model_gateway import get_model_gateway, get_model_gateway_lazily
     from ports.object_storage import get_object_storage, get_object_storage_lazily
+    from ports.sandbox import get_sandbox_lazily
     from ports.skill_source import get_skill_source
     from ports.repo_host import get_repo_host
     from submission_worker import get_submission_queue
@@ -273,6 +289,7 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     app.dependency_overrides[auth.get_optional_user] = optional_user_by_id
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_object_storage_lazily] = lambda: (lambda: storage)
+    app.dependency_overrides[get_sandbox_lazily] = lambda: (lambda: sandbox)
     app.dependency_overrides[get_skill_source] = lambda: skill_source
     app.dependency_overrides[get_repo_host] = lambda: repo_host
     app.dependency_overrides[get_model_gateway] = lambda: model_gateway

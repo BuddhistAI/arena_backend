@@ -8,7 +8,7 @@ everything, as in their Battle oversight list.
 
 import datetime
 import uuid
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -111,6 +111,21 @@ class BattleModelRead(BaseModel):
     display_name: str
 
 
+class ScriptRunRead(BaseModel):
+    """One call a model made to run a script of the skill: what came out, or
+    why it was refused (then nothing ran)."""
+
+    script: str
+    input: str = Field(..., description="What the script got on stdin")
+    stdout: str = ""
+    stderr: str = ""
+    exit_code: Optional[int] = None
+    timed_out: bool = False
+    truncated: bool = Field(False, description="Whether the output was too long and was cut")
+    seconds: Optional[float] = None
+    refused: Optional[str] = None
+
+
 OutputTranslation = Literal["pending", "done", "failed"]
 
 
@@ -133,6 +148,12 @@ class BattleRead(BaseModel):
     status: BattleStatus
     output_a: Optional[str] = None
     output_b: Optional[str] = None
+    script_runs_a: Optional[List[ScriptRunRead]] = Field(
+        None,
+        description="The scripts Model A ran, in order, once the outputs are there; null where models may "
+        "not run the skill's scripts",
+    )
+    script_runs_b: Optional[List[ScriptRunRead]] = Field(None, description="The same for Model B")
     output_translation: Optional[OutputTranslation] = Field(
         None,
         description="Where both outputs are translated back into the source text's language: pending, "
@@ -215,6 +236,8 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         status=battle.status,
         output_a=battle.output_a if show_outputs else None,
         output_b=battle.output_b if show_outputs else None,
+        script_runs_a=(battle.script_runs or {}).get("a") if show_outputs else None,
+        script_runs_b=(battle.script_runs or {}).get("b") if show_outputs else None,
         output_translation=_output_translation(battle) if show_outputs else None,
         output_a_translated=battle.output_a_translated if show_outputs else None,
         output_b_translated=battle.output_b_translated if show_outputs else None,

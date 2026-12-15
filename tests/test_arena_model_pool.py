@@ -58,6 +58,7 @@ def test_admin_sees_openrouter_text_models_newest_first_with_release_date_and_pr
         "released_at": "2025-08-07T17:30:00",
         "prompt_price_per_million": "1.25",
         "completion_price_per_million": "10",
+        "supports_tools": False,
     }
 
 

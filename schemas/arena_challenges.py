@@ -23,34 +23,6 @@ MIN_STARTING_MODELS = 2
 starts with at least this many in its Arena Model Pool."""
 
 
-CommitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
-
-
-class SkillPin(BaseModel):
-    """A skill folder on GitHub pinned to one commit, as a skill preview
-    returns it."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    owner: NonEmpty
-    repo: NonEmpty
-    path: str = Field("", description="The skill's folder in the repo; empty for the repo's root")
-    commit_sha: CommitSha = Field(..., description="The full commit SHA the skill is read at")
-    ref: Optional[str] = Field(None, description="The branch or tag the link named, for display only")
-
-
-class SkillPreviewRequest(BaseModel):
-    """A link to a skill on GitHub."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    url: NonEmpty = Field(
-        ...,
-        description="https://github.com/<owner>/<repo>, optionally followed by /tree/<branch>/<folder> or "
-        "/blob/<branch>/<folder>/SKILL.md",
-    )
-
-
 SkillFileRole = Literal["instructions", "reference", "script", "skipped"]
 
 
@@ -62,41 +34,50 @@ class SkillFileRead(BaseModel):
     role: SkillFileRole = Field(
         ...,
         description="'instructions' (SKILL.md: the prompt), 'reference' (added to the prompt), 'script' "
-        "(kept, not run yet) or 'skipped' (see note)",
+        "(kept, for models to run if the Arena Challenge lets them) or 'skipped' (see note)",
     )
     note: Optional[str] = None
 
 
 class SkillPreviewRead(BaseModel):
-    """What creating an Arena Challenge from this skill would use. Nothing
-    is stored."""
+    """What creating an Arena Challenge from this zip would use. Nothing is
+    stored."""
 
-    pin: SkillPin = Field(..., description="Send it back as ``skill`` to create the Arena Challenge")
-    url: str = Field(..., description="The skill's folder on GitHub at the pinned commit")
+    file_name: str = Field(..., description="The uploaded zip's name")
+    sha256: str = Field(..., description="The SHA-256 of the uploaded zip")
     name: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
     description: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
     license: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
     prompt: str = Field(..., description="The Arena Prompt it makes: SKILL.md, then its reference files")
     files: List[SkillFileRead]
+    runnable_scripts: List[str] = Field(
+        ...,
+        description="The scripts models could run (.py, .sh, .js). Empty: ``scripts_enabled`` would be refused",
+    )
 
 
 class ArenaChallengeSkillRead(BaseModel):
-    """Where an Arena Challenge's Arena Prompt was imported from."""
+    """Where an Arena Challenge's Arena Prompt comes from: an uploaded zip
+    (``file_name`` and ``sha256``), or a folder on GitHub at one commit
+    (``url`` to ``commit_sha``). The other's fields are null."""
 
-    url: str
-    owner: str
-    repo: str
-    path: str
+    file_name: Optional[str] = None
+    sha256: Optional[str] = None
+    url: Optional[str] = None
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    path: Optional[str] = None
     ref: Optional[str] = None
-    commit_sha: str
+    commit_sha: Optional[str] = None
     name: Optional[str] = None
     license: Optional[str] = None
     files: List[SkillFileRead] = []
 
 
-class ArenaChallengeCreate(BaseModel):
-    """A new Arena Challenge. The type, the languages and the Arena Prompt are
-    fixed from here on (ADR 0002)."""
+class ArenaChallengeFields(BaseModel):
+    """A new Arena Challenge, all but where its Arena Prompt comes from. The
+    type, the languages and the Arena Prompt are fixed from here on
+    (ADR 0002)."""
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
@@ -113,17 +94,6 @@ class ArenaChallengeCreate(BaseModel):
         ...,
         description="Language code of the outputs (the translations, or the answers), e.g. 'en'; for "
         "question answering it may equal the source language",
-    )
-    # Not stripped: the Arena Prompt is given to the models exactly as written.
-    prompt: Optional[str] = Field(
-        None,
-        min_length=1,
-        description="The Arena Prompt: the system message of every Battle. Send it, or ``skill``, not both",
-    )
-    skill: Optional[SkillPin] = Field(
-        None,
-        description="A skill on GitHub to import the Arena Prompt from, as a skill preview returned it. "
-        "The server reads it again at the pinned commit. Send it, or ``prompt``, not both",
     )
     description: Optional[Description] = Field(
         None,
@@ -149,11 +119,23 @@ class ArenaChallengeCreate(BaseModel):
             raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
         return distinct
 
-    @model_validator(mode="after")
-    def _a_prompt_or_a_skill(self) -> "ArenaChallengeCreate":
-        if (self.prompt is None) == (self.skill is None):
-            raise ValueError("Send a prompt or a skill to import it from, not both.")
-        return self
+
+class ArenaChallengeCreate(ArenaChallengeFields):
+    """A new Arena Challenge with an Arena Prompt an admin wrote."""
+
+    # Not stripped: the Arena Prompt is given to the models exactly as written.
+    prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
+
+
+class ArenaChallengeFromSkill(ArenaChallengeFields):
+    """A new Arena Challenge whose Arena Prompt a skill makes; the skill
+    itself is sent next to it."""
+
+    scripts_enabled: bool = Field(
+        False,
+        description="Let the models of every Battle run the skill's scripts in a sandbox. Needs a skill "
+        "with scripts and starting models that support tools; can never be changed afterwards",
+    )
 
 
 class ArenaChallengeRename(BaseModel):
@@ -189,8 +171,9 @@ class ArenaChallengeRead(BaseModel):
     skill: Optional[ArenaChallengeSkillRead] = Field(
         None,
         validation_alias=AliasChoices("skill", "skill_source"),
-        description="Where the Arena Prompt was imported from; null for a prompt an admin wrote",
+        description="The skill the Arena Prompt comes from; null for a prompt an admin wrote",
     )
+    scripts_enabled: bool = Field(False, description="Whether its Battles' models may run the skill's scripts")
     description: Optional[str] = None
     status: ArenaChallengeStatus
     access: ArenaChallengeAccess

@@ -16,6 +16,12 @@ Operations:
   come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
   Failure, timeout and cancellation are distinct ``ModelGatewayError``s.
 
+- ``complete_turn(model_id, messages, settings, tools, ...)``: the same for a
+  conversation in which the model may call ``tools``. It makes one model
+  call and gives back a ``Turn``: the model's text, or the tool calls the
+  caller must answer before asking again (``service.script_tool``). Only
+  models with ``supports_tools`` take it.
+
 In production ``get_model_gateway`` returns ``RoutingModelGateway``,
 configured from the environment: it sends each call to the configured
 provider that lists the id, and any other id to OpenRouter. A provider
@@ -28,11 +34,11 @@ which stops the backend. Tests override the dependency with
 """
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
-from typing import Dict, List, Optional, Protocol, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 FREE_VARIANT_SUFFIX = ":free"
 
@@ -58,6 +64,7 @@ class GatewayModel:
             release date (naive UTC).
         provider: The inference provider that serves it: ``OpenRouter``, or
             a configured provider's name, e.g. ``Monlam``.
+        supports_tools: Whether the model can call tools (``complete_turn``).
     """
 
     id: str
@@ -68,6 +75,7 @@ class GatewayModel:
     completion_price: Decimal
     released_at: datetime
     provider: str = OPENROUTER
+    supports_tools: bool = False
 
     @property
     def is_free_variant(self) -> bool:
@@ -142,6 +150,51 @@ class Completion:
 
 
 @dataclass(frozen=True)
+class Tool:
+    """A tool a model may call. ``parameters`` is the JSON Schema of its
+    arguments."""
+
+    name: str
+    description: str
+    parameters: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A model's request to run a tool. ``arguments`` is the JSON text the
+    model wrote, unchecked: it may be malformed."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One model call in a conversation with tools.
+
+    Attributes:
+        output: The model's text. With ``tool_calls`` it is a remark on the
+            way, not the answer.
+        tool_calls: The tools to run before asking the model again; empty
+            when ``output`` is the answer.
+        usage: What this one call used.
+        message: The model's message as the provider must get it back in
+            the next turn, before the tools' results.
+    """
+
+    output: str
+    tool_calls: Tuple[ToolCall, ...]
+    usage: Usage
+    message: Mapping[str, Any] = field(repr=False)
+
+
+def tool_result(call: ToolCall, content: str) -> Dict[str, Any]:
+    """The message that answers ``call`` in the next turn."""
+    return {"role": "tool", "tool_call_id": call.id, "content": content}
+
+
+@dataclass(frozen=True)
 class CompletionCall:
     """One ``complete`` call, as the fake records it."""
 
@@ -149,6 +202,17 @@ class CompletionCall:
     system: str
     user: str
     settings: GenerationSettings
+
+
+@dataclass(frozen=True)
+class TurnCall:
+    """One ``complete_turn`` call, as the fake records it."""
+
+    model_id: str
+    messages: Tuple[Mapping[str, Any], ...]
+    settings: GenerationSettings
+    tools: Tuple[Tool, ...]
+    may_call_tools: bool
 
 
 class ModelGatewayError(Exception):
@@ -216,6 +280,26 @@ class ModelGateway(Protocol):
             ModelGatewayError: Any other failure.
         """
 
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
+        """``model_id``'s next turn in a conversation with ``tools``: one
+        call, under the same rules and errors as ``complete``.
+
+        Args:
+            messages: The conversation so far: the system and the user
+                message, then each earlier turn's ``message`` followed by a
+                ``tool_result`` for every one of its tool calls.
+            may_call_tools: False tells the model to answer now. ``tools``
+                are still sent, since the conversation refers to them.
+        """
+
 
 _HANG = "hang"
 
@@ -238,8 +322,10 @@ class InMemoryModelGateway:
     def __init__(self, models: Sequence[GatewayModel] = ()) -> None:
         self.models: List[GatewayModel] = list(models)
         self.calls: List[CompletionCall] = []
+        self.turn_calls: List[TurnCall] = []
         self.cancelled: List[str] = []
         self._scripts: Dict[str, Union[Completion, ModelGatewayError, str]] = {}
+        self._turns: Dict[str, List[Union[Turn, ModelGatewayError]]] = {}
         self._lock = threading.Lock()
         self._failures_left = 0
         self._failure_message = ""
@@ -312,6 +398,31 @@ class InMemoryModelGateway:
         if isinstance(scripted, ModelGatewayError):
             raise type(scripted)(*scripted.args)
         return scripted
+
+    def script_turns(self, model_id: str, *turns: Union[Turn, ModelGatewayError]) -> None:
+        """Say how ``model_id`` answers its next ``complete_turn`` calls, one
+        after the other. With none left it answers as ``complete`` would."""
+        with self._lock:
+            self._turns[model_id] = list(turns)
+
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
+        with self._lock:
+            self.turn_calls.append(TurnCall(model_id, tuple(messages), settings, tuple(tools), may_call_tools))
+            scripted = self._turns[model_id].pop(0) if self._turns.get(model_id) else None
+        if isinstance(scripted, ModelGatewayError):
+            raise scripted
+        if scripted is not None:
+            return scripted
+        completion = self.complete(model_id, messages[0]["content"], messages[1]["content"], settings, cancel)
+        return Turn(completion.output, (), completion.usage, {"role": "assistant", "content": completion.output})
 
 
 def _default_completion(model_id: str, user: str) -> Completion:

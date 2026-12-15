@@ -25,7 +25,7 @@ import threading
 import math
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 import requests
 
@@ -38,6 +38,9 @@ from ports.model_gateway import (
     ModelGatewayError,
     ModelGatewayNoVisibleAnswer,
     ModelGatewayNotConfigured,
+    Tool,
+    ToolCall,
+    Turn,
     Usage,
 )
 from ports.streamed_chat import (
@@ -54,6 +57,8 @@ KEY_VARIABLE = "OPENROUTER_API_KEY"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_APP_TITLE = "BuddhistAI Arena"
 LIST_MODELS_TIMEOUT_SECONDS = 30
+
+Answer = TypeVar("Answer", Completion, Turn)
 
 
 class OpenRouterModelGateway:
@@ -131,10 +136,33 @@ class OpenRouterModelGateway:
         the deadline or on ``cancel`` while the request is in flight, closing
         its connection, which is how OpenRouter learns to stop generating."""
         payload = _chat_completion_request(model_id, system, user, settings)
+        return self._post(model_id, payload, cancel, _completion)
 
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
+        """See ``ModelGateway.complete_turn``. OpenRouter routes a request
+        with ``tools`` only to providers that support them."""
+        payload = _turn_request(model_id, messages, settings, tools, may_call_tools)
+        return self._post(model_id, payload, cancel, _turn)
+
+    def _post(
+        self,
+        model_id: str,
+        payload: Dict[str, Any],
+        cancel: Optional[threading.Event],
+        read: Callable[..., Answer],
+    ) -> Answer:
+        """One chat completion, its answer read by ``read``."""
         path = "/chat/completions"
 
-        def call(request: InFlightRequest) -> Completion:
+        def call(request: InFlightRequest) -> Answer:
             body = post_streamed_chat(
                 OPENROUTER,
                 self.session,
@@ -145,7 +173,7 @@ class OpenRouterModelGateway:
                 self.completion_timeout,
                 request,
             )
-            return _completion(model_id, body, require_billing="provider" in payload)
+            return read(model_id, body, require_billing="provider" in payload)
 
         return call_with_deadline(OPENROUTER, model_id, self.completion_timeout, cancel, call)
 
@@ -170,6 +198,32 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
     routing = price_capped_routing(settings)
     if routing is not None:
         payload["provider"] = routing
+    return payload
+
+
+def _turn_request(
+    model_id: str,
+    messages: Sequence[Mapping[str, Any]],
+    settings: GenerationSettings,
+    tools: Sequence[Tool],
+    may_call_tools: bool,
+) -> Dict[str, Any]:
+    """The body of ``POST /chat/completions`` for a turn with tools: that of
+    ``complete``, plus the tools and the conversation. Reasoning is always
+    asked for, whatever ``exclude_reasoning`` says: some models refuse the next
+    turn unless the reasoning behind their tool calls comes back with it. It
+    is kept in the turn's message only, never in its output."""
+    payload = _chat_completion_request(model_id, "", "", settings)
+    payload["messages"] = [dict(message) for message in messages]
+    payload["reasoning"]["exclude"] = False
+    payload["tools"] = [
+        {
+            "type": "function",
+            "function": {"name": tool.name, "description": tool.description, "parameters": dict(tool.parameters)},
+        }
+        for tool in tools
+    ]
+    payload["tool_choice"] = "auto" if may_call_tools else "none"
     return payload
 
 
@@ -201,6 +255,39 @@ def price_capped_routing(settings: GenerationSettings) -> Optional[Dict[str, Any
             "max_price": {"prompt": values[0], "completion": values[1], "request": 0}}
 
 
+def _turn(model_id: str, body: Dict[str, Any], *, require_billing: bool = False) -> Turn:
+    """A ``POST /chat/completions`` answer that may call tools."""
+    choices = body.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") or {}
+    calls = _tool_calls(message)
+    reason = error_message(choice)
+    if not calls or reason:
+        completion = _completion(model_id, body, require_billing=require_billing)
+        return Turn(completion.output, (), completion.usage, {"role": "assistant", "content": completion.output})
+    if not body.get("_stream_complete", True):
+        raise ModelGatewayError(f"{model_id}'s answer was cut off")
+    sent_back: Dict[str, Any] = {
+        "role": "assistant",
+        "content": message.get("content") or None,
+        "tool_calls": [
+            {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.arguments}}
+            for call in calls
+        ],
+    }
+    if message.get("reasoning_details"):
+        sent_back["reasoning_details"] = message["reasoning_details"]
+    cost = _billed_cost(body.get("usage") or {}) if require_billing else price(body.get("usage") or {}, "cost")
+    return Turn(message.get("content") or "", calls, _usage(model_id, body, choice, cost), sent_back)
+
+
+def _tool_calls(message: Mapping[str, Any]) -> Tuple[ToolCall, ...]:
+    return tuple(
+        ToolCall(id=call["id"], name=call["function"]["name"], arguments=call["function"]["arguments"])
+        for call in message.get("tool_calls") or ()
+    )
+
+
 def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = False) -> Completion:
     """The output and OpenRouter's usage accounting of a ``POST
     /chat/completions`` answer."""
@@ -216,38 +303,46 @@ def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = 
     output = "" if empty_completed else answer_output(OPENROUTER, model_id, body)
     usage = body.get("usage") or {}
     if require_billing or empty_completed:
-        try:
-            if not isinstance(usage, dict):
-                raise ValueError()
-            value = usage.get("cost")
-            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-                raise ValueError()
-            cost = Decimal(str(value))
-            if not cost.is_finite() or cost < 0:
-                raise ValueError()
-        except (InvalidOperation, ValueError):
-            raise ModelGatewayError("OpenRouter returned invalid billing information.") from None
+        cost = _billed_cost(usage)
     else:
         cost = price(usage, "cost")
-    details = usage.get("completion_tokens_details")
-    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-    reasoning = reasoning if type(reasoning) is int and reasoning >= 0 else None
-    completion = Completion(
-        output=output,
-        usage=Usage(
-            prompt_tokens=token_count(usage.get("prompt_tokens")),
-            completion_tokens=token_count(usage.get("completion_tokens")),
-            cost_usd=cost,
-            served_model=str(body.get("model") or model_id),
-            provider=str(body.get("provider") or ""),
-            finish_reason=choice.get("finish_reason") if isinstance(choice.get("finish_reason"), str) else None,
-            reasoning_tokens=reasoning,
-            generation_id=body.get("id") if isinstance(body.get("id"), str) else None,
-        ),
-    )
+    completion = Completion(output=output, usage=_usage(model_id, body, choice, cost))
     if empty_completed:
         raise ModelGatewayNoVisibleAnswer(completion)
     return completion
+
+
+def _billed_cost(usage: Any) -> Decimal:
+    """The cost OpenRouter reports, which must be there and valid."""
+    try:
+        if not isinstance(usage, dict):
+            raise ValueError()
+        value = usage.get("cost")
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError()
+        cost = Decimal(str(value))
+        if not cost.is_finite() or cost < 0:
+            raise ValueError()
+    except (InvalidOperation, ValueError):
+        raise ModelGatewayError("OpenRouter returned invalid billing information.") from None
+    return cost
+
+
+def _usage(model_id: str, body: Mapping[str, Any], choice: Mapping[str, Any], cost: Decimal) -> Usage:
+    usage = body.get("usage") or {}
+    details = usage.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    reasoning = reasoning if type(reasoning) is int and reasoning >= 0 else None
+    return Usage(
+        prompt_tokens=token_count(usage.get("prompt_tokens")),
+        completion_tokens=token_count(usage.get("completion_tokens")),
+        cost_usd=cost,
+        served_model=str(body.get("model") or model_id),
+        provider=str(body.get("provider") or ""),
+        finish_reason=choice.get("finish_reason") if isinstance(choice.get("finish_reason"), str) else None,
+        reasoning_tokens=reasoning,
+        generation_id=body.get("id") if isinstance(body.get("id"), str) else None,
+    )
 
 
 def _gateway_model(entry: Any) -> Optional[GatewayModel]:
@@ -269,4 +364,5 @@ def _gateway_model(entry: Any) -> Optional[GatewayModel]:
         prompt_price=price(pricing, "prompt"),
         completion_price=price(pricing, "completion"),
         released_at=released_at.replace(tzinfo=None),
+        supports_tools="tools" in (entry.get("supported_parameters") or ()),
     )

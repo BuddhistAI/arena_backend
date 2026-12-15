@@ -9,7 +9,7 @@ languages never change (ADR 0002): nothing here writes them after ``create``.
 import datetime
 import uuid
 import sqlite3
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 from psycopg2.errors import ForeignKeyViolation
 from sqlalchemy.exc import IntegrityError
@@ -19,9 +19,9 @@ from models.user import User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from ports.object_storage import ObjectStorage, private_key
-from schemas.arena_challenges import ArenaChallengeCreate
-from service import arena_model_pool
-from service.arena_skills import ImportedSkill
+from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
+from service import arena_model_pool, script_tool
+from service.arena_skills import ImportedSkill, SkillUpload
 
 
 class ArenaChallengeNotFound(Exception):
@@ -31,6 +31,10 @@ class ArenaChallengeNotFound(Exception):
 
 class AlreadyClosed(Exception):
     """The Arena Challenge is Closed already; Closing is final."""
+
+
+class NoRunnableScripts(Exception):
+    """Models were to run the skill's scripts, but it has none they can."""
 
 
 class HasBattles(Exception):
@@ -43,10 +47,17 @@ def skill_snapshot_key(arena_challenge_id: uuid.UUID) -> str:
     return private_key("arena", "skills", f"{arena_challenge_id}.zip")
 
 
+def skill_upload_key(arena_challenge_id: uuid.UUID) -> str:
+    """A new key for the zip an admin uploaded, laid out like a Challenge's
+    uploads: ``challenges/<id>/<upload id>/<file name>``. Private, as it may
+    hold files that are not part of the Arena Prompt."""
+    return private_key("arena", "challenges", str(arena_challenge_id), uuid.uuid4().hex, "skill.zip")
+
+
 def create(
     db: Session,
     gateway: ModelGateway,
-    fields: ArenaChallengeCreate,
+    fields: Union[ArenaChallengeCreate, ArenaChallengeFromSkill],
     creator: User,
     now: datetime.datetime,
     skill: Optional[ImportedSkill] = None,
@@ -60,14 +71,14 @@ def create(
         db: The session; committed here. Nothing is stored on refusal.
         gateway: The model gateway, asked once whether an inference provider
             offers every starting model.
-        fields: Name, type, languages, Arena Prompt, access and starting
-            models.
+        fields: Name, type, languages, access, starting models, and the
+            Arena Prompt or, with ``skill``, whether models run its scripts.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
-        skill: The skill ``fields.skill`` pins, loaded: its prompt becomes
-            the Arena Prompt, and a snapshot of its files is stored. None
-            when ``fields.prompt`` is the Arena Prompt.
-        storage: Where the skill's snapshot is stored; needed with ``skill``.
+        skill: The loaded skill, with ``ArenaChallengeFromSkill``: its
+            prompt becomes the Arena Prompt, and a snapshot of its files is
+            stored, with the zip it was uploaded as, if any. None when ``fields.prompt`` is the Arena Prompt.
+        storage: Where the skill's files are stored; needed with ``skill``.
 
     Returns:
         The stored Arena Challenge.
@@ -76,9 +87,18 @@ def create(
         arena_model_pool.ModelNotOffered: naming every starting model no
             inference provider offers as a text model that is not a ``:free``
             variant.
+        arena_model_pool.ModelsWithoutTools: Models run the scripts, and
+            it names every starting model that cannot call tools.
+        NoRunnableScripts: Models run the scripts, and the skill has no
+            script the sandbox can run.
         ModelGatewayError: An inference provider could not be asked.
     """
-    starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
+    scripts_enabled = skill is not None and fields.scripts_enabled
+    if scripts_enabled and not script_tool.runnable_scripts(skill.contents):
+        raise NoRunnableScripts()
+    starting_models = arena_model_pool.offered_by_id(
+        gateway, fields.model_ids, needs_tools=scripts_enabled
+    )
     arena_challenge = ArenaChallenge(
         id=uuid.uuid4(),
         name=fields.name,
@@ -86,18 +106,24 @@ def create(
         source_language=fields.source_language,
         target_language=fields.target_language,
         prompt=skill.prompt if skill is not None else fields.prompt,
+        scripts_enabled=scripts_enabled,
         description=fields.description or None,
         status=ArenaChallengeStatus.LIVE,
         access=fields.access,
         created_by=creator.id,
         created_at=now,
     )
-    snapshot_key = None
+    stored = []
     try:
         if skill is not None:
-            snapshot_key = skill_snapshot_key(arena_challenge.id)
+            snapshot_key, upload_key = skill_snapshot_key(arena_challenge.id), None
             storage.put(snapshot_key, skill.snapshot(), content_type="application/zip")
-            arena_challenge.skill_source = skill.record(snapshot_key)
+            stored.append(snapshot_key)
+            if isinstance(skill.origin, SkillUpload):
+                upload_key = skill_upload_key(arena_challenge.id)
+                storage.put(upload_key, skill.origin.data, content_type="application/zip")
+                stored.append(upload_key)
+            arena_challenge.skill_source = skill.record(snapshot_key, upload_key)
         db.add(arena_challenge)
         db.flush()
         arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
@@ -107,8 +133,8 @@ def create(
             db.flush()
     except Exception:
         db.rollback()
-        if snapshot_key is not None:
-            storage.delete(snapshot_key)
+        for key in stored:
+            storage.delete(key)
         raise
     db.refresh(arena_challenge)
     return arena_challenge
@@ -188,13 +214,14 @@ def delete(
     Args:
         db: The session; committed here, or rolled back on refusal.
         arena_challenge: The Arena Challenge to delete.
-        storage: Gives the object storage its imported skill's snapshot is
-            in, if it has one; the snapshot is removed once the row is gone.
+        storage: Gives the object storage its skill's files are in, if it
+            has a skill; they are removed once the row is gone.
 
     Raises:
         HasBattles: A Battle (or anything else) still references it.
     """
-    snapshot_key = (arena_challenge.skill_source or {}).get("snapshot_key")
+    skill = arena_challenge.skill_source or {}
+    stored = [key for key in (skill.get("snapshot_key"), skill.get("upload_key")) if key]
     db.delete(arena_challenge)
     try:
         db.commit()
@@ -205,8 +232,9 @@ def delete(
         ):
             raise HasBattles() from exc
         raise
-    if snapshot_key and storage is not None:
-        storage().delete(snapshot_key)
+    if storage is not None:
+        for key in stored:
+            storage().delete(key)
 
 
 def try_prompt(gateway: ModelGateway, model_id: str, prompt: str, text: str) -> Completion:

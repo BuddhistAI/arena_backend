@@ -16,6 +16,7 @@ LATER_COLUMNS = {
     "access": "ck_arena_challenge_access",
     "description": None,
     "skill_source": None,
+    "scripts_enabled": None,
 }
 """Columns (and their checks) later migrations add to the Arena Challenge
 table, so the pre-launch table has none of them."""

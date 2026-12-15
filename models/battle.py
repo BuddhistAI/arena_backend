@@ -119,6 +119,10 @@ class Battle(Base):
     # Effective per-side generation settings at start; null on legacy rows.
     # Admin audit only: never exposed while a human vote is blind.
     generation_settings = Column(JSON, nullable=True)
+    # What each side ran, where the models may run the skill's scripts:
+    # {"a": [...], "b": [...]}, each call as ``service.script_tool`` records
+    # it. Null where they may not, and until the Battle is generated.
+    script_runs = Column(JSON, nullable=True)
     output_a = Column(String, nullable=True)
     output_b = Column(String, nullable=True)
     # Each output translated into the source text's language (one translation

@@ -8,7 +8,18 @@ renamed this one (ADR 0003).
 import enum
 import uuid
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, ForeignKey, Index, PrimaryKeyConstraint, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    PrimaryKeyConstraint,
+    String,
+    false,
+)
 from sqlalchemy.dialects.postgresql import UUID
 
 from database import Base
@@ -78,6 +89,10 @@ class ArenaChallenge(Base):
     # its files and the private object storage key of their snapshot. Never
     # changes, like the prompt it made (ADR 0002). None for a written prompt.
     skill_source = Column(JSON, nullable=True)
+    # Whether its Battles' models may run the skill's scripts in the sandbox
+    # (``service.script_tool``). Never changes either: Ratings earned with
+    # and without scripts cannot be compared.
+    scripts_enabled = Column(Boolean, nullable=False, default=False, server_default=false())
     status = Column(EnumString(ArenaChallengeStatus), nullable=False, default=ArenaChallengeStatus.LIVE)
     access = Column(
         EnumString(ArenaChallengeAccess),
