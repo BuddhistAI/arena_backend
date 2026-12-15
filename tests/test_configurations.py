@@ -152,6 +152,7 @@ def test_backfill_retains_removed_ratings_and_skill_history():
             conn.exec_driver_sql(stmt)
         module.op = Operations(MigrationContext.configure(conn))
         module.upgrade()
+        module.upgrade()  # Re-adopt existing tables without duplicating participants.
         assert conn.exec_driver_sql(
             "SELECT rating,vote_count FROM arena_rating"
         ).one() == (1100, 12)
