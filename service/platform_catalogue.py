@@ -501,8 +501,12 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
 def options(db, user):
     entries = all_visible(db, user)
     tags = sorted(set(DEFAULT_TAGS).union(*(set(e.tags) for e in entries)), key=fold)
-    known_tasks = {t["id"] for t in TASKS}
-    tasks = TASKS + [{"id": t, "label": t.replace("_", " ").title()} for t in sorted({e.task for e in entries} - known_tasks)]
+    labels = {item["id"]: item["label"] for item in TASKS}
+    tasks = [
+        {"id": task, "label": labels.get(task, task.replace("_", " "))}
+        for task in sorted({entry.task for entry in entries if entry.task})
+    ]
+    tasks.sort(key=lambda item: fold(item["label"]))
     known_languages = {language["code"] for language in LANGUAGES}
     extra = {language for entry in entries for language in (entry.input_language, entry.output_language) if language and language not in known_languages}
     return {"tasks": tasks, "languages": LANGUAGES + [{"code": code, "label": code} for code in sorted(extra)], "tags": tags, "methods": METHODS}

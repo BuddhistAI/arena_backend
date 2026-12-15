@@ -71,6 +71,24 @@ def cases(client, headers, evaluation):
     return accept(client, headers, entry)
 
 
+def test_task_options_follow_visible_evaluations(client, user_headers, provider):
+    def tasks(headers):
+        response = client.get("/platform/options", headers=headers)
+        assert response.status_code == 200
+        return response.json()["tasks"]
+
+    assert tasks({}) == []
+    custom = "Align Pāli passages"
+    draft(client, user_headers, task=custom)
+    draft(client, user_headers, task=custom)
+    draft(client, user_headers)
+    assert tasks({}) == []
+    assert tasks(user_headers) == [
+        {"id": custom, "label": custom},
+        {"id": "question_answer", "label": "Questions & answers"},
+    ]
+
+
 def test_regular_contributor_can_publish_operational_evaluation_but_draft_is_private(client, user_headers, provider, db):
     evaluation = draft(client, user_headers)
     assert evaluation["status"] == "draft"
