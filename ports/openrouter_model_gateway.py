@@ -365,4 +365,5 @@ def _gateway_model(entry: Any) -> Optional[GatewayModel]:
         completion_price=price(pricing, "completion"),
         released_at=released_at.replace(tzinfo=None),
         supports_tools="tools" in (entry.get("supported_parameters") or ()),
+        context_length=entry.get("context_length"),
     )

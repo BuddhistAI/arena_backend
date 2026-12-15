@@ -28,7 +28,17 @@ def safe_url(value):
     return value
 
 
+class HumanConfiguration(Fields):
+    name: Name
+    model_id: Name
+    package_id: Optional[Name] = None
+    harness: Name = "direct-v1"
+    temperature: float = Field(0, ge=0, le=2)
+    max_tokens: int = Field(4096, ge=256, le=16384, strict=True)
+
+
 class EvaluationCreate(Fields):
+    configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     name: Name
     description: str = Field("", max_length=5000)
     task: Task
@@ -65,6 +75,7 @@ class EvaluationCreate(Fields):
 
 
 class EvaluationPatch(Fields):
+    configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     name: Optional[Name] = None
     description: Optional[str] = Field(None, max_length=5000)
     task: Optional[Task] = None

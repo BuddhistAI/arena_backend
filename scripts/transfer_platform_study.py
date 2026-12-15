@@ -66,6 +66,8 @@ def export_study(db, owner_id, identifiers, *, include_runs=True):
         evaluation = db.get(Evaluation, identifier)
         if evaluation is None or evaluation.owner_id != owner_id:
             raise ValueError("Every exported evaluation must exist and belong to the explicit owner.")
+        if evaluation.configurations:
+            raise ValueError("Versioned configurations require a full database and package transfer.")
         if evaluation.benchmark_id or "script" in evaluation.methods or evaluation.skill_url:
             raise ValueError("This bundle supports prompt-based human/AI evaluations; script and skill assets need a separate storage transfer.")
         evaluations[identifier] = evaluation
@@ -254,7 +256,7 @@ def import_study(db, owner_id, bundle):
     source_evaluations = tables[Evaluation.__tablename__]
     if not source_evaluations or sorted(row["id"] for row in source_evaluations) != sorted(bundle.get("evaluation_ids", [])):
         raise ValueError("The evaluation manifest does not match the evidence.")
-    if any(row["owner_id"] != owner_id or row["benchmark_id"] or "script" in row["methods"] or row["skill_url"] for row in source_evaluations):
+    if any(row["owner_id"] != owner_id or row["benchmark_id"] or "script" in row["methods"] or row["skill_url"] or row["configurations"] for row in source_evaluations):
         raise ValueError("This bundle contains unsupported evaluation ownership or storage dependencies.")
     if any(row["status"] in ("queued", "running") for row in tables[AiRun.__tablename__]):
         raise ValueError("A transfer may not create queued or running paid work.")

@@ -93,11 +93,16 @@ def create(
             script the sandbox can run.
         ModelGatewayError: An inference provider could not be asked.
     """
+    cards = None
+    if isinstance(fields, ArenaChallengeCreate) and fields.configurations:
+        from service.configurations import validate_cards
+        cards = [card.model_dump() for card in fields.configurations]
+        validate_cards(db, cards, creator)
     scripts_enabled = skill is not None and fields.scripts_enabled
     if scripts_enabled and not script_tool.runnable_scripts(skill.contents):
         raise NoRunnableScripts()
     starting_models = arena_model_pool.offered_by_id(
-        gateway, fields.model_ids, needs_tools=scripts_enabled
+        gateway, [card["model_id"] for card in cards] if cards else fields.model_ids, needs_tools=scripts_enabled
     )
     arena_challenge = ArenaChallenge(
         id=uuid.uuid4(),
@@ -126,7 +131,14 @@ def create(
             arena_challenge.skill_source = skill.record(snapshot_key, upload_key)
         db.add(arena_challenge)
         db.flush()
-        arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
+        participants, records = starting_models.values(), []
+        if cards:
+            from service.configurations import prepare
+            participants, records = prepare(db, cards, starting_models, fields.prompt)
+        arena_model_pool.put_in_pool(db, arena_challenge.id, participants, creator, now)
+        for record in records:
+            record.arena_id = arena_challenge.id
+            db.add(record)
         if commit:
             db.commit()
         else:

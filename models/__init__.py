@@ -14,3 +14,4 @@ from .rating import Rating
 from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot
 
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "Rating"]
+from .configuration import Configuration, PackageVersion

@@ -41,7 +41,7 @@ from models.battle import (
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus, ArenaChallengeType
 from models.arena_question import ArenaQuestion
-from service import arena_evaluators, arena_model_pool, rating, human_generation
+from service import arena_evaluators, arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
 
@@ -132,6 +132,8 @@ def start(
             # Drawn uniformly: ``random.sample`` picks two different ones in
             # random order, so A and B are assigned at random too.
             model_a, model_b = random.sample(pool, 2)
+        from service.configurations import snapshot
+        settings, execution = snapshot(db, arena_challenge.id, {"a": model_a, "b": model_b})
         battle = Battle(
             arena_challenge_id=arena_challenge.id,
             user_id=user.id,
@@ -140,7 +142,7 @@ def start(
             source_text=source_text,
             model_a=model_a,
             model_b=model_b,
-            generation_settings=human_generation.snapshot({"a": model_a, "b": model_b}),
+            generation_settings=settings, execution=execution,
             status=BattleStatus.GENERATING,
             created_at=now,
         )

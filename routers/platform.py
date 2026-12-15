@@ -370,3 +370,49 @@ def pledge(body: PledgeCreate, db: DB, user: Actor, clock: Now):
 @router.put("/support/budget")
 def update_budget(body: BudgetUpdate, db: DB, admin: Admin, clock: Now):
     return community.record_budget(db, body, admin, clock())
+
+
+@router.get("/packages")
+def package_versions(db: DB, user: Actor):
+    from models.configuration import PackageVersion as Version
+    from service import packages
+    return [packages.describe(p) for p in db.query(Version).filter(
+        (Version.owner_id == user.id) | Version.shared).order_by(Version.created_at.desc())]
+
+
+@router.post("/packages", status_code=201)
+def upload_package(db: DB, user: Actor, clock: Now, name: str = Form(...),
+                   file: Optional[UploadFile] = File(None), github: Optional[str] = Form(None),
+                   share_consent: bool = Form(False), storage: ObjectStorage = Depends(get_object_storage),
+                   source: SkillSource = Depends(get_skill_source)):
+    from service import packages
+    if bool(file) == bool(github):
+        raise HTTPException(422, "Choose one ZIP or GitHub folder.")
+    try:
+        if file:
+            data = file.file.read(arena_skills.MAX_ZIP_BYTES + 1)
+            if len(data) > arena_skills.MAX_ZIP_BYTES:
+                raise HTTPException(413, "ZIP exceeds 10 MiB.")
+            skill = packages.load_zip(data)
+        else:
+            from ports.skill_source import GitHubSkillSource
+            if isinstance(source, GitHubSkillSource):
+                source = GitHubSkillSource()  # Never lend the platform token to an importer.
+            skill = arena_skills.load_from_link(source, arena_skills.parse_link(github))
+        return packages.create(db, storage, skill, name, share_consent, user, clock())
+    except SKILL_ERRORS as exc:
+        raise _skill_failed(exc) from None
+
+
+@router.get("/packages/{identifier}/download")
+def download_package(identifier: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
+    from service import packages
+    pkg = packages.allowed(db, identifier, user)
+    return Response(packages.snapshot(storage, pkg), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{pkg.id}.zip"', "Cache-Control": "private, no-store"})
+
+
+@router.get("/harnesses")
+def available_harnesses(_user: Actor):
+    from service.native_harness import supported
+    return ["direct-v1", *supported()]

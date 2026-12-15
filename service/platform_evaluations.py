@@ -15,7 +15,7 @@ from models.arena_challenge_evaluator import ArenaChallengeEvaluator
 from models.platform import CaseContribution, DatasetVersion, Evaluation, EvaluationMember, AiRun
 from ports.object_storage import private_key
 from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
-from service import arena_challenges, arena_model_pool, arena_skills
+from service import configurations, arena_challenges, arena_model_pool, arena_skills
 from service import platform_access as access
 from service import platform_catalogue as catalogue
 from service.challenge_data import validate_challenge_data, InvalidChallengeData
@@ -29,6 +29,7 @@ MAX_DATASET_CASES = 10000
 def create(db, body, user, now):
     values = body.model_dump(exclude={"budget_usd"})
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
+    configurations.validate(db, evaluation, user)
     db.add(evaluation)
     db.commit()
     db.refresh(evaluation)
@@ -37,8 +38,11 @@ def create(db, body, user, now):
 
 def patch(db, evaluation, body, user, now):
     evaluation = catalogue.stored(db, evaluation)
+    db.refresh(evaluation, with_for_update=True)
     changes = body.model_dump(exclude_unset=True)
-    immutable = {"task", "input_language", "output_language", "methods", "prompt", "skill_url", "model_ids"}
+    if body.configurations:
+        changes["configurations"] = body.model_dump()["configurations"]
+    immutable = {"task", "input_language", "output_language", "methods", "prompt", "skill_url", "model_ids", "configurations"}
     if evaluation.status != "draft" and any(name in changes and changes[name] != getattr(evaluation, name) for name in immutable):
         raise HTTPException(409, "Published task, languages, methods, model pool and instructions are fixed. Create a new evaluation to compare a changed setup.")
     nonnullable = {"name", "description", "task", "input_language", "output_language", "tags", "methods", "model_ids", "judge_model_ids", "participant_access", "result_visibility", "reference_mode"}
@@ -48,6 +52,8 @@ def patch(db, evaluation, body, user, now):
         if name in ("tags", "methods", "model_ids", "judge_model_ids") and value is not None:
             value = list(dict.fromkeys(value))
         setattr(evaluation, name, value)
+    if evaluation.status == "draft":
+        configurations.validate(db, evaluation, user)
     if evaluation.status == "draft" and evaluation.prompt and evaluation.skill_url:
         raise HTTPException(422, "Choose written instructions or an imported skill, not both.")
     if evaluation.arena_id:
@@ -80,7 +86,12 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
     if "script" in evaluation.methods and not evaluation.benchmark_id:
         raise HTTPException(422, "Upload the benchmark inputs, private reference answers and scorer before publishing script scoring.")
     voting = any(method in evaluation.methods for method in ("human", "ai"))
-    if voting and (len(set(evaluation.model_ids)) < 2 or not (evaluation.prompt and evaluation.prompt.strip() or evaluation.skill_url)):
+    configurations.validate(db, evaluation, user)
+    needs_models = not evaluation.configurations or "ai" in evaluation.methods
+    if evaluation.configurations and not (evaluation.prompt or "").strip():
+        raise HTTPException(422, "Provide shared instructions for human configurations.")
+    if voting and ((needs_models and len(set(evaluation.model_ids)) < 2)
+                   or not (evaluation.prompt and evaluation.prompt.strip() or evaluation.skill_url)):
         raise HTTPException(422, "Voting needs instructions (or a skill) and at least two different models.")
     if "ai" in evaluation.methods:
         if not evaluation.judge_model_ids or not (evaluation.rubric or "").strip():
@@ -103,7 +114,7 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
                 access=ArenaChallengeAccess.OPEN if evaluation.participant_access == "public" and "human" in evaluation.methods else ArenaChallengeAccess.EVALUATORS,
                 model_ids=evaluation.model_ids,
             )
-            fields = ArenaChallengeFromSkill(**shared) if skill else ArenaChallengeCreate(prompt=evaluation.prompt, **shared)
+            fields = ArenaChallengeFromSkill(**shared) if skill else ArenaChallengeCreate(prompt=evaluation.prompt, configurations=evaluation.configurations, **shared)
             arena = arena_challenges.create(db, gateway, fields, user, now, skill=skill, storage=storage, commit=False)
             evaluation.arena_id = arena.id
             evaluation.prompt = arena.prompt
@@ -351,7 +362,7 @@ def next_version(db, evaluation, user, now, storage_factory):
         output_language=evaluation.output_language, tags=evaluation.tags, methods=evaluation.methods,
         participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
         status="draft", prompt=None if evaluation.skill_url else evaluation.prompt, skill_url=evaluation.skill_url,
-        model_ids=evaluation.model_ids, judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric,
+        configurations=evaluation.configurations, model_ids=evaluation.model_ids, judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric,
         reference_mode=evaluation.reference_mode,
         dataset_version=0, created_at=now, updated_at=now)
     db.add(new)
