@@ -97,6 +97,7 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
                      db.query(ArenaQuestion).filter_by(arena_challenge_id=evaluation.arena_id)
                      .order_by(ArenaQuestion.number)]
     case_count = len(cases)
+    methodology_allowed = full_access or sample_access
     # Choose the sample before applying any user-controlled filters or IDs.
     if not full_access:
         # Explicit historical run links cannot expose additional public samples.
@@ -139,4 +140,4 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
                     judge_instructions=run.judge_instructions, generation_settings=run.generation_settings,
                     pairing_protocol=run.pairing_protocol, judging_protocol=run.judging_protocol,
                     rubric=run.rubric, total_pairs=run.total_pairs, completed_pairs=run.completed_pairs)
-                if run else None)
+                if run and methodology_allowed else None)
