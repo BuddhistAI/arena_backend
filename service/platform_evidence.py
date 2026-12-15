@@ -1,8 +1,7 @@
 """Read-only, version-pinned evidence for people inspecting rankings.
 
 No model calls, no unrestricted source metadata, no reference answers for
-ongoing or blind evaluations. The API route requires a signed-in viewer and
-enforces both result and material access.
+ongoing or blind evaluations. Anonymous visitors see a fixed sample only.
 """
 import uuid
 
@@ -55,7 +54,7 @@ def _summary(case):
                 translation_reviewed=translation.get("human_reviewed") if isinstance(translation.get("human_reviewed"), bool) else None)
 
 
-def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, limit=50, offset=0):
+def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, limit=50, offset=0, full_access=False, sample_access=False):
     if method not in evaluation.methods:
         raise HTTPException(404, "This evaluation does not use that method.")
     run = _run(db, evaluation, method, run_id)
@@ -70,6 +69,10 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
             cases = [dict(id=str(row.id), input=row.text_en or row.text) for row in
                      db.query(ArenaQuestion).filter_by(arena_challenge_id=evaluation.arena_id)
                      .order_by(ArenaQuestion.number)]
+    case_count = len(cases)
+    # Choose the sample before applying any user-controlled filters or IDs.
+    if not full_access:
+        cases = cases[:3] if sample_access else []
     reference_allowed = bool(run and run.status == "completed" and run.reference_mode == "reference")
     if case_id is not None:
         case = next((item for item in cases if str(item["id"]) == case_id), None)
@@ -97,9 +100,10 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
     topics = sorted({row["topic"] for row in rows if row["topic"]})
     matching = [row for row in rows if (not topic or row["topic"] == topic)
                 and (not q or q.casefold() in row["input"].casefold())]
-    return dict(items=matching[offset:offset+limit], total=len(matching), case_count=len(rows), topics=topics,
+    return dict(items=matching[offset:offset+limit], total=len(matching), case_count=case_count, topics=topics,
+                full_access=full_access, sample_count=min(3, case_count) if sample_access else 0,
                 dataset_version=version, run_id=str(run.id) if run else None,
-                reference_mode=run.reference_mode if run else None, references_available=reference_allowed,
+                reference_mode=run.reference_mode if run else None, references_available=reference_allowed and bool(full_access or sample_access),
                 methodology=dict(status=run.status, completed_at=run.completed_at,
                     model_ids=run.model_ids, judge_model_ids=run.judge_model_ids, prompt=run.prompt,
                     judge_instructions=run.judge_instructions, generation_settings=run.generation_settings,
