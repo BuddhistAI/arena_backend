@@ -4,12 +4,39 @@ No model calls, no unrestricted source metadata, no reference answers for
 ongoing or blind evaluations. Anonymous visitors see a fixed sample only.
 """
 import uuid
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 
 from fastapi import HTTPException
 
 from models.platform import AiAnswer, AiComparison, AiRun
 from models.arena_question import ArenaQuestion
 from service import platform_evaluations as evaluations
+
+
+# Per-process limit for authenticated evidence reads. The fixed public sample
+# cannot be enlarged by repeated or differently filtered anonymous requests.
+_LIMIT = 120
+_WINDOW = 60
+_requests = OrderedDict()
+_lock = Lock()
+
+
+def limit_reads(user_id):
+    now = monotonic()
+    with _lock:
+        while _requests and next(iter(_requests.values()))[0] + _WINDOW <= now:
+            _requests.popitem(last=False)
+        start, count = _requests.get(user_id, (now, 0))
+        if start + _WINDOW <= now:
+            start, count = now, 0
+        if count >= _LIMIT:
+            raise HTTPException(429, "Too many benchmark requests. Try again shortly.",
+                                headers={"Retry-After": "60"})
+        _requests[user_id] = (start, count + 1)
+        if len(_requests) > 10000:
+            _requests.popitem(last=False)
 
 
 def _run(db, evaluation, method, run_id):
@@ -72,6 +99,9 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
     case_count = len(cases)
     # Choose the sample before applying any user-controlled filters or IDs.
     if not full_access:
+        # Explicit historical run links cannot expose additional public samples.
+        if run_id and run and _run(db, evaluation, method, None) != run:
+            sample_access = False
         cases = cases[:3] if sample_access else []
     reference_allowed = bool(run and run.status == "completed" and run.reference_mode == "reference")
     if case_id is not None:
