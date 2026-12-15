@@ -31,6 +31,11 @@ def create(db, body, user, now):
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
     configurations.validate(db, evaluation, user)
     db.add(evaluation)
+    import os
+    if os.getenv("STUDIO_FUNDING") == "studio":
+        from models.funding import Allocation
+        db.flush()
+        db.add(Allocation(evaluation_id=evaluation.id))
     db.commit()
     db.refresh(evaluation)
     return evaluation
@@ -367,6 +372,10 @@ def next_version(db, evaluation, user, now, storage_factory):
         dataset_version=0, created_at=now, updated_at=now)
     db.add(new)
     db.flush()
+    import os
+    if os.getenv("STUDIO_FUNDING") == "studio":
+        from models.funding import Allocation
+        db.add(Allocation(evaluation_id=new.id))
     for member in db.query(EvaluationMember).filter(EvaluationMember.evaluation_id == evaluation.id):
         db.add(EvaluationMember(evaluation_id=new.id, user_id=member.user_id, added_by=user.id, created_at=now))
     if "script" in evaluation.methods:

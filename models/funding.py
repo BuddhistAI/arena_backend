@@ -57,3 +57,30 @@ class RunFunding(Base):
     source = Column(String, nullable=False)
     scope = Column(String, ForeignKey("inference_key.scope"), nullable=False)
     version = Column(String, nullable=False)
+
+
+class TeamBudget(Base):
+    __tablename__ = "inference_team"
+    name = Column(String, primary_key=True)
+    members = Column(JSON, nullable=False)
+    credits = Column(Integer, nullable=False)
+    usd = Column(Numeric, nullable=False)
+
+
+class PredictionJob(Base):
+    __tablename__ = "inference_predictions"
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    updated = Column(DateTime, nullable=False)
+    settings = Column(JSON, nullable=False)
+    source = Column(String, nullable=False)
+    scope = Column(String, ForeignKey("inference_key.scope"), nullable=False)
+    version = Column(String, nullable=False)
+    state = Column(String, nullable=False)
+    budget_usd = Column(Numeric, nullable=False)
+    amount = Column(Numeric, nullable=False)
+    spent = Column(Numeric, nullable=False, default=0)
+    usage = Column(JSON, nullable=False, default=list)
+    submission_id = Column(UUID(as_uuid=True), ForeignKey("submission.id"))

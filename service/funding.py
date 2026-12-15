@@ -5,12 +5,13 @@ toward limits. Only a worker holding the battle row may claim or settle it.
 """
 from decimal import Decimal
 import os
+from service import studio_providers as routes
 import uuid
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
 from sqlalchemy import func, case, or_
-from models.funding import RunFunding
+from models.funding import RunFunding, PredictionJob
 from models.platform import AiRun
 
 from models import User, Evaluation
@@ -32,8 +33,8 @@ def scope_for(owner):
     return f"user:{owner}" if owner is not None else PLATFORM
 
 
-def save_key(db, owner, value):
-    scope = scope_for(owner)
+def save_key(db, owner, value, provider=None):
+    scope = routes.key_scope(owner, provider)
     key = db.get(Credential, scope, with_for_update=True) or Credential(scope=scope)
     key.ciphertext = vault().encrypt(value.encode()).decode() if value else None
     key.suffix = value[-4:] if value else None
@@ -45,7 +46,7 @@ def save_key(db, owner, value):
 def credential(db, scope, version=None):
     key = db.get(Credential, scope)
     if not key or not key.ciphertext or (version and key.version != version):
-        raise HTTPException(409, "The selected OpenRouter key is unavailable or changed.")
+        raise HTTPException(409, "A required provider key is missing, revoked or changed. Check the keys for each selected model.")
     return key
 
 
@@ -86,27 +87,26 @@ def reserve(db, battle, arena):
     if not evaluation:
         return  # Existing unowned arenas retain operator routing.
     policy = db.get(Policy, 1, with_for_update=True)
-    if not policy:
+    plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
+    if not policy and (not plan or plan.source != "personal"):
+        if plan:
+            raise HTTPException(402, "Choose a personal API key or request sponsorship in Studio.")
         if os.getenv("STUDIO_FUNDING") == "required":
             raise HTTPException(503, "Staff must configure funding before generation.")
         return  # Compatibility until staff activate metering.
-    limits = policy.limits
+    limits = policy.limits if policy else {"input_price": 5, "output_price": 20}
     owner = evaluation.owner_id
-    plan = db.get(Allocation, evaluation.id)
     source = plan.source if plan else "credits"
     if battle.source_text or arena.scripts_enabled or any(
         info["harness"] != "direct-v1" for info in (battle.execution or {}).values()
     ):
         raise HTTPException(422, "Funded generation supports direct API without scripts or extra translation calls.")
     ids = [info["model_id"] for info in battle.execution.values()] if battle.execution else [battle.model_a, battle.model_b]
-    from ports.provider_config import parse_provider_config
-    configured = parse_provider_config(os.getenv("ARENA_MODEL_PROVIDERS") or "[]")
-    if any(model.id in ids for provider in configured for model in provider.models):
-        raise HTTPException(422, "This custom adapter cannot enforce OpenRouter price ceilings.")
     if source != "personal" and not set(ids).issubset(limits["models"]):
         raise HTTPException(403, "Select sponsored models or use a personal OpenRouter key.")
-    key = credential(db, scope_for(owner if source == "personal" else None))
-    caps = {k: limits[k] for k in ("input_price", "output_price")}
+    scope, version = routes.pin(db, owner if source == "personal" else None, ids)
+    caps = ({"input_price":5, "output_price":20} if source == "personal" else
+            {k: limits[k] for k in ("input_price", "output_price")})
     maximum = sum(INPUT_LIMIT * Decimal(str(caps["input_price"])) +
                   side["max_tokens"] * Decimal(str(caps["output_price"]))
                   for side in battle.generation_settings.values()) / 1000000
@@ -137,7 +137,7 @@ def reserve(db, battle, arena):
             if totals(query)[1] + maximum + ai > Decimal(str(limits[field])):
                 raise HTTPException(402, "Monthly generation budget exhausted.")
     db.add(Charge(battle_id=battle.id, evaluation_id=evaluation.id, owner_id=owner,
-                  source=source, scope=key.scope, version=key.version, started=battle.created_at,
+                  source=source, scope=scope, version=version, started=battle.created_at,
                   state="reserved", reserved=maximum, amount=maximum, caps=caps))
 
 
@@ -147,7 +147,7 @@ def claim(db, battle):
         return None
     if row.state != "reserved":
         return False
-    client = gateway(credential(db, row.scope, row.version))
+    client = routes.resolve(db, row.scope, row.version, row.owner_id if row.source == "personal" else None)
     row.state = "running"
     return client, {f"max_{name}_price": Decimal(str(row.caps[field])) / 1000000
                     for name, field in (("prompt", "input_price"), ("completion", "output_price"))}
@@ -180,24 +180,35 @@ def ai_total(db, *, evaluation=None, source=None, owner=None, month=None):
         query = query.filter(AiRun.evaluation_id == evaluation)
     if owner:
         query = query.filter(RunFunding.owner_id == owner)
-    return query.scalar()
+    jobs = db.query(func.coalesce(func.sum(PredictionJob.amount), 0))
+    jobs = jobs.filter(PredictionJob.source == source if source else PredictionJob.source != "personal")
+    if month:
+        jobs = jobs.filter(or_(PredictionJob.updated >= month, PredictionJob.state.in_(["queued", "running", "uncertain"])))
+    if evaluation:
+        jobs = jobs.filter(PredictionJob.evaluation_id == evaluation)
+    if owner:
+        jobs = jobs.filter(PredictionJob.created_by == owner)
+    return query.scalar() + jobs.scalar()
 
 
-def reserve_run(db, run, evaluation):
+def reserve_run(db, run, evaluation, prediction=False):
     policy = db.get(Policy, 1, with_for_update=True)
-    if not policy:
-        if os.getenv("STUDIO_FUNDING") == "required":
-            raise HTTPException(503, "Staff must configure funding first.")
+    plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
+    if not policy and (not plan or plan.source != "personal"):
+        if plan:
+            raise HTTPException(402, "Choose a personal API key or request sponsorship in Studio.")
+        if prediction or os.getenv("STUDIO_FUNDING") == "required":
+            raise HTTPException(402, "Choose a funding source first.")
         return
     if evaluation.owner_id != run.created_by:
         raise HTTPException(403, "Only the creator may start funded AI runs.")
-    limits = policy.limits
-    plan = db.get(Allocation, evaluation.id)
+    limits = policy.limits if policy else {"input_price": 5, "output_price": 20}
     source = plan.source if plan else "credits"
     owner = evaluation.owner_id
-    key = credential(db, scope_for(owner if source == "personal" else None))
+    ids = [run.settings["model_id"]] if prediction else (run.judge_model_ids if run.source_run_id else run.model_ids + run.judge_model_ids)
+    scope, version = routes.pin(db, owner if source == "personal" else None, ids)
     if source != "personal":
-        if not set(run.model_ids + run.judge_model_ids).issubset(limits["models"]):
+        if not set(ids).issubset(limits["models"]):
             raise HTTPException(403, "Choose sponsored contestants and judges or select a personal key.")
         month = run.created_at.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         human = sponsored(db).filter(Charge.started >= month)
@@ -210,15 +221,19 @@ def reserve_run(db, run, evaluation):
     _, human_cost = totals(db.query(Charge).filter_by(evaluation_id=evaluation.id, source=source))
     if human_cost + ai_total(db, evaluation=evaluation.id, source=source) + run.budget_usd > budget:
         raise HTTPException(402, "Evaluation budget cannot cover the AI run.")
+    if prediction:
+        run.source, run.scope, run.version = source, scope, version
+        db.add(run)
+        return
     db.flush()
-    db.add(RunFunding(run_id=run.id, owner_id=owner, source=source, scope=key.scope, version=key.version))
+    db.add(RunFunding(run_id=run.id, owner_id=owner, source=source, scope=scope, version=version))
 
 
 def run_gateway(db, identifier, default):
     row = db.get(RunFunding, identifier)
     if not row:
         return default  # Pre-activation run
-    return gateway(credential(db, row.scope, row.version))
+    return routes.resolve(db, row.scope, row.version, row.owner_id if row.source == "personal" else None)
 
 
 def catalogue(db, user, default):
@@ -226,6 +241,7 @@ def catalogue(db, user, default):
     from ports.routing_model_gateway import RoutingModelGateway
     if not isinstance(default, RoutingModelGateway):
         return default
+    default = routes.with_personal_providers(db, user, default)
     for scope in (scope_for(user.id), PLATFORM):
         key = db.get(Credential, scope)
         if key and key.ciphertext:

@@ -129,3 +129,75 @@ def test_funded_judge_choice(client, user_headers, admin_headers, funded, provid
     drain_ai(provider, clock)
     assert JUDGE in {call.model_id for call in provider.calls}
     assert client.get(root, headers=user_headers).json()["usage"]["personal"] > 0
+
+
+def test_team_pool(client, funded, user_headers, admin_headers):
+    root = "/platform/funding"
+    grant = dict(target="team", identifier="Translators", credits=3, usd=5,
+                 members=[user_headers["Authorization"].split()[1]])
+    assert client.post(root+"/admin/grants", headers=user_headers, json=grant).status_code == 403
+    assert client.post(root+"/admin/grants", headers=admin_headers, json=grant).is_success
+    path = root+"/evaluation/"+funded["id"]+"/transfer"
+    body = dict(team="Translators", credits=2, usd=4)
+    assert client.post(path, headers=admin_headers, json=body).status_code == 404
+    assert client.post(path, headers=user_headers, json=body).json()["remaining"] == 2
+    assert client.post(path, headers=user_headers, json=body).status_code == 402
+
+
+from test_create_challenge import category
+
+
+def test_generate_and_score(client, funded, user_headers, category, provider, db, storage, submission_queue, submission_worker, clock):
+    import uuid
+    from test_platform import benchmark
+    from service import predictions
+    from models import Submission
+    study = benchmark(client, user_headers, category)
+    path = "/platform/evaluations/"+study["id"]+"/predictions"
+    args = dict(request_id=str(uuid.uuid4()), name="Test", model_id=MODELS[0], budget_usd=2)
+    provider.script(MODELS[0], output="bodhisattva")
+    result = client.post(path, json=args, headers=user_headers)
+    assert result.status_code == 202, result.text
+    assert client.post(path, json=args, headers=user_headers).json()["id"] == args["request_id"]
+    predictions.process(db, storage, submission_queue, clock)
+    assert len(provider.calls) == 1 and "bodhisattva" not in provider.calls[0].user
+    assert submission_worker.drain() == 1
+    db.expire_all()
+    assert db.query(Submission).one().headline_metric == 0
+    assert client.get(path, headers=user_headers).json()[0]["status"] == "submitted"
+
+
+def test_independent_judge_before_staff_activation(client, user_headers, provider, monkeypatch, db, clock):
+    import json
+
+    from test_routing_model_gateway import MONLAM
+    from test_platform import cases, drain_ai, queue_run
+    from service.studio_providers import MeteredAdapter
+    from ports.provider_config import parse_provider_config
+    from ports.model_gateway import Completion, Usage
+    from decimal import Decimal
+    monkeypatch.setenv("STUDIO_KEY_ENCRYPTION", Fernet.generate_key().decode())
+    monkeypatch.setenv("STUDIO_FUNDING", "studio")
+    monkeypatch.setenv("ARENA_MODEL_PROVIDERS", json.dumps([MONLAM]))
+    monkeypatch.setattr("routers.funding.check_key", lambda value: True)
+    monkeypatch.setattr(funding, "gateway", lambda key: provider)
+    custom = parse_provider_config(json.dumps([MONLAM]))[0].gateway_models()[0]
+    provider.models = [*provider.models, custom]
+    study = publish(client, user_headers, draft(client, user_headers, methods=["ai"],judge_model_ids=[custom.id]))
+    cases(client, user_headers, study)
+    root = "/platform/funding"
+    assert client.post(root+"/key/save",headers=user_headers,json={"key":"personal-router-test"}).is_success
+    assert client.put(root+"/evaluation/"+study["id"],headers=user_headers,json={"source":"personal","budget":5}).is_success
+    url = "/platform/evaluations/"+study["id"]+"/runs"
+    assert client.post(url,headers=user_headers,json={"budget_usd":1,"max_pairs":2}).status_code == 409
+    assert client.post(root+"/key/save?provider=Monlam",headers=user_headers,json={"key":"personal-monlam-test"}).is_success
+    called = []
+    def complete(self, model_id, *args, **kwargs):
+        called.append((model_id,self._api_key))
+        return Completion(output='{"verdict":"a","reason":"More accurate."}',usage=Usage(8,5,Decimal("0.00002"),model_id,"Monlam"))
+    monkeypatch.setattr(MeteredAdapter,"complete",complete)
+    run = queue_run(client,user_headers,study)
+    drain_ai(provider,clock)
+    assert called and set(called) == {(custom.id,"personal-monlam-test")}
+    assert not any(c.model_id == custom.id for c in provider.calls)
+    assert client.get("/platform/runs/"+run["id"],headers=user_headers).json()["status"] == "completed"

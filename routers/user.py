@@ -72,6 +72,7 @@ async def create_new_user(
     try:
         # Create user with ID from token
         user_data = user.model_dump()
+        user_data['role'] = 'user'  # Staff access is never self-assigned.
         user_data['id'] = current_user.id  # Use authenticated user's ID
         user_instance = User(**user_data)
         db.add(user_instance)
