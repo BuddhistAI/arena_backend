@@ -88,6 +88,8 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
     db.refresh(evaluation, with_for_update=True)
     if evaluation.status != "draft":
         raise HTTPException(409, "Only a draft can be published.")
+    if len(evaluation.methods) != 1:
+        raise HTTPException(422, "Choose exactly one evaluation method before publishing.")
     if "script" in evaluation.methods and not evaluation.benchmark_id:
         raise HTTPException(422, "Upload the benchmark inputs, private reference answers and scorer before publishing script scoring.")
     voting = any(method in evaluation.methods for method in ("human", "ai"))

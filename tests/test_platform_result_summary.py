@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from test_platform import (accept, cases, contribute, draft, drain_ai, provider,
+from test_platform import (accept, cases, contribute, draft, drain_ai, legacy_study, provider,
                            publish, queue_run)
 from test_battle_vote import vote
 from test_model_submission import category, challenge, participant, submit
@@ -104,9 +104,12 @@ def test_explicit_partial_run_has_incomplete_summary_and_is_not_default_ranked_r
 
 
 def test_completed_ai_recommendation_and_status_beat_newer_human_vote_in_multi_method_evaluation(
-    client, user_headers, provider, clock, battle_worker,
+    client, user_headers, provider, clock, battle_worker, db,
 ):
-    evaluation, _ = complete_ai(client, user_headers, provider, clock, methods=["human", "ai"])
+    evaluation = legacy_study(client, user_headers, db)
+    cases(client, user_headers, evaluation)
+    queue_run(client, user_headers, evaluation)
+    drain_ai(provider, clock)
     clock.advance(datetime.timedelta(days=1))
     battle_id = ready_battle(client, user_headers, evaluation["arena_id"], battle_worker)
     assert vote(client, user_headers, battle_id, "a").status_code == 200

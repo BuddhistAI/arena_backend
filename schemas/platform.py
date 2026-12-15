@@ -46,7 +46,7 @@ class EvaluationCreate(Fields):
     input_language: Language
     output_language: Language
     tags: list[Tag] = Field(default_factory=list, max_length=30)
-    methods: list[Method] = Field(min_length=1, max_length=3)
+    methods: list[Method] = Field(min_length=1, max_length=1)
     participant_access: Access = "public"
     result_visibility: Access = "public"
     prompt: Optional[str] = Field(None, max_length=16000)
@@ -83,7 +83,7 @@ class EvaluationPatch(Fields):
     input_language: Optional[Language] = None
     output_language: Optional[Language] = None
     tags: Optional[list[Tag]] = Field(None, max_length=30)
-    methods: Optional[list[Method]] = Field(None, min_length=1, max_length=3)
+    methods: Optional[list[Method]] = Field(None, min_length=1, max_length=1)
     participant_access: Optional[Access] = None
     result_visibility: Optional[Access] = None
     prompt: Optional[str] = Field(None, max_length=16000)
