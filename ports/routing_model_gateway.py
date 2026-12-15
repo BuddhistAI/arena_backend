@@ -34,6 +34,8 @@ from ports.model_gateway import (
     ModelGateway,
     ModelGatewayError,
     ModelGatewayNotConfigured,
+    Tool,
+    Turn,
 )
 from ports.openrouter_model_gateway import KEY_VARIABLE as OPENROUTER_KEY_VARIABLE
 from ports.openrouter_model_gateway import OpenRouterModelGateway
@@ -88,6 +90,17 @@ class KeylessProvider:
         settings: GenerationSettings,
         cancel: Optional[threading.Event] = None,
     ) -> Completion:
+        raise ModelGatewayError(f"{self.name} cannot be called for {model_id}: {self.key_variable} is not set")
+
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
         raise ModelGatewayError(f"{self.name} cannot be called for {model_id}: {self.key_variable} is not set")
 
 
@@ -179,8 +192,24 @@ class RoutingModelGateway:
     ) -> Completion:
         """See ``ModelGateway.complete``: asked of the provider whose config
         lists ``model_id``, or else of OpenRouter."""
-        gateway = next((provider for provider in self.providers if provider.offers(model_id)), self.openrouter)
-        return gateway.complete(model_id, system, user, settings, cancel)
+        return self._provider_of(model_id).complete(model_id, system, user, settings, cancel)
+
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
+        """See ``ModelGateway.complete_turn``; routed like ``complete``."""
+        return self._provider_of(model_id).complete_turn(
+            model_id, messages, settings, tools, may_call_tools, cancel
+        )
+
+    def _provider_of(self, model_id: str) -> Union[ModelGateway, StreamedChatModelGateway, KeylessProvider]:
+        return next((provider for provider in self.providers if provider.offers(model_id)), self.openrouter)
 
 
 def _gateway(

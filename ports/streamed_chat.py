@@ -21,7 +21,7 @@ import socket
 import threading
 import time
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 import requests
 
@@ -168,7 +168,9 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
     message, the last finish reason, and the model, provider, usage and any
     error the chunks carry. A top-level ``{"type": "usage", ...}`` event,
     which some providers send last, adds its fields, e.g. ``cost``, to the
-    usage. Comment lines (keep-alives) and blank lines are skipped."""
+    usage. Tool calls and reasoning details, which come in pieces too, are put
+    together in the message where there are any. Comment lines (keep-alives)
+    and blank lines are skipped."""
     choice: Dict[str, Any] = {"message": {"content": ""}}
     answer: Dict[str, Any] = {"choices": [choice], "_stream_complete": False}
     for line in lines:
@@ -195,13 +197,57 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
                 answer[key] = chunk[key]
         choices = chunk.get("choices")
         delta_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-        content = (delta_choice.get("delta") or {}).get("content")
+        delta = delta_choice.get("delta") or {}
+        content = delta.get("content")
         if isinstance(content, str):
             choice["message"]["content"] += content
+        if isinstance(delta.get("tool_calls"), list):
+            _add_tool_calls(choice["message"].setdefault("tool_calls", []), delta["tool_calls"])
+        if isinstance(delta.get("reasoning_details"), list):
+            _add_reasoning(choice["message"].setdefault("reasoning_details", []), delta["reasoning_details"])
         for key in ("finish_reason", "error"):
             if delta_choice.get(key):
                 choice[key] = delta_choice[key]
     return answer
+
+
+def _add_tool_calls(calls: List[Dict[str, Any]], pieces: List[Any]) -> None:
+    """Add one chunk's tool call pieces to ``calls``. A call's first piece
+    carries its id and name; the next ones, with the same ``index``, carry
+    more of its arguments' JSON text."""
+    for piece in pieces:
+        if not isinstance(piece, dict):
+            continue
+        index = piece.get("index")
+        call = next((call for call in calls if index is not None and call["index"] == index), None)
+        if call is None:
+            call = {"index": index, "id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+            calls.append(call)
+        if piece.get("id"):
+            call["id"] = str(piece["id"])
+        function = piece.get("function")
+        if isinstance(function, dict):
+            if function.get("name"):
+                call["function"]["name"] = str(function["name"])
+            if isinstance(function.get("arguments"), str):
+                call["function"]["arguments"] += function["arguments"]
+
+
+def _add_reasoning(details: List[Dict[str, Any]], pieces: List[Any]) -> None:
+    """Add one chunk's reasoning details to ``details``, joining the pieces
+    of one text or summary; its signature comes with the last of them."""
+    joined = {"reasoning.text": "text", "reasoning.summary": "summary"}
+    for piece in pieces:
+        if not isinstance(piece, dict):
+            continue
+        last = details[-1] if details else None
+        text = joined.get(piece.get("type"))
+        if text and last and (last.get("type"), last.get("index")) == (piece.get("type"), piece.get("index")):
+            together = (last.get(text) or "") + (piece.get(text) or "")
+            last.update({key: value for key, value in piece.items() if value is not None})
+            last[text] = together
+        else:
+            details.append(dict(piece))
 
 
 def error_message(body: Any) -> Optional[str]:

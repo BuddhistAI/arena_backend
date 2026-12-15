@@ -69,7 +69,10 @@ def list_openrouter_models(
     status_code=status.HTTP_201_CREATED,
     responses={
         **NOT_FOUND,
-        400: {"description": "No inference provider lists the id as a text model that is not :free."},
+        400: {
+            "description": "No inference provider lists the id as a text model that is not :free, or models "
+            "run the skill's scripts here and this one cannot call tools."
+        },
         409: {"description": "It is in this pool already, or the Arena Challenge is Closed."},
         502: {"description": "An inference provider failed."},
         503: {"description": "No inference provider is configured."},
@@ -98,6 +101,11 @@ def add_model(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             detail=f"No inference provider lists {body.id} as a text model that can join an Arena Model Pool.",
+        ) from None
+    except arena_model_pool.ModelsWithoutTools:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail=f"{body.id} cannot call tools, and models run the skill's scripts in this Arena Challenge.",
         ) from None
     except ModelGatewayError as exc:
         raise gateway_failed(exc) from None

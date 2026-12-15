@@ -16,7 +16,8 @@ other files. Loading it reads the folder at one commit and makes:
   is stored privately when the Arena Challenge is created.
 
 Scripts (``.py``, ``.sh``, ``.js``, ``.ts``) are imported into the snapshot
-but not into the prompt, and nothing runs them yet. License files, hidden
+but not into the prompt. Where the Arena Challenge lets models run them, they
+run in a sandbox, from the snapshot (``service.script_tool``). License files, hidden
 files, symlinks, submodules and any other file type are skipped. Everything is read at a
 commit SHA, so a later push to the repo never changes an Arena Challenge
 (ADR 0002): to use a newer version, create a new Arena Challenge.
@@ -93,7 +94,7 @@ class SkillFile:
     """One file of the skill folder and what the import does with it.
 
     ``role``: ``instructions`` (SKILL.md), ``reference`` (added to the
-    prompt), ``script`` (kept in the snapshot, not run yet) or ``skipped``
+    prompt), ``script`` (kept in the snapshot, for models to run) or ``skipped``
     (``note`` says why).
     """
 
@@ -141,6 +142,12 @@ class ImportedSkill:
             "files": [file.__dict__ for file in self.files],
             "snapshot_key": snapshot_key,
         }
+
+
+def read_snapshot(snapshot: bytes) -> Dict[str, bytes]:
+    """The files ``ImportedSkill.snapshot`` zipped, by their path."""
+    with zipfile.ZipFile(io.BytesIO(snapshot)) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
 
 
 def parse_link(url: str) -> SkillLink:

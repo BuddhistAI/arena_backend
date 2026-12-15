@@ -19,6 +19,7 @@ from ports.model_gateway import (
     get_model_gateway,
 )
 from ports.object_storage import ObjectStorage, get_object_storage_lazily
+from ports.sandbox import RUNNABLE_EXTENSIONS, Sandbox, SandboxNotConfigured, get_sandbox_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from routers.arena_models import gateway_failed
 from schemas.arena_challenges import (
@@ -31,7 +32,7 @@ from schemas.arena_challenges import (
     TryPrompt,
     TryPromptRead,
 )
-from service import arena_challenges, arena_evaluators, arena_model_pool, arena_skills
+from service import arena_challenges, arena_evaluators, arena_model_pool, arena_skills, script_tool
 from service import platform_access
 
 router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
@@ -125,6 +126,7 @@ def preview_skill(
         license=skill.license,
         prompt=skill.prompt,
         files=[file.__dict__ for file in skill.files],
+        runnable_scripts=script_tool.runnable_scripts(skill.contents),
     )
 
 
@@ -137,15 +139,18 @@ def preview_skill(
         **NOT_ADMIN,
         400: {
             "description": "No inference provider lists a starting model as a text model that is not :free, "
-            "or the skill cannot be imported."
+            "or the skill cannot be imported. With `scripts_enabled`: the skill has no script that can "
+            "run, or a starting model cannot call tools."
         },
         404: {"description": "The skill's repo or commit is not on GitHub (any more)."},
         422: {
             "description": "A field is missing or empty, fewer than two different starting models, or both "
-            "or neither of a prompt and a skill."
+            "or neither of a prompt and a skill, or `scripts_enabled` without a skill."
         },
         502: {"description": "An inference provider, or GitHub, failed."},
-        503: {"description": "No inference provider is configured."},
+        503: {
+            "description": "No inference provider is configured, or `scripts_enabled` and no script runner is."
+        },
     },
 )
 def create_arena_challenge(
@@ -156,6 +161,7 @@ def create_arena_challenge(
     clock: Clock = Depends(get_clock),
     source: SkillSource = Depends(get_skill_source),
     storage: Callable[[], ObjectStorage] = Depends(get_object_storage_lazily),
+    sandbox: Callable[[], Sandbox] = Depends(get_sandbox_lazily),
 ):
     """The languages and the Arena Prompt can never be changed afterwards.
     The starting models become its Arena Model Pool; nothing is stored if
@@ -163,7 +169,15 @@ def create_arena_challenge(
 
     With ``skill`` instead of ``prompt``, the skill is read again at its
     pinned commit: the prompt it makes becomes the Arena Prompt, and a
-    snapshot of its files is stored privately."""
+    snapshot of its files is stored privately. ``scripts_enabled`` lets the
+    models of its Battles run the skill's scripts; that is fixed as well."""
+    if fields.scripts_enabled:
+        try:
+            sandbox()
+        except SandboxNotConfigured as exc:
+            raise HTTPException(
+                status_code=503, detail=f"Models cannot run scripts: no script runner is configured ({exc})."
+            ) from None
     skill = None
     if fields.skill is not None:
         try:
@@ -180,6 +194,18 @@ def create_arena_challenge(
             detail="No inference provider lists "
             + ", ".join(exc.model_ids)
             + " as a text model that can join an Arena Model Pool.",
+        ) from None
+    except arena_model_pool.ModelsWithoutTools as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="To run the skill's scripts a model must support tools; these do not: "
+            + ", ".join(exc.model_ids)
+            + ".",
+        ) from None
+    except arena_challenges.NoRunnableScripts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"The skill has no script models can run ({', '.join(RUNNABLE_EXTENSIONS)}).",
         ) from None
     except ModelGatewayError as exc:
         raise gateway_failed(exc) from None

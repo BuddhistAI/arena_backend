@@ -16,7 +16,7 @@ prices, which is zero without token counts.
 
 import threading
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import requests
 
@@ -26,6 +26,8 @@ from ports.model_gateway import (
     GatewayModel,
     GenerationSettings,
     ModelGatewayError,
+    Tool,
+    Turn,
     Usage,
 )
 from ports.provider_config import ConfiguredModel, ProviderConfig
@@ -63,6 +65,19 @@ class StreamedChatModelGateway:
 
     def list_models(self) -> List[GatewayModel]:
         return self.provider.gateway_models()
+
+    def complete_turn(
+        self,
+        model_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        settings: GenerationSettings,
+        tools: Sequence[Tool],
+        may_call_tools: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> Turn:
+        """Not supported: these endpoints take no tools, so their models are
+        listed without ``supports_tools``."""
+        raise ModelGatewayError(f"{self.provider.name} does not support tool calling.")
 
     def complete(
         self,

@@ -34,6 +34,15 @@ class ModelNotOffered(Exception):
         self.model_ids = model_ids
 
 
+class ModelsWithoutTools(Exception):
+    """These models cannot call tools, so they cannot join a pool whose
+    Battles let models run the skill's scripts."""
+
+    def __init__(self, model_ids: List[str]):
+        super().__init__(", ".join(model_ids))
+        self.model_ids = model_ids
+
+
 class AlreadyInPool(Exception):
     """The model is already in this Arena Challenge's pool."""
 
@@ -100,18 +109,28 @@ def offered_models(gateway: ModelGateway) -> List[GatewayModel]:
     return _newest_first(model for model in gateway.list_models() if _can_join_a_pool(model))
 
 
-def offered_by_id(gateway: ModelGateway, model_ids: List[str]) -> Dict[str, GatewayModel]:
+def offered_by_id(
+    gateway: ModelGateway, model_ids: List[str], needs_tools: bool = False
+) -> Dict[str, GatewayModel]:
     """The listed models with these ids, from one live fetch.
+
+    Args:
+        needs_tools: Whether they will have to run a skill's scripts.
 
     Raises:
         ModelNotOffered: naming every id no inference provider offers as a text
             model that is not a ``:free`` variant.
+        ModelsWithoutTools: naming every one that cannot call tools, where
+            ``needs_tools``.
         ModelGatewayError: An inference provider could not be asked.
     """
     offered = {model.id: model for model in offered_models(gateway)}
     refused = [model_id for model_id in model_ids if model_id not in offered]
     if refused:
         raise ModelNotOffered(refused)
+    without_tools = [model_id for model_id in model_ids if not offered[model_id].supports_tools]
+    if needs_tools and without_tools:
+        raise ModelsWithoutTools(without_tools)
     return {model_id: offered[model_id] for model_id in model_ids}
 
 
@@ -142,7 +161,8 @@ def openrouter_listing(
 ) -> PoolAgainstOpenRouter:
     """The listed text models that are not ``:free`` variants, newest
     first, each marked in the Arena Challenge's pool or not, and the pool's
-    members no configured inference provider lists any more. Raises
+    members no configured inference provider lists any more. Where models
+    run the skill's scripts, those that cannot are left out. Raises
     ``ModelGatewayError``."""
     listed = gateway.list_models()
     members = pool(db, arena_challenge.id)
@@ -152,6 +172,7 @@ def openrouter_listing(
         models=[
             OpenRouterListing(model=model, in_pool=model.id in member_ids)
             for model in _newest_first(model for model in listed if _can_join_a_pool(model))
+            if model.supports_tools or not arena_challenge.scripts_enabled
         ],
         removed_by_openrouter=[member for member in members if member.id not in listed_ids],
     )
@@ -198,13 +219,15 @@ def add_model(
         AlreadyInPool: it is in this pool already.
         ModelNotOffered: no inference provider lists it as a text model that
             is not a ``:free`` variant.
+        ModelsWithoutTools: it cannot run the skill's scripts, which this
+            Arena Challenge's Battles let models do.
         ModelGatewayError: An inference provider could not be asked.
     """
     try:
         _lock_live(db, arena_challenge)
         if _entry(db, arena_challenge.id, model_id) is not None:
             raise AlreadyInPool(model_id)
-        offered = offered_by_id(gateway, [model_id])
+        offered = offered_by_id(gateway, [model_id], needs_tools=arena_challenge.scripts_enabled)
         put_in_pool(db, arena_challenge.id, offered.values(), admin, now)
         db.commit()
     except IntegrityError:  # another admin added it a moment ago

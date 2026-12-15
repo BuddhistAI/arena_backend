@@ -20,7 +20,7 @@ from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from ports.object_storage import ObjectStorage, private_key
 from schemas.arena_challenges import ArenaChallengeCreate
-from service import arena_model_pool
+from service import arena_model_pool, script_tool
 from service.arena_skills import ImportedSkill
 
 
@@ -31,6 +31,10 @@ class ArenaChallengeNotFound(Exception):
 
 class AlreadyClosed(Exception):
     """The Arena Challenge is Closed already; Closing is final."""
+
+
+class NoRunnableScripts(Exception):
+    """Models were to run the skill's scripts, but it has none they can."""
 
 
 class HasBattles(Exception):
@@ -76,9 +80,17 @@ def create(
         arena_model_pool.ModelNotOffered: naming every starting model no
             inference provider offers as a text model that is not a ``:free``
             variant.
+        arena_model_pool.ModelsWithoutTools: ``fields.scripts_enabled``, and
+            it names every starting model that cannot call tools.
+        NoRunnableScripts: ``fields.scripts_enabled``, and the skill has no
+            script the sandbox can run.
         ModelGatewayError: An inference provider could not be asked.
     """
-    starting_models = arena_model_pool.offered_by_id(gateway, fields.model_ids)
+    if fields.scripts_enabled and not (skill is not None and script_tool.runnable_scripts(skill.contents)):
+        raise NoRunnableScripts()
+    starting_models = arena_model_pool.offered_by_id(
+        gateway, fields.model_ids, needs_tools=fields.scripts_enabled
+    )
     arena_challenge = ArenaChallenge(
         id=uuid.uuid4(),
         name=fields.name,
@@ -86,6 +98,7 @@ def create(
         source_language=fields.source_language,
         target_language=fields.target_language,
         prompt=skill.prompt if skill is not None else fields.prompt,
+        scripts_enabled=fields.scripts_enabled,
         description=fields.description or None,
         status=ArenaChallengeStatus.LIVE,
         access=fields.access,

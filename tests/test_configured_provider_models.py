@@ -65,6 +65,7 @@ def test_every_listed_model_carries_its_inference_provider(client, monlam, admin
         "released_at": "2026-10-01T00:00:00",
         "prompt_price_per_million": "0.8",
         "completion_price_per_million": "2.16",
+        "supports_tools": False,
     }
 
 

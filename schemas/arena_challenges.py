@@ -62,7 +62,7 @@ class SkillFileRead(BaseModel):
     role: SkillFileRole = Field(
         ...,
         description="'instructions' (SKILL.md: the prompt), 'reference' (added to the prompt), 'script' "
-        "(kept, not run yet) or 'skipped' (see note)",
+        "(kept, for models to run if the Arena Challenge lets them) or 'skipped' (see note)",
     )
     note: Optional[str] = None
 
@@ -78,6 +78,10 @@ class SkillPreviewRead(BaseModel):
     license: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
     prompt: str = Field(..., description="The Arena Prompt it makes: SKILL.md, then its reference files")
     files: List[SkillFileRead]
+    runnable_scripts: List[str] = Field(
+        ...,
+        description="The scripts models could run (.py, .sh, .js). Empty: ``scripts_enabled`` would be refused",
+    )
 
 
 class ArenaChallengeSkillRead(BaseModel):
@@ -125,6 +129,11 @@ class ArenaChallengeCreate(BaseModel):
         description="A skill on GitHub to import the Arena Prompt from, as a skill preview returned it. "
         "The server reads it again at the pinned commit. Send it, or ``prompt``, not both",
     )
+    scripts_enabled: bool = Field(
+        False,
+        description="Let the models of every Battle run the skill's scripts in a sandbox. Needs a ``skill`` "
+        "with scripts and starting models that support tools; can never be changed afterwards",
+    )
     description: Optional[Description] = Field(
         None,
         description=f"One short line for its Human Eval card, at most {DESCRIPTION_MAX_CHARACTERS} characters, "
@@ -153,6 +162,8 @@ class ArenaChallengeCreate(BaseModel):
     def _a_prompt_or_a_skill(self) -> "ArenaChallengeCreate":
         if (self.prompt is None) == (self.skill is None):
             raise ValueError("Send a prompt or a skill to import it from, not both.")
+        if self.scripts_enabled and self.skill is None:
+            raise ValueError("Only an imported skill has scripts to run; send a skill, or leave scripts_enabled out.")
         return self
 
 
@@ -191,6 +202,7 @@ class ArenaChallengeRead(BaseModel):
         validation_alias=AliasChoices("skill", "skill_source"),
         description="Where the Arena Prompt was imported from; null for a prompt an admin wrote",
     )
+    scripts_enabled: bool = Field(False, description="Whether its Battles' models may run the skill's scripts")
     description: Optional[str] = None
     status: ArenaChallengeStatus
     access: ArenaChallengeAccess

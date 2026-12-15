@@ -33,6 +33,10 @@ class OpenRouterModelRead(BaseModel):
         ..., description="USD per million completion tokens, as a decimal; null when the price varies per request"
     )
 
+    supports_tools: bool = Field(
+        ..., description="Whether it can run a skill's scripts (``scripts_enabled`` Arena Challenges need that)"
+    )
+
     @classmethod
     def from_model(cls, model, **extra) -> "OpenRouterModelRead":
         return cls(
@@ -42,6 +46,7 @@ class OpenRouterModelRead(BaseModel):
             released_at=model.released_at,
             prompt_price_per_million=price_per_million(model.prompt_price),
             completion_price_per_million=price_per_million(model.completion_price),
+            supports_tools=model.supports_tools,
             **extra,
         )
 

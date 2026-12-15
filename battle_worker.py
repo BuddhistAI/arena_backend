@@ -5,7 +5,9 @@ Starting a Battle stores it ``generating`` and puts a ``BattleTask`` on the
 ``BattleQueue`` that routes get from ``Depends(get_battle_queue)``, then
 answers at once. A ``BattleWorker`` takes the task, runs both sides at the
 same time through the model gateway (the Arena Prompt as the system message,
-the input text as the user message, the Battle's saved generation settings), and sets the
+the input text as the user message, the Battle's saved generation settings; with
+the skill's scripts to run where the Arena Challenge lets them, see
+``service.script_tool``), and sets the
 Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
 Nothing here depends on the HTTP request that started the Battle.
 
@@ -28,9 +30,9 @@ import queue
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,7 +40,7 @@ from sqlalchemy.orm import Session
 from models.battle import SIDES, Battle, BattleStatus, Side
 from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
-from service import translation, human_generation
+from service import arena_skills, human_generation, script_tool, translation
 from ports.model_gateway import (
     Completion,
     GenerationSettings,
@@ -48,6 +50,8 @@ from ports.model_gateway import (
     ModelGatewayNoVisibleAnswer,
     ModelGatewayNotConfigured,
 )
+from ports.object_storage import ObjectStorage, get_object_storage
+from ports.sandbox import Sandbox, SandboxError, get_sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +94,8 @@ class _Side:
     completion: Optional[Completion] = None
     error: Optional[str] = None
     cancelled: bool = False
+    # The scripts it ran, as ``service.script_tool`` records them.
+    script_runs: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -103,6 +109,16 @@ class _Request:
     translated: bool
     models: Dict[Side, str]  # Arena Model ids
     settings: Dict[Side, GenerationSettings]
+    # Where the skill's files are stored, if the models may run its scripts.
+    snapshot_key: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _Scripts:
+    """What both sides need to run the skill's scripts."""
+
+    sandbox: Sandbox
+    files: Mapping[str, bytes]
 
 
 class BattleWorker:
@@ -118,6 +134,8 @@ class BattleWorker:
         clock: Clock = utc_now,
         worker_id: int = 1,
         translation_model: Optional[str] = None,
+        storage: Callable[[], ObjectStorage] = get_object_storage,
+        sandbox: Callable[[], Sandbox] = get_sandbox,
     ) -> None:
         self.battle_queue = battle_queue
         self.session_factory = session_factory
@@ -125,6 +143,9 @@ class BattleWorker:
         self.clock = clock
         self.worker_id = worker_id
         self.translation_model = translation_model or translation.translation_model()
+        # Both only asked for by a Battle whose models may run scripts.
+        self.storage = storage
+        self.sandbox = sandbox
         self.is_running = False
 
     def drain(self) -> int:
@@ -206,7 +227,17 @@ class BattleWorker:
             translated=translated,
             models={"a": battle.model_a, "b": battle.model_b},
             settings={side: human_generation.from_snapshot(battle.generation_settings, side) for side in SIDES},
+            snapshot_key=arena_challenge.skill_source["snapshot_key"] if arena_challenge.scripts_enabled else None,
         )
+
+    def _scripts(self, request: _Request) -> Optional[_Scripts]:
+        """The skill's files from its snapshot (never from GitHub, so every
+        Battle runs the same version) and the sandbox, or None if the models
+        may not run scripts."""
+        if request.snapshot_key is None:
+            return None
+        snapshot = self.storage().get_limited(request.snapshot_key, max_bytes=2 * arena_skills.MAX_SKILL_BYTES)
+        return _Scripts(sandbox=self.sandbox(), files=arena_skills.read_snapshot(snapshot))
 
     def _generate(self, request: _Request) -> Dict[Side, _Side]:
         """Both sides at the same time, sharing one cancel event.
@@ -214,35 +245,52 @@ class BattleWorker:
         Returns:
             Each side's outcome.
         """
+        scripts = self._scripts(request)
         cancel = threading.Event()
         with ThreadPoolExecutor(max_workers=len(SIDES), thread_name_prefix="BattleSide") as pool:
             futures = {
-                side: pool.submit(self._run_side, request, side, cancel) for side in SIDES
+                side: pool.submit(self._run_side, request, side, cancel, scripts) for side in SIDES
             }
             return {side: future.result() for side, future in futures.items()}
 
-    def _run_side(self, request: _Request, side: Side, cancel: threading.Event) -> _Side:
+    def _run_side(
+        self, request: _Request, side: Side, cancel: threading.Event, scripts: Optional[_Scripts]
+    ) -> _Side:
         model_id = request.models[side]
+        runs: List[Dict[str, Any]] = []
         try:
-            completion = self.gateway.complete(
-                model_id,
-                system=request.prompt,
-                user=request.input_text,
-                settings=request.settings[side],
-                cancel=cancel,
-            )
+            if scripts is None:
+                completion = self.gateway.complete(
+                    model_id,
+                    system=request.prompt,
+                    user=request.input_text,
+                    settings=request.settings[side],
+                    cancel=cancel,
+                )
+            else:
+                completion = script_tool.answer(
+                    self.gateway,
+                    scripts.sandbox,
+                    scripts.files,
+                    model_id,
+                    system=request.prompt,
+                    user=request.input_text,
+                    settings=request.settings[side],
+                    cancel=cancel,
+                    runs=runs,
+                )
         except ModelGatewayNoVisibleAnswer as exc:
             # A provider-confirmed, billed empty response is a completed
             # outcome for human evaluation. Keep its exact text and usage;
             # do not cancel the other model or manufacture an answer.
             completion = exc.completion
         except ModelGatewayCancelled as exc:
-            return _Side(error=f"{model_id}: {exc}", cancelled=True)
-        except ModelGatewayError as exc:
+            return _Side(error=f"{model_id}: {exc}", cancelled=True, script_runs=runs)
+        except (ModelGatewayError, SandboxError) as exc:
             # Nobody can vote on this Battle now: stop paying for the other side.
             cancel.set()
-            return _Side(error=f"{model_id}: {exc}")
-        return _Side(completion=completion)
+            return _Side(error=f"{model_id}: {exc}", script_runs=runs)
+        return _Side(completion=completion, script_runs=runs)
 
     def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> bool:
         """Record both sides; returns whether the Battle is now ready."""
@@ -254,6 +302,8 @@ class BattleWorker:
         for side, outcome in sides.items():
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage)
+        if request.snapshot_key is not None:
+            battle.script_runs = {side: outcome.script_runs for side, outcome in sides.items()}
         failed = [side for side in SIDES if sides[side].error]
         # A side cancelled because the other failed is not the reason.
         reasons = [side for side in failed if not sides[side].cancelled] or failed
