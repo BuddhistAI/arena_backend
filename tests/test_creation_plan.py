@@ -23,12 +23,14 @@ def test_plan_and_save(client, user_headers, provider):
     assert result.status_code == 201, result.text
     study = result.json()
     assert study["status"] == "draft" and study["dataset_case_count"] == 2
+    assert study["question_preview"] == preview.json()
     assert "Because" not in result.text
     assert client.get(USAGE, headers=user_headers).json() == {}
     publish(client, user_headers, draft(client, user_headers, result_visibility="team"))
     assert client.get(USAGE, headers=user_headers).json() == {}
     public = publish(client, user_headers, study)
     assert public["question_count"] == 2
+    assert "question_preview" not in public
     assert client.get(USAGE, headers=user_headers).json() == {key: 1 for key in MODELS}
     assert not provider.calls
 

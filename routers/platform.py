@@ -127,9 +127,7 @@ def _questions(file: UploadFile):
 def question_preview(user: Actor, file: UploadFile = File(...)):
     """Validate using the same parser as creation without storing user inputs."""
     rows = _questions(file)
-    return dict(count=len(rows), references=sum("reference" in row for row in rows),
-                input_chars=sum(len(row["input"]) for row in rows),
-                reference_chars=sum(len(row.get("reference", "")) for row in rows))
+    return catalogue.question_stats(rows)
 
 
 @router.post("/evaluations/with-inputs", status_code=201)

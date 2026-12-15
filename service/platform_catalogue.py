@@ -394,6 +394,13 @@ def scorer_choice(db, evaluation):
     return evaluation.scorer
 
 
+def question_stats(rows):
+    """Planning totals without returning private prompts or reference answers."""
+    return dict(count=len(rows), references=sum("reference" in row for row in rows),
+                input_chars=sum(len(row["input"]) for row in rows),
+                reference_chars=sum(len(row["reference"]) for row in rows if isinstance(row.get("reference"), str)))
+
+
 def describe(db, evaluation, user, *, method=None, detail=False):
     can_manage = access.manages(evaluation, user)
     can_view = access.results_visible(db, evaluation, user)
@@ -436,6 +443,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   ranking_preview=preview,
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
+        if version and 'script' not in evaluation.methods and evaluation.status == 'draft':
+            result['question_preview'] = question_stats(version.cases)
         result.update(configurations=evaluation.configurations, prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
                       judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id,
                       scorer=scorer_choice(db, evaluation))
