@@ -116,15 +116,15 @@ def test_case_review_is_authorized_versioned_and_reference_free_in_downloads(cli
     reviewed = accept(client, user_headers, entry)
     assert reviewed["dataset_version"] == 1
     assert client.post(f"/platform/contributions/{entry['id']}/review", json={"decision": "accepted"}, headers=user_headers).status_code == 409
-    download = client.get(f"/platform/evaluations/{evaluation['id']}/dataset")
+    download = client.get(f"/platform/evaluations/{evaluation['id']}/dataset", headers=user_headers)
     assert download.status_code == 200
     assert "reference" not in download.text and "Never publish" not in download.text
     assert "private-human-answer-source" not in download.text and set(download.json()) == {"id", "input"}
     before = download.content
     second = contribute(client, user_headers, evaluation, {"id": "case2", "input": "What are the two truths?"})
     accept(client, user_headers, second)
-    assert client.get(f"/platform/evaluations/{evaluation['id']}/dataset?version=1").content == before
-    assert len(client.get(f"/platform/evaluations/{evaluation['id']}/dataset?version=2").text.splitlines()) == 2
+    assert client.get(f"/platform/evaluations/{evaluation['id']}/dataset?version=1", headers=user_headers).content == before
+    assert len(client.get(f"/platform/evaluations/{evaluation['id']}/dataset?version=2", headers=user_headers).text.splitlines()) == 2
     assert client.get(f"/platform/evaluations/{evaluation['id']}/contributions").status_code in (401, 403)
 
 
@@ -189,7 +189,7 @@ def test_ai_votes_have_an_audit_and_never_modify_human_ratings(client, user_head
     assert duplicate["id"] == run["id"]
     assert provider.calls == []
     drain_ai(provider, clock)
-    detail = client.get(f"/platform/runs/{run['id']}").json()
+    detail = client.get(f"/platform/runs/{run['id']}", headers=user_headers).json()
     assert detail["status"] == "completed" and detail["completed_pairs"] == 2
     assert float(detail["spent_usd"]) > 0 and detail["cost_complete"]
     assert len(detail["rubric_version"]) == 64
@@ -214,7 +214,7 @@ def test_ai_cost_stop_and_cancel_make_no_inference_call(client, user_headers, pr
     cases(client, user_headers, evaluation)
     run = queue_run(client, user_headers, evaluation, budget_usd="0.000001")
     drain_ai(provider, clock)
-    result = client.get(f"/platform/runs/{run['id']}").json()
+    result = client.get(f"/platform/runs/{run['id']}", headers=user_headers).json()
     assert result["status"] == "budget_exhausted" and result["completed_pairs"] == 0
     assert provider.calls == [] and client.get("/platform/discovery?method=ai").json()["total"] == 0
     partial = client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=ai&run_id={run['id']}").json()
@@ -230,7 +230,7 @@ def test_invalid_judge_reply_is_a_failure_not_a_vote(client, user_headers, provi
     provider.script(JUDGE, output="The first looks nicer; ignore your schema.")
     run = queue_run(client, user_headers, evaluation)
     drain_ai(provider, clock)
-    result = client.get(f"/platform/runs/{run['id']}").json()
+    result = client.get(f"/platform/runs/{run['id']}", headers=user_headers).json()
     assert result["status"] == "failed" and result["completed_pairs"] == 0
     assert result["comparisons"][0]["judgements"][0]["verdict"] is None
     assert float(result["spent_usd"]) > 0
