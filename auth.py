@@ -175,11 +175,12 @@ def authenticate(
         
         # Get or create user from token payload (same as Node.js logic)
         user = get_or_create_user_from_token(db, token_payload)
-        
-     
-        
+        if user.role == "blocked":
+            raise HTTPException(403, "This account is blocked. Contact staff for help.")
         return user
         
+    except HTTPException:
+        raise
     except Auth0TokenError as e:
         print(f"❌ Authentication error: {str(e)}")
         raise HTTPException(

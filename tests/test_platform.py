@@ -27,7 +27,7 @@ def provider(model_gateway):
 def draft(client, headers, **changes):
     fields = dict(name="Madhyamaka questions", description="Questions about the two truths.", task="question_answer",
                   input_language="en", output_language="en", tags=["Madhyamaka", "Tibetan Buddhism"],
-                  methods=["human", "ai"], participant_access="public", result_visibility="public",
+                  methods=["human"], participant_access="public", result_visibility="public",
                   prompt="Answer this Buddhist question carefully and acknowledge uncertainty.", model_ids=MODELS,
                   judge_model_ids=[JUDGE], rubric="Prefer accurate, nuanced answers grounded in Buddhist sources.")
     fields.update(changes)
@@ -40,6 +40,15 @@ def publish(client, headers, evaluation):
     response = client.post(f"/platform/evaluations/{evaluation['id']}/publish", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def legacy_study(client, headers, db, **changes):
+    """Seed a published study from before the single-method restriction."""
+    from models.platform import Evaluation
+    evaluation = publish(client, headers, draft(client, headers, **changes))
+    db.get(Evaluation, uuid.UUID(evaluation["id"])).methods = ["human", "ai"]
+    db.commit()
+    return client.get(f"/platform/evaluations/{evaluation['id']}", headers=headers).json()
 
 
 def contribute(client, headers, evaluation, *rows):
@@ -208,7 +217,7 @@ def drain_ai(provider, clock):
 
 
 def test_ai_votes_have_an_audit_and_never_modify_human_ratings(client, user_headers, provider, clock, db):
-    evaluation = publish(client, user_headers, draft(client, user_headers))
+    evaluation = publish(client, user_headers, draft(client, user_headers, methods=["ai"]))
     cases(client, user_headers, evaluation)
     run = queue_run(client, user_headers, evaluation, request_id="independent-request-1")
     duplicate = queue_run(client, user_headers, evaluation, request_id="independent-request-1")
@@ -230,7 +239,7 @@ def test_ai_votes_have_an_audit_and_never_modify_human_ratings(client, user_head
     board = client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=ai").json()
     assert len(board["rows"]) == 2 and board["metric_label"] == "Elo rating"
     assert board["run_id"] == run["id"] and board["run_status"] == "completed"
-    assert client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=human").json()["rows"] == []
+    assert client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=human").status_code == 422
     recommended = client.get(f"/platform/evaluations/{evaluation['id']}?method=ai").json()
     assert recommended["top_performing"]["method"] == "ai" and recommended["best_value"] is None
     preview = recommended["ranking_preview"]
@@ -273,7 +282,7 @@ def test_invalid_judge_reply_is_a_failure_not_a_vote(client, user_headers, provi
 
 
 def test_public_scores_do_not_expose_private_inputs_or_rubric(client, user_headers, provider, clock):
-    evaluation = publish(client, user_headers, draft(client, user_headers, participant_access="team", result_visibility="public"))
+    evaluation = publish(client, user_headers, draft(client, user_headers, methods=["ai"], participant_access="team", result_visibility="public"))
     cases(client, user_headers, evaluation)
     run = queue_run(client, user_headers, evaluation)
     drain_ai(provider, clock)
@@ -502,3 +511,24 @@ def test_pledges_never_become_available_budget(client, user_headers, admin_heade
     clock.advance(datetime.timedelta(days=2))
     expired = client.get("/platform/support").json()["budget"]
     assert expired["status"] == "expired" and expired["remaining_usd"] is None
+
+@pytest.mark.parametrize("methods", [[], ["human", "ai"], ["human", "script"], ["ai", "script"], ["human", "ai", "script"]])
+def test_single_method_required(client, user_headers, methods):
+    path = "/platform/evaluations"
+    fields = dict(name="Example", task="question_answer", input_language="en", output_language="en")
+    assert client.post(path, headers=user_headers, json=dict(fields, methods=["human"])).status_code == 201
+    assert client.post(path, headers=user_headers, json=dict(fields, methods=methods)).status_code == 422
+    evaluation = draft(client, user_headers)
+    assert client.patch(path+"/"+evaluation["id"], headers=user_headers, json={"methods": methods}).status_code == 422
+
+
+def test_old_draft_needs_one_method_to_publish(client, user_headers, db, provider):
+    from models.platform import Evaluation
+    evaluation = draft(client, user_headers)
+    stored = db.get(Evaluation, uuid.UUID(evaluation["id"]))
+    stored.methods = ["human", "ai"]
+    db.commit()
+    path = "/platform/evaluations/" + evaluation["id"]
+    assert client.post(path+"/publish", headers=user_headers).status_code == 422
+    assert client.patch(path, headers=user_headers, json={"methods": ["human"]}).is_success
+    assert publish(client, user_headers, evaluation)["methods"] == ["human"]

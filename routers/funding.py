@@ -6,7 +6,9 @@ from typing import Annotated, Literal
 import requests
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from fastapi import Query
 from auth import authenticate, require_signed_in_admin
 from database import get_db
 from models import Evaluation, User
@@ -168,6 +170,76 @@ def set_plan(identifier: uuid.UUID, body: Plan, db: DB, actor: Actor):
     return read_plan(identifier, db, actor)
 
 
+IN_HOUSE = "In-house"
+
+
+class AccessChange(BaseModel, extra="forbid"):
+    user_id: str = Field(min_length=1, max_length=512)
+    action: Literal["promote", "demote", "block", "unblock", "grant", "revoke"]
+
+
+@router.get("/admin/users")
+def directory(db: DB, admin: Admin, q: str = Query("", max_length=150),
+              offset: int = Query(0, ge=0)):
+    query = db.query(User)
+    if term := q.strip():
+        query = query.filter(or_(*(field.icontains(term, autoescape=True) for field in
+                                  (User.username, User.email, User.first_name, User.last_name, User.id))))
+    team = db.get(TeamBudget, IN_HOUSE)
+    members = set(team.members) if team else set()
+    users = query.order_by(User.username, User.id).offset(offset).limit(20)
+    return dict(total=query.count(), credits=team.credits if team else 0,
+                usd=team.usd if team else 0, member_count=len(members),
+                items=[dict(id=u.id, username=u.username, email=u.email, role=u.role,
+                            is_self=u.id == admin.id, in_house=u.id in members) for u in users])
+
+
+@router.post("/admin/users")
+def change_access(body: AccessChange, db: DB, admin: Admin):
+    # Serialize with grants and transfers. Recheck both roles under locks in
+    # stable order so two admins cannot simultaneously remove each other.
+    db.get(Policy, 1, with_for_update=True)
+    users = {u.id: u for u in db.query(User).filter(User.id.in_([admin.id, body.user_id]))
+             .order_by(User.id).populate_existing().with_for_update()}
+    if admin.id not in users or users[admin.id].role != "admin":
+        raise HTTPException(403, "Staff access required.")
+    user = users.get(body.user_id)
+    if not user:
+        raise HTTPException(404, "User not found.")
+    action = body.action
+    if user.id == admin.id and action not in ("grant", "revoke"):
+        raise HTTPException(409, "You cannot change your own role or block yourself.")
+    if action in ("grant", "revoke"):
+        if user.role == "blocked":
+            raise HTTPException(409, "Unblock the account first.")
+        team = db.get(TeamBudget, IN_HOUSE, with_for_update=True)
+        if not team:
+            if not db.get(Policy, 1):
+                raise HTTPException(409, "Configure funding limits first.")
+            team = TeamBudget(name=IN_HOUSE, members=[], credits=0, usd=Decimal(0))
+            db.add(team)
+        members = set(team.members)
+        if action == "grant":
+            members.add(user.id)
+        else:
+            members.discard(user.id)
+        team.members = sorted(members)
+    else:
+        transitions = {("user", "promote"): "admin", ("admin", "demote"): "user",
+                       ("user", "block"): "blocked", ("admin", "block"): "blocked",
+                       ("blocked", "unblock"): "user"}
+        role = transitions.get((user.role, action))
+        if not role:
+            raise HTTPException(409, "Role changed. Refresh the directory.")
+        user.role = role
+        if role == "blocked":
+            for team in db.query(TeamBudget).order_by(TeamBudget.name).with_for_update():
+                if user.id in team.members:
+                    team.members = [uid for uid in team.members if uid != user.id]
+    db.commit()
+    return {"saved": True}
+
+
 @router.get("/admin")
 def administration(db: DB, admin: Admin):
     policy = db.get(Policy, 1)
@@ -196,7 +268,11 @@ def grant(body: Grant, db: DB, admin: Admin):
     if body.target == "team":
         row = db.get(TeamBudget, body.identifier, with_for_update=True)
         members = sorted(set(body.members))
-        if not members or db.query(User).filter(User.id.in_(members)).count() != len(members):
+        if body.identifier == IN_HOUSE:
+            if members:
+                raise HTTPException(422, "Manage In-house membership in Users and access.")
+            members = row.members if row else []
+        elif not members or db.query(User).filter(User.id.in_(members), User.role != "blocked").count() != len(members):
             raise HTTPException(422, "Supply the complete list of registered team member IDs.")
         row = row or TeamBudget(name=body.identifier, credits=0, usd=Decimal(0))
         row.members = members

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from test_platform import provider, draft, publish, cases, contribute, accept, queue_run, drain_ai, MODELS
+from test_platform import legacy_study, provider, draft, publish, cases, contribute, accept, queue_run, drain_ai, MODELS
 
 
 @contextmanager
@@ -98,7 +98,7 @@ def test_configuration_then_failed_blind_and_reference_evidence_is_append_only(c
 
     owner = user_headers["Authorization"].removeprefix("Bearer ")
     contributor = make_user(name="study-specialist")
-    first = publish(client, user_headers, draft(client, user_headers, participant_access="team", result_visibility="team"))
+    first = legacy_study(client, user_headers, db, participant_access="team", result_visibility="team")
     second = publish(client, user_headers, draft(client, user_headers, methods=["ai"], name="Reference condition", reference_mode="reference", participant_access="team", result_visibility="team"))
     assert client.post(f"/platform/evaluations/{first['id']}/members", json={"username_or_email": contributor.username}, headers=user_headers).status_code == 201
     submitted = contribute(client, headers_for(contributor), first,
@@ -160,12 +160,12 @@ def separate_studies(client, user_headers, provider, clock, db, make_user, heade
     from scripts.transfer_platform_study import export_study
     owner = user_headers["Authorization"].removeprefix("Bearer ")
     other = make_user(name="unrelated-study-owner")
-    evaluation = publish(client, user_headers, draft(client, user_headers, participant_access="team", result_visibility="team"))
+    evaluation = legacy_study(client, user_headers, db, participant_access="team", result_visibility="team")
     assert client.post(f"/platform/evaluations/{evaluation['id']}/members", json={"username_or_email": other.username}, headers=user_headers).status_code == 201
     cases(client, user_headers, evaluation)
     queue_run(client, user_headers, evaluation, generate_all_answers=True)
     drain_ai(provider, clock)
-    foreign = publish(client, headers_for(other), draft(client, headers_for(other), name="An unrelated destination study"))
+    foreign = legacy_study(client, headers_for(other), db, name="An unrelated destination study")
     cases(client, headers_for(other), foreign)
     accept(client, headers_for(other), contribute(client, headers_for(other), foreign, {"id": "q3", "input": "An unrelated question."}))
     foreign_run = queue_run(client, headers_for(other), foreign, generate_all_answers=True)

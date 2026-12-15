@@ -40,7 +40,7 @@ def test_workflow_structure_and_link_validation(client, user_headers, change):
 
 
 def test_workflow_evidence_distinguishes_available_results_without_verifying_the_setup(client, user_headers, admin_headers, provider, clock):
-    evaluation = publish(client, user_headers, draft(client, user_headers))
+    evaluation = publish(client, user_headers, draft(client, user_headers, methods=["ai"]))
     payload = workflow()
     payload["workflow"]["evaluation_id"] = evaluation["id"]
     suggestion = client.post("/platform/resources/suggestions", json=payload, headers=user_headers).json()
