@@ -58,6 +58,13 @@ it does not call inference. `GET /platform/models` exposes the configured model
 catalogue to contributors. Published task/languages/methods/model pool and
 instructions are immutable; a changed setup requires a new evaluation version.
 
+A script-scoring draft can keep its scoring method before any files are attached:
+`scorer` is `{"name", "params"}` from `GET /scorers`, accepted on create and patch
+and returned to managers. Unknown scorers and invalid parameters are rejected, and
+missing parameters get the scorer's defaults. Once a benchmark is attached, `scorer`
+reports that benchmark's own scorer and can no longer be changed. Migration
+`a5c8e1f3b7d9` adds the nullable `platform_evaluation.scorer` column.
+
 Script scoring uses `POST /{id}/benchmark` with multipart `inputs_file`,
 `ground_truth_file`, optional `media_archive_file`, `category_id`, `scorer_name`
 and JSON `scorer_params`. The existing scorer validation and dataset builder
