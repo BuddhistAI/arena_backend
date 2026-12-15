@@ -24,6 +24,7 @@ from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
 from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, Review
 from service import arena_model_pool, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
+from service import platform_evidence as evidence
 from service.submission_download import DownloadNotFound, presigned_download_url
 from routers.arena_challenges import SKILL_ERRORS, _skill_failed
 
@@ -205,17 +206,38 @@ def versions(evaluation_id: str, db: DB, user: Actor):
     return {"items": [{"version": item.version, "case_count": len(item.cases), "created_at": item.created_at} for item in db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == row.id).order_by(DatasetVersion.version.desc())]}
 
 
+@router.get("/evaluations/{evaluation_id}/evidence")
+def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Response,
+                        method: str = Query("ai", pattern="^(human|ai|script)$"),
+                        run_id: Optional[str] = None, case_id: Optional[str] = Query(None, max_length=100),
+                        q: Optional[str] = Query(None, max_length=300), topic: Optional[str] = Query(None, max_length=100),
+                        limit: int = Query(25, ge=1, le=50), offset: int = Query(0, ge=0)):
+    row = catalogue.lookup(db, evaluation_id, user)
+    access.guard(db, row, user, results=True)
+    full = user is not None and access.materials_visible(db, row, user)
+    if full:
+        evidence.limit_reads(user.id)
+    sample = row.status == "published" and row.participant_access == "public" and row.result_visibility == "public"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
+    return evidence.read(db, row, method, run_id, case_id, q, topic, limit, offset,
+                         full_access=full, sample_access=sample)
+
+
 @router.get("/evaluations/{evaluation_id}/dataset")
 def download_dataset(evaluation_id: str, db: DB, user: Viewer, version: Optional[int] = Query(None, ge=1)):
     row = catalogue.lookup(db, evaluation_id, user)
     if not access.manages(row, user):
         access.guard(db, row, user, participation=True)
+    if user is None:
+        raise HTTPException(401, "Sign in to download the complete benchmark.")
+    evidence.limit_reads(user.id)
     item = evaluations.dataset(db, row, version)
     if item is None:
         raise HTTPException(404, "No accepted dataset version exists yet.")
     # Reference answers never leave through a participant download.
     content = "".join(json.dumps({"id": case["id"], "input": case["input"]}, ensure_ascii=False) + "\n" for case in item.cases)
-    return Response(content, media_type="application/x-ndjson", headers={"Content-Disposition": f'attachment; filename="evaluation-inputs-v{item.version}.jsonl"'})
+    return Response(content, media_type="application/x-ndjson", headers={"Content-Disposition": f'attachment; filename="evaluation-inputs-v{item.version}.jsonl"', "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet"})
 
 
 @router.post("/evaluations/{evaluation_id}/next-version", status_code=201)
@@ -255,7 +277,7 @@ def runs(evaluation_id: str, db: DB, user: Viewer):
     row = catalogue.lookup(db, evaluation_id, user)
     access.guard(db, row, user, results=True)
     items = db.query(AiRun).filter(AiRun.evaluation_id == row.id).order_by(AiRun.created_at.desc()).limit(100)
-    can_read_materials = access.materials_visible(db, row, user)
+    can_read_materials = user is not None and access.materials_visible(db, row, user)
     results = [ai.read_run(db, run) for run in items]
     if not can_read_materials:
         for item in results:
@@ -270,7 +292,9 @@ def run_detail(run_id: uuid.UUID, db: DB, user: Viewer):
         raise HTTPException(404, "AI run not found.")
     row = catalogue.lookup(db, str(run.evaluation_id), user)
     access.guard(db, row, user, results=True)
-    can_read_materials = access.materials_visible(db, row, user)
+    can_read_materials = user is not None and access.materials_visible(db, row, user)
+    if can_read_materials:
+        evidence.limit_reads(user.id)
     result = ai.read_run(db, run, detail=can_read_materials)
     result["details_withheld"] = not can_read_materials
     if not can_read_materials:

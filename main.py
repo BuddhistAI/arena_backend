@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.security import HTTPBearer
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, PlainTextResponse
 from fastapi import Request
 
 from database import create_table
@@ -146,6 +146,21 @@ def cors_configuration(environ=None):
             raise ValueError("ADDITIONAL_ALLOWED_ORIGINS must contain exact HTTP(S) origins without paths, credentials or wildcards.") from None
     origins = list(dict.fromkeys([value.strip() for value in original.split(",") if value.strip()] + extra))
     return dict(allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def evidence_response_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path.rstrip("/")
+    if path.startswith("/platform/") and (path.endswith(("/evidence", "/dataset", "/runs")) or path.startswith("/platform/runs/")):
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
+    return response
+
+
+@app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
+def robots():
+    return "User-agent: *\nDisallow: /\n"
 
 
 app.add_middleware(CORSMiddleware, **cors_configuration())
