@@ -3,7 +3,7 @@ Challenge from a skill with ``scripts_enabled``, and the Battle generation
 worker gives each model a ``run_script`` tool, runs what it calls in the
 sandbox and gives the output back until the model answers.
 
-GitHub, OpenRouter, the object storage and the script runner are the
+OpenRouter, the object storage and the script runner are the
 in-memory fakes.
 """
 
@@ -28,7 +28,7 @@ from ports.model_gateway import (
 from ports.sandbox import InMemorySandbox, SandboxError, SandboxNotConfigured, ScriptRun
 from service import script_tool
 from test_arena_challenges import arena_challenge_fields, listed, openrouter_model
-from test_arena_skill_import import EXPECTED_PROMPT, LINK, SHA, SKILL, create_from, github, preview  # noqa: F401
+from test_arena_skill_upload import EXPECTED_PROMPT, IMPORTED, SKILL, create_from, preview, zipped
 from test_battle_start import TEXT, read_battle, start_battle
 
 GPT = "openai/gpt-5"
@@ -72,12 +72,11 @@ def models(model_gateway):
 
 
 def create(client, headers, **overrides):
-    pin = preview(client, headers).json()["pin"]
-    return create_from(client, headers, pin, **{"scripts_enabled": True, **overrides})
+    return create_from(client, headers, **{"scripts_enabled": True, **overrides})
 
 
 @pytest.fixture
-def scripted(client, admin_headers, models, github):  # noqa: F811
+def scripted(client, admin_headers, models):
     """An Arena Challenge whose models may run ``SCRIPT``."""
     response = create(client, admin_headers)
     assert response.status_code == 201, response.text
@@ -105,11 +104,11 @@ def battle(client, headers, admin_headers, worker, arena_challenge):
 # Creating
 
 
-def test_the_preview_names_the_scripts_models_could_run(client, admin_headers, github):  # noqa: F811
+def test_the_preview_names_the_scripts_models_could_run(client, admin_headers):
     assert preview(client, admin_headers).json()["runnable_scripts"] == [SCRIPT]
 
 
-def test_scripts_are_off_unless_asked_for(client, admin_headers, models, github):  # noqa: F811
+def test_scripts_are_off_unless_asked_for(client, admin_headers, models):
     response = create(client, admin_headers, scripts_enabled=False)
 
     assert response.status_code == 201, response.text
@@ -132,25 +131,21 @@ def test_a_written_prompt_has_no_scripts_to_run(client, admin_headers, models):
     )
 
     assert response.status_code == 422
-    assert "Only an imported skill has scripts" in response.text
+    assert "scripts_enabled" in response.text
 
 
 @pytest.mark.parametrize("files", [{}, {"scripts/run.ts": "console.log(1)"}])
 def test_a_skill_without_a_script_that_can_run_is_refused(
-    client, admin_headers, models, skill_source, storage, files
+    client, admin_headers, models, storage, files
 ):
-    skill_source.add_repo("BuddhistAI", "skills", {"skills/translator/SKILL.md": "Translate.", **{
-        f"skills/translator/{path}": text for path, text in files.items()
-    }}, sha=SHA)
-
-    response = create(client, admin_headers)
+    response = create(client, admin_headers, data=zipped({"SKILL.md": "Translate.", **files}))
 
     assert response.status_code == 400
     assert "no script models can run" in response.json()["detail"]
     assert listed(client) == {} and storage.objects == {}
 
 
-def test_a_starting_model_that_cannot_call_tools_is_refused(client, admin_headers, models, github, storage):  # noqa: F811
+def test_a_starting_model_that_cannot_call_tools_is_refused(client, admin_headers, models, storage):
     response = create(client, admin_headers, model_ids=[GPT, WITHOUT_TOOLS])
 
     assert response.status_code == 400
@@ -158,7 +153,7 @@ def test_a_starting_model_that_cannot_call_tools_is_refused(client, admin_header
     assert listed(client) == {} and storage.objects == {}
 
 
-def test_without_a_script_runner_it_answers_503(app, client, admin_headers, models, github):  # noqa: F811
+def test_without_a_script_runner_it_answers_503(app, client, admin_headers, models):
     from ports.sandbox import get_sandbox_lazily
 
     def not_configured():
@@ -230,25 +225,21 @@ def test_a_model_runs_a_script_and_answers_with_what_it_printed(
     assert json.loads(second.messages[3]["content"]) == {"exit_code": 0, "stdout": "ka|kha\n", "stderr": ""}
 
 
-def test_the_scripts_come_from_the_snapshot_not_from_github(
-    client, user_headers, admin_headers, scripted, models, sandbox, battle_worker, skill_source
+def test_the_sandbox_gets_the_imported_files_from_the_snapshot(
+    client, user_headers, admin_headers, scripted, models, sandbox, battle_worker
 ):
-    skill_source.repos.clear()
     models.script_turns(GPT, calls(segment()), says("Done."))
 
     assert battle(client, user_headers, admin_headers, battle_worker, scripted)["status"] == "ready"
 
     [run] = sandbox.calls
-    # What was imported: not the skipped files, and not the repo's others.
-    assert run.files == {
-        path.removeprefix("skills/translator/"): SKILL[path].encode()
-        for path in (f"skills/translator/{name}" for name in ("SKILL.md", "reference/glossary.md", SCRIPT))
-    }
+    # What was imported: not the skipped files.
+    assert run.files == {path: SKILL[path].encode() for path in IMPORTED}
     assert (run.script, run.input_text) == (SCRIPT, "ka kha")
 
 
 def test_models_get_no_tool_where_scripts_are_off(
-    client, user_headers, admin_headers, models, github, sandbox, battle_worker  # noqa: F811
+    client, user_headers, admin_headers, models, sandbox, battle_worker
 ):
     challenge = create(client, admin_headers, scripts_enabled=False).json()
 

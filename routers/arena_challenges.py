@@ -3,7 +3,9 @@
 import uuid
 from typing import Annotated, Callable, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, UploadFile, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from auth import get_optional_user, require_signed_in_admin
@@ -20,15 +22,14 @@ from ports.model_gateway import (
 )
 from ports.object_storage import ObjectStorage, get_object_storage_lazily
 from ports.sandbox import RUNNABLE_EXTENSIONS, Sandbox, SandboxNotConfigured, get_sandbox_lazily
-from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from routers.arena_models import gateway_failed
 from schemas.arena_challenges import (
     ArenaChallengeAccessChange,
     ArenaChallengeCreate,
+    ArenaChallengeFromSkill,
     ArenaChallengeRead,
     ArenaChallengeRename,
     SkillPreviewRead,
-    SkillPreviewRequest,
     TryPrompt,
     TryPromptRead,
 )
@@ -78,49 +79,40 @@ def list_arena_challenges(db: db_dependency, user: Optional[User] = Depends(get_
     return result
 
 
-SKILL_REFUSALS = {
-    400: {"description": "Not a GitHub link to a skill, or a folder Arena cannot import (the detail says why)."},
-    404: {"description": "GitHub has no such repo, branch, tag or commit, or it is private."},
-    502: {"description": "GitHub could not be read."},
+SKILL_REFUSALS = {400: {"description": "Not a skill zip Arena can use (the detail says why)."}}
+CREATE_REFUSALS = {
+    502: {"description": "An inference provider failed."},
+    422: {"description": "A field is missing, empty or unknown, or fewer than two different starting models."},
 }
 
-
-def _skill_failed(exc: Exception) -> HTTPException:
-    """The answer to a skill that could not be imported."""
-    if isinstance(exc, (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill)):
-        return HTTPException(status_code=400, detail=str(exc))
-    if isinstance(exc, SkillSourceNotFound):
-        return HTTPException(
-            status_code=404,
-            detail="GitHub has no repo, branch or folder at this link, or the repo is private.",
-        )
-    return HTTPException(status_code=502, detail=f"GitHub could not be read: {exc}")
+SkillFile = Annotated[
+    UploadFile,
+    File(description="The skill as a .zip: SKILL.md and its files, at the top or inside one folder"),
+]
 
 
-SKILL_ERRORS = (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill, SkillSourceError)
+def _uploaded_skill(skill_file: UploadFile) -> arena_skills.ImportedSkill:
+    """The skill in the uploaded zip; 400 says why it cannot be used."""
+    # One byte more than allowed is enough to see that a zip is too big.
+    data = skill_file.file.read(arena_skills.MAX_ZIP_BYTES + 1)
+    try:
+        return arena_skills.load_from_zip(data, skill_file.filename or "")
+    except arena_skills.InvalidSkill as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.post(
     "/skill-preview",
     response_model=SkillPreviewRead,
-    summary="Read a skill on GitHub and show the Arena Prompt it would make (admin)",
+    summary="Read an uploaded skill and show the Arena Prompt it would make (admin)",
     responses={**NOT_ADMIN, **SKILL_REFUSALS},
 )
-def preview_skill(
-    request: SkillPreviewRequest,
-    admin: User = Depends(require_signed_in_admin),
-    source: SkillSource = Depends(get_skill_source),
-):
-    """Reads the linked folder at the commit its branch or tag points to now
-    and pins that commit. Nothing is stored: send the returned ``pin`` as
-    ``skill`` to create the Arena Challenge, which reads the same commit."""
-    try:
-        skill = arena_skills.load_from_link(source, arena_skills.parse_link(request.url))
-    except SKILL_ERRORS as exc:
-        raise _skill_failed(exc) from None
+def preview_skill(skill_file: SkillFile, admin: User = Depends(require_signed_in_admin)):
+    """Nothing is stored: send the same zip to ``/arena/challenges/from-skill``
+    to create the Arena Challenge."""
+    skill = _uploaded_skill(skill_file)
     return SkillPreviewRead(
-        pin=skill.pin.__dict__,
-        url=skill.url,
+        **skill.origin.record(),
         name=skill.name,
         description=skill.description,
         license=skill.license,
@@ -130,64 +122,10 @@ def preview_skill(
     )
 
 
-@router.post(
-    "",
-    response_model=ArenaChallengeRead,
-    status_code=status.HTTP_201_CREATED,
-    summary="Create an Arena Challenge, Live at once, with its starting Arena Model Pool (admin)",
-    responses={
-        **NOT_ADMIN,
-        400: {
-            "description": "No inference provider lists a starting model as a text model that is not :free, "
-            "or the skill cannot be imported. With `scripts_enabled`: the skill has no script that can "
-            "run, or a starting model cannot call tools."
-        },
-        404: {"description": "The skill's repo or commit is not on GitHub (any more)."},
-        422: {
-            "description": "A field is missing or empty, fewer than two different starting models, or both "
-            "or neither of a prompt and a skill, or `scripts_enabled` without a skill."
-        },
-        502: {"description": "An inference provider, or GitHub, failed."},
-        503: {
-            "description": "No inference provider is configured, or `scripts_enabled` and no script runner is."
-        },
-    },
-)
-def create_arena_challenge(
-    fields: ArenaChallengeCreate,
-    db: db_dependency,
-    admin: User = Depends(require_signed_in_admin),
-    gateway: ModelGateway = Depends(get_model_gateway),
-    clock: Clock = Depends(get_clock),
-    source: SkillSource = Depends(get_skill_source),
-    storage: Callable[[], ObjectStorage] = Depends(get_object_storage_lazily),
-    sandbox: Callable[[], Sandbox] = Depends(get_sandbox_lazily),
-):
-    """The languages and the Arena Prompt can never be changed afterwards.
-    The starting models become its Arena Model Pool; nothing is stored if
-    no inference provider offers any one of them.
-
-    With ``skill`` instead of ``prompt``, the skill is read again at its
-    pinned commit: the prompt it makes becomes the Arena Prompt, and a
-    snapshot of its files is stored privately. ``scripts_enabled`` lets the
-    models of its Battles run the skill's scripts; that is fixed as well."""
-    if fields.scripts_enabled:
-        try:
-            sandbox()
-        except SandboxNotConfigured as exc:
-            raise HTTPException(
-                status_code=503, detail=f"Models cannot run scripts: no script runner is configured ({exc})."
-            ) from None
-    skill = None
-    if fields.skill is not None:
-        try:
-            skill = arena_skills.load_pinned(source, arena_skills.SkillPin(**fields.skill.model_dump()))
-        except SKILL_ERRORS as exc:
-            raise _skill_failed(exc) from None
+def _create(*args, **kwargs) -> ArenaChallenge:
+    """``arena_challenges.create``, with its refusals as HTTP answers."""
     try:
-        return arena_challenges.create(
-            db, gateway, fields, admin, clock(), skill=skill, storage=storage() if skill is not None else None
-        )
+        return arena_challenges.create(*args, **kwargs)
     except arena_model_pool.ModelNotOffered as exc:
         raise HTTPException(
             status_code=400,
@@ -209,6 +147,88 @@ def create_arena_challenge(
         ) from None
     except ModelGatewayError as exc:
         raise gateway_failed(exc) from None
+
+
+@router.post(
+    "",
+    response_model=ArenaChallengeRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an Arena Challenge, Live at once, with its starting Arena Model Pool (admin)",
+    responses={
+        **NOT_ADMIN,
+        **CREATE_REFUSALS,
+        400: {
+            "description": "No inference provider lists a starting model as a text model that is not :free."
+        },
+        503: {"description": "No inference provider is configured."},
+    },
+)
+def create_arena_challenge(
+    fields: ArenaChallengeCreate,
+    db: db_dependency,
+    admin: User = Depends(require_signed_in_admin),
+    gateway: ModelGateway = Depends(get_model_gateway),
+    clock: Clock = Depends(get_clock),
+):
+    """The languages and the Arena Prompt can never be changed afterwards.
+    The starting models become its Arena Model Pool; nothing is stored if
+    no inference provider offers any one of them."""
+    return _create(db, gateway, fields, admin, clock())
+
+
+def _skill_fields(
+    fields: str = Form(..., description="The Arena Challenge's other fields: an ``ArenaChallengeFromSkill``, as JSON"),
+) -> ArenaChallengeFromSkill:
+    """The JSON part of the multipart form; 422 as for a JSON body."""
+    try:
+        return ArenaChallengeFromSkill.model_validate_json(fields)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        raise RequestValidationError(
+            [{**error, "loc": ("body", "fields", *error["loc"])} for error in errors]
+        ) from None
+
+
+@router.post(
+    "/from-skill",
+    response_model=ArenaChallengeRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an Arena Challenge from an uploaded skill, Live at once (admin)",
+    responses={
+        **NOT_ADMIN,
+        **CREATE_REFUSALS,
+        400: {
+            "description": "The skill zip cannot be used, or no inference provider lists a starting model. With "
+            "`scripts_enabled`: the skill has no script that can run, or a starting model cannot call tools."
+        },
+        503: {
+            "description": "No inference provider is configured, or `scripts_enabled` and no script runner is."
+        },
+    },
+)
+def create_arena_challenge_from_skill(
+    skill_file: SkillFile,
+    db: db_dependency,
+    admin: User = Depends(require_signed_in_admin),
+    fields: ArenaChallengeFromSkill = Depends(_skill_fields),
+    gateway: ModelGateway = Depends(get_model_gateway),
+    clock: Clock = Depends(get_clock),
+    storage: Callable[[], ObjectStorage] = Depends(get_object_storage_lazily),
+    sandbox: Callable[[], Sandbox] = Depends(get_sandbox_lazily),
+):
+    """As creating one with a written prompt, but the prompt the skill makes
+    becomes the Arena Prompt, and a snapshot of the skill's files is stored
+    privately. ``scripts_enabled`` lets the models of its Battles run the
+    skill's scripts; that is fixed as well."""
+    if fields.scripts_enabled:
+        try:
+            sandbox()
+        except SandboxNotConfigured as exc:
+            raise HTTPException(
+                status_code=503, detail=f"Models cannot run scripts: no script runner is configured ({exc})."
+            ) from None
+    skill = _uploaded_skill(skill_file)
+    return _create(db, gateway, fields, admin, clock(), skill=skill, storage=storage())
 
 
 @router.post(

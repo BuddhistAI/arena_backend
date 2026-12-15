@@ -1,13 +1,14 @@
-"""Arena Skills: an Arena Prompt imported from a skill folder on GitHub,
-instead of one an admin writes by hand.
+"""Arena Skills: an Arena Prompt made from a skill, instead of one an admin
+writes by hand.
+
+    skill = load_from_zip(zip_bytes, "my-skill.zip")   # an admin's upload
 
     link = parse_link("https://github.com/owner/repo/tree/main/skills/x")
-    skill = load_from_link(source, link)        # pins the commit
-    skill = load_pinned(source, pin)            # the same skill, again
+    skill = load_from_link(source, link)   # the contributor Studio's way in
 
 A skill is a folder holding a ``SKILL.md`` (optional YAML frontmatter with
 ``name``, ``description`` and ``license``, then the instructions) and any
-other files. Loading it reads the folder at one commit and makes:
+other files. Loading it makes:
 
 - the **Arena Prompt**: the body of ``SKILL.md``, followed by every
   reference file (``.md``, ``.txt``, ``.json``, ``.jsonl``, ``.yaml``,
@@ -18,24 +19,27 @@ other files. Loading it reads the folder at one commit and makes:
 Scripts (``.py``, ``.sh``, ``.js``, ``.ts``) are imported into the snapshot
 but not into the prompt. Where the Arena Challenge lets models run them, they
 run in a sandbox, from the snapshot (``service.script_tool``). License files, hidden
-files, symlinks, submodules and any other file type are skipped. Everything is read at a
-commit SHA, so a later push to the repo never changes an Arena Challenge
-(ADR 0002): to use a newer version, create a new Arena Challenge.
+files, symlinks, submodules and any other file type are skipped. An Arena
+Challenge never changes (ADR 0002): it keeps its own snapshot, so neither a
+newer zip nor a later push to the repo touches it. To use a newer version of
+a skill, create a new Arena Challenge.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import yaml
 
 from ports.skill_source import SkillSource, SkillSourceNotFound, TreeEntry
+from service.skill_zip import MAX_ZIP_BYTES, check_skill_zip, published_path
 
 SKILL_FILE = "SKILL.md"
 REFERENCE_EXTENSIONS = (".md", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".csv")
@@ -50,6 +54,10 @@ MAX_SKILL_BYTES = 2 * 1024 * 1024
 MAX_PROMPT_CHARACTERS = 200_000
 """The longest Arena Prompt a skill may make: SKILL.md and its reference
 files together. Every Battle sends the whole prompt to both models."""
+MAX_PATH_CHARACTERS = 300
+"""The longest path of an imported file the script runner accepts."""
+MAX_FILE_NAME_CHARACTERS = 200
+"""How much of an uploaded zip's own name is kept."""
 MAX_REF_SEGMENTS = 5
 """A branch name may hold ``/`` (``feature/x``), so a link's ref is found by
 trying its first 1, 2, ... segments; at most this many."""
@@ -63,8 +71,9 @@ class InvalidSkillLink(ValueError):
 
 
 class InvalidSkill(ValueError):
-    """The folder is not a skill Arena can import: no SKILL.md, too many or
-    too big files, a prompt that is too long, or text that is not UTF-8."""
+    """Not a skill Arena can import: an unsafe or broken zip, no SKILL.md,
+    too many or too big files, a prompt that is too long, or text that is
+    not UTF-8."""
 
 
 @dataclass(frozen=True)
@@ -88,6 +97,34 @@ class SkillPin:
     commit_sha: str
     ref: Optional[str] = None
 
+    @property
+    def url(self) -> str:
+        """The folder on GitHub at the pinned commit."""
+        base = f"https://github.com/{self.owner}/{self.repo}/tree/{self.commit_sha}"
+        return f"{base}/{self.path}" if self.path else base
+
+    def record(self) -> dict:
+        return {
+            "url": self.url,
+            "owner": self.owner,
+            "repo": self.repo,
+            "path": self.path,
+            "ref": self.ref,
+            "commit_sha": self.commit_sha,
+        }
+
+
+@dataclass(frozen=True)
+class SkillUpload:
+    """The zip a skill was uploaded as: its name, and the SHA-256 of its
+    bytes, which says whether two uploads were the same."""
+
+    file_name: str
+    sha256: str
+
+    def record(self) -> dict:
+        return {"file_name": self.file_name, "sha256": self.sha256}
+
 
 @dataclass(frozen=True)
 class SkillFile:
@@ -106,19 +143,13 @@ class SkillFile:
 
 @dataclass
 class ImportedSkill:
-    pin: SkillPin
+    origin: Union[SkillPin, SkillUpload]
     name: Optional[str]
     description: Optional[str]
     license: Optional[str]
     prompt: str
     files: List[SkillFile]
     contents: Dict[str, bytes] = field(repr=False)
-
-    @property
-    def url(self) -> str:
-        """The folder on GitHub at the pinned commit."""
-        base = f"https://github.com/{self.pin.owner}/{self.pin.repo}/tree/{self.pin.commit_sha}"
-        return f"{base}/{self.pin.path}" if self.pin.path else base
 
     def snapshot(self) -> bytes:
         """Every imported file, zipped, by its path in the skill folder."""
@@ -131,12 +162,7 @@ class ImportedSkill:
     def record(self, snapshot_key: str) -> dict:
         """What the Arena Challenge keeps about its skill (``skill_source``)."""
         return {
-            "url": self.url,
-            "owner": self.pin.owner,
-            "repo": self.pin.repo,
-            "path": self.pin.path,
-            "ref": self.pin.ref,
-            "commit_sha": self.pin.commit_sha,
+            **self.origin.record(),
             "name": self.name,
             "license": self.license,
             "files": [file.__dict__ for file in self.files],
@@ -148,6 +174,55 @@ def read_snapshot(snapshot: bytes) -> Dict[str, bytes]:
     """The files ``ImportedSkill.snapshot`` zipped, by their path."""
     with zipfile.ZipFile(io.BytesIO(snapshot)) as archive:
         return {name: archive.read(name) for name in archive.namelist()}
+
+
+def load_from_zip(data: bytes, file_name: str) -> ImportedSkill:
+    """The skill in an uploaded zip: ``SKILL.md`` and its files at the top
+    of the zip, or all inside one folder, as zipping a folder makes it.
+    Nothing is written to disk.
+
+    Raises:
+        InvalidSkill: The zip is unsafe, broken or too big; it holds no
+            SKILL.md there; or see ``_build``.
+    """
+    problems = check_skill_zip(data, published=False)
+    if problems:
+        raise InvalidSkill("The zip cannot be used: " + "; ".join(problem.message for problem in problems) + ".")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = {
+            path: info for info in archive.infolist() if (path := published_path(info)) is not None
+        }
+        folder = _skill_folder(list(entries))
+        return _build(
+            SkillUpload(_file_name(file_name), hashlib.sha256(data).hexdigest()),
+            [
+                TreeEntry(path[len(folder):], info.file_size)
+                for path, info in entries.items()
+                if path.startswith(folder)
+            ],
+            lambda path: archive.read(entries[folder + path]),
+        )
+
+
+def _skill_folder(paths: List[str]) -> str:
+    """Where the skill starts in a zip with these files: ``""``, or its one
+    folder and a ``/``. Hidden files next to that folder do not matter."""
+    if SKILL_FILE in paths:
+        return ""
+    tops = {path.split("/")[0] for path in paths if not path.startswith(".")}
+    if len(tops) == 1:
+        folder = f"{tops.pop()}/"
+        if folder + SKILL_FILE in paths:
+            return folder
+    raise InvalidSkill(
+        f"There is no {SKILL_FILE} at the top of the zip or in its only folder. Zip the one folder that holds it."
+    )
+
+
+def _file_name(name: str) -> str:
+    """An uploaded file's own name, without any folder, for display only."""
+    shown = "".join(character for character in re.split(r"[/\\]", name)[-1] if character.isprintable()).strip()
+    return shown[:MAX_FILE_NAME_CHARACTERS] or "skill.zip"
 
 
 def parse_link(url: str) -> SkillLink:
@@ -199,8 +274,7 @@ def load_pinned(source: SkillSource, pin: SkillPin) -> ImportedSkill:
     """The skill in folder ``pin.path`` at commit ``pin.commit_sha``.
 
     Raises:
-        InvalidSkill: No SKILL.md in the folder, too many files, too many
-            bytes, text that is not UTF-8, or a prompt that is too long.
+        InvalidSkill: No SKILL.md in the folder, or see ``_build``.
         SkillSourceNotFound: No such repo or commit.
         SkillSourceError: GitHub could not be read.
     """
@@ -211,6 +285,25 @@ def load_pinned(source: SkillSource, pin: SkillPin) -> ImportedSkill:
     where = f"'{folder}'" if folder else "the repo's root folder"
     if not any(entry.path == SKILL_FILE and entry.kind == "file" for entry in entries):
         raise InvalidSkill(f"There is no {SKILL_FILE} in {where}. Link the folder that holds it.")
+    prefix = f"{folder}/" if folder else ""
+    return _build(
+        SkillPin(pin.owner, pin.repo, folder, pin.commit_sha, pin.ref),
+        entries,
+        lambda path: source.read_file(pin.owner, pin.repo, pin.commit_sha, prefix + path),
+    )
+
+
+def _build(
+    origin: Union[SkillPin, SkillUpload], entries: List[TreeEntry], read: Callable[[str], bytes]
+) -> ImportedSkill:
+    """The skill made of ``entries``, its folder's files; only those that
+    are imported are ``read``.
+
+    Raises:
+        InvalidSkill: Too many files, too many bytes, a path that is too
+            long, text that is not UTF-8, or a prompt that is empty or too
+            long.
+    """
     files = sorted((_classify(entry) for entry in entries), key=lambda file: file.path)
     imported = [file for file in files if file.role != "skipped"]
     if len(imported) > MAX_FILES:
@@ -221,10 +314,10 @@ def load_pinned(source: SkillSource, pin: SkillPin) -> ImportedSkill:
             f"The skill's files hold {total / 1024 / 1024:.1f} MB; the limit is "
             f"{MAX_SKILL_BYTES // 1024 // 1024} MB."
         )
-    prefix = f"{folder}/" if folder else ""
-    contents = {
-        file.path: source.read_file(pin.owner, pin.repo, pin.commit_sha, prefix + file.path) for file in imported
-    }
+    too_long = next((file.path for file in imported if len(file.path) > MAX_PATH_CHARACTERS), None)
+    if too_long is not None:
+        raise InvalidSkill(f"'{too_long[:60]}...': a path may have at most {MAX_PATH_CHARACTERS} characters.")
+    contents = {file.path: read(file.path) for file in imported}
     metadata, body = split_frontmatter(_text(contents, SKILL_FILE))
     references = {file.path: _text(contents, file.path) for file in imported if file.role == "reference"}
     prompt = compose_prompt(body, references)
@@ -233,10 +326,10 @@ def load_pinned(source: SkillSource, pin: SkillPin) -> ImportedSkill:
     if len(prompt) > MAX_PROMPT_CHARACTERS:
         raise InvalidSkill(
             f"SKILL.md and its reference files make a prompt of {len(prompt):,} characters; the limit is "
-            f"{MAX_PROMPT_CHARACTERS:,}. Remove reference files from the folder, or link a smaller skill."
+            f"{MAX_PROMPT_CHARACTERS:,}. Remove reference files from the skill, or use a smaller one."
         )
     return ImportedSkill(
-        pin=SkillPin(pin.owner, pin.repo, folder, pin.commit_sha, pin.ref),
+        origin=origin,
         name=_string(metadata.get("name")),
         description=_string(metadata.get("description")),
         license=_string(metadata.get("license")),
@@ -316,9 +409,12 @@ def _classify(entry: TreeEntry) -> SkillFile:
 
 def _text(contents: Dict[str, bytes], path: str) -> str:
     try:
-        return contents[path].decode("utf-8-sig")
+        text = contents[path].decode("utf-8-sig")
     except UnicodeDecodeError:
         raise InvalidSkill(f"'{path}' is not UTF-8 text.") from None
+    if "\0" in text:  # the database cannot store it
+        raise InvalidSkill(f"'{path}' is not a text file.")
+    return text
 
 
 def _string(value: object) -> Optional[str]:

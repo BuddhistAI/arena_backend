@@ -19,14 +19,13 @@ from models.user import ADMIN_ROLE
 from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gateway, get_model_gateway_lazily
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
-from ports.skill_source import SkillSource, get_skill_source
+from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
 from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, Review
-from service import arena_model_pool, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
+from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import platform_evidence as evidence
 from service.submission_download import DownloadNotFound, presigned_download_url
-from routers.arena_challenges import SKILL_ERRORS, _skill_failed
 
 router = APIRouter(prefix="/platform", tags=["platform"])
 DB = Annotated[Session, Depends(get_db)]
@@ -34,6 +33,21 @@ Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]
 Admin = Annotated[User, Depends(require_signed_in_admin)]
 Now = Annotated[Clock, Depends(get_clock)]
+
+
+SKILL_ERRORS = (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill, SkillSourceError)
+
+
+def _skill_failed(exc: Exception) -> HTTPException:
+    """The answer to a skill on GitHub that could not be imported."""
+    if isinstance(exc, (arena_skills.InvalidSkillLink, arena_skills.InvalidSkill)):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, SkillSourceNotFound):
+        return HTTPException(
+            status_code=404,
+            detail="GitHub has no repo, branch or folder at this link, or the repo is private.",
+        )
+    return HTTPException(status_code=502, detail=f"GitHub could not be read: {exc}")
 
 
 def _provider_error(exc):

@@ -9,7 +9,7 @@ languages never change (ADR 0002): nothing here writes them after ``create``.
 import datetime
 import uuid
 import sqlite3
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 from psycopg2.errors import ForeignKeyViolation
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +19,7 @@ from models.user import User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
 from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from ports.object_storage import ObjectStorage, private_key
-from schemas.arena_challenges import ArenaChallengeCreate
+from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
 from service import arena_model_pool, script_tool
 from service.arena_skills import ImportedSkill
 
@@ -50,7 +50,7 @@ def skill_snapshot_key(arena_challenge_id: uuid.UUID) -> str:
 def create(
     db: Session,
     gateway: ModelGateway,
-    fields: ArenaChallengeCreate,
+    fields: Union[ArenaChallengeCreate, ArenaChallengeFromSkill],
     creator: User,
     now: datetime.datetime,
     skill: Optional[ImportedSkill] = None,
@@ -64,13 +64,13 @@ def create(
         db: The session; committed here. Nothing is stored on refusal.
         gateway: The model gateway, asked once whether an inference provider
             offers every starting model.
-        fields: Name, type, languages, Arena Prompt, access and starting
-            models.
+        fields: Name, type, languages, access, starting models, and the
+            Arena Prompt or, with ``skill``, whether models run its scripts.
         creator: The admin creating it.
         now: Its creation time, naive UTC.
-        skill: The skill ``fields.skill`` pins, loaded: its prompt becomes
-            the Arena Prompt, and a snapshot of its files is stored. None
-            when ``fields.prompt`` is the Arena Prompt.
+        skill: The loaded skill, with ``ArenaChallengeFromSkill``: its
+            prompt becomes the Arena Prompt, and a snapshot of its files is
+            stored. None when ``fields.prompt`` is the Arena Prompt.
         storage: Where the skill's snapshot is stored; needed with ``skill``.
 
     Returns:
@@ -80,16 +80,17 @@ def create(
         arena_model_pool.ModelNotOffered: naming every starting model no
             inference provider offers as a text model that is not a ``:free``
             variant.
-        arena_model_pool.ModelsWithoutTools: ``fields.scripts_enabled``, and
+        arena_model_pool.ModelsWithoutTools: Models run the scripts, and
             it names every starting model that cannot call tools.
-        NoRunnableScripts: ``fields.scripts_enabled``, and the skill has no
+        NoRunnableScripts: Models run the scripts, and the skill has no
             script the sandbox can run.
         ModelGatewayError: An inference provider could not be asked.
     """
-    if fields.scripts_enabled and not (skill is not None and script_tool.runnable_scripts(skill.contents)):
+    scripts_enabled = skill is not None and fields.scripts_enabled
+    if scripts_enabled and not script_tool.runnable_scripts(skill.contents):
         raise NoRunnableScripts()
     starting_models = arena_model_pool.offered_by_id(
-        gateway, fields.model_ids, needs_tools=fields.scripts_enabled
+        gateway, fields.model_ids, needs_tools=scripts_enabled
     )
     arena_challenge = ArenaChallenge(
         id=uuid.uuid4(),
@@ -98,7 +99,7 @@ def create(
         source_language=fields.source_language,
         target_language=fields.target_language,
         prompt=skill.prompt if skill is not None else fields.prompt,
-        scripts_enabled=fields.scripts_enabled,
+        scripts_enabled=scripts_enabled,
         description=fields.description or None,
         status=ArenaChallengeStatus.LIVE,
         access=fields.access,

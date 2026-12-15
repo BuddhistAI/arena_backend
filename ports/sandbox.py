@@ -1,4 +1,4 @@
-"""Sandbox port: run one script of an imported skill, away from this server.
+"""Sandbox port: run one script of a skill, away from this server.
 
 ``run(files, script, input_text)`` puts ``files`` in a new, empty sandbox,
 runs ``script`` (one of them) there with ``input_text`` on stdin, and gives

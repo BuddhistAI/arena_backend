@@ -2,6 +2,7 @@
 stored, and the files it publishes once scored.
 
     problems = check_skill_zip(zip_bytes)   # [] when the zip is safe
+    problems = check_skill_zip(zip_bytes, published=False)   # an Arena Skill
     files = skill_files(zip_bytes)          # {path in the Skill's folder: content}
 
 A Skill zip is later extracted and published to a public Challenge Repo, so
@@ -14,6 +15,10 @@ any layout is accepted, SKILL.md is not required.
 Each entry is published at its path in the zip, with ``\\`` read as ``/``;
 folders and macOS metadata (``__MACOSX/``, ``._*``) are not published.
 
+An Arena Skill (``service.arena_skills``) is never published, only read, so
+``published=False`` leaves out the rules on file types and on
+``submission.json``; every safety rule stays.
+
 Each problem names the entry it concerns (when it concerns one) and the rule
 it broke.
 """
@@ -21,9 +26,11 @@ it broke.
 from __future__ import annotations
 
 import io
+import lzma
 import re
 import stat
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Dict, List, Optional, Tuple
@@ -58,11 +65,13 @@ class ZipProblem:
         return f"'{self.entry}': {self.rule}" if self.entry is not None else self.rule
 
 
-def check_skill_zip(data: bytes) -> List[ZipProblem]:
+def check_skill_zip(data: bytes, *, published: bool = True) -> List[ZipProblem]:
     """Check a Skill zip against every safety rule, without extracting it to disk.
 
     Args:
         data: The uploaded zip, as bytes.
+        published: Whether its files go to a public Challenge Repo, which
+            takes only ``ALLOWED_EXTENSIONS`` and reserves ``METADATA_FILE``.
 
     Returns:
         Every problem found (at most ``MAX_REPORTED_PROBLEMS`` entry problems,
@@ -73,13 +82,16 @@ def check_skill_zip(data: bytes) -> List[ZipProblem]:
         return [ZipProblem(f"the zip is {_megabytes(len(data))}; the limit is {_megabytes(MAX_ZIP_BYTES)}")]
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, ValueError, NotImplementedError):
+        # ValueError: an entry's name is not the text its header says it is.
         return [ZipProblem("is not a valid zip file")]
     with archive:
         entries = archive.infolist()
         if len(entries) > MAX_ENTRIES:
             return [ZipProblem(f"the zip holds {len(entries)} entries; the limit is {MAX_ENTRIES}")]
-        problems = [problem for info in entries for problem in _entry_problems(info)] or _collision_problems(entries)
+        problems = [
+            problem for info in entries for problem in _entry_problems(info, any_type=not published)
+        ] or _collision_problems(entries, reserved=(METADATA_FILE,) if published else ())
         if problems:
             return _capped(problems)
         return _size_problems(archive, entries)
@@ -126,7 +138,7 @@ def published_path(info: zipfile.ZipInfo) -> Optional[str]:
     return str(path)
 
 
-def _entry_problems(info: zipfile.ZipInfo) -> List[ZipProblem]:
+def _entry_problems(info: zipfile.ZipInfo, any_type: bool) -> List[ZipProblem]:
     """What is unsafe about one entry's name and kind."""
     name = info.filename
     if _is_symlink(info):
@@ -136,7 +148,7 @@ def _entry_problems(info: zipfile.ZipInfo) -> List[ZipProblem]:
         return [ZipProblem("absolute paths are not allowed", name)]
     if ".." in parts:
         return [ZipProblem("'..' paths are not allowed", name)]
-    if info.is_dir():
+    if info.is_dir() or any_type:
         return []
     extension = PurePosixPath(name.replace("\\", "/")).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
@@ -145,14 +157,14 @@ def _entry_problems(info: zipfile.ZipInfo) -> List[ZipProblem]:
     return []
 
 
-def _collision_problems(entries: List[zipfile.ZipInfo]) -> List[ZipProblem]:
+def _collision_problems(entries: List[zipfile.ZipInfo], reserved: Tuple[str, ...]) -> List[ZipProblem]:
     """Entries that would overwrite another file once published: a second
-    entry at one path, the metadata file, or a file inside another file."""
-    files: Dict[str, str] = {METADATA_FILE: METADATA_FILE}
+    entry at one path, a ``reserved`` one, or a file inside another file."""
+    files: Dict[str, str] = {path: path for path in reserved}
     problems = []
     for info in entries:
         path = published_path(info)
-        if path == METADATA_FILE:
+        if path in reserved:
             problems.append(ZipProblem("is reserved for the Submission's metadata", info.filename))
         elif path in files:
             problems.append(ZipProblem("appears more than once in the zip", info.filename))
@@ -184,7 +196,7 @@ def _size_problems(archive: zipfile.ZipFile, entries: List[zipfile.ZipInfo]) -> 
     for info in entries:
         try:
             total = _read_counting(archive, info, total)
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError):
             return [ZipProblem("is corrupt and cannot be read", info.filename)]
         except RuntimeError:
             return [ZipProblem("is encrypted; encrypted zips are not allowed", info.filename)]

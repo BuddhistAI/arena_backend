@@ -14,7 +14,7 @@ from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, A
 from models.arena_challenge_evaluator import ArenaChallengeEvaluator
 from models.platform import CaseContribution, DatasetVersion, Evaluation, EvaluationMember, AiRun
 from ports.object_storage import private_key
-from schemas.arena_challenges import ArenaChallengeCreate
+from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
 from service import arena_challenges, arena_model_pool, arena_skills
 from service import platform_access as access
 from service import platform_catalogue as catalogue
@@ -95,16 +95,15 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
                 storage = storage_factory()
             if "ai" in evaluation.methods:
                 arena_model_pool.offered_by_id(gateway, evaluation.judge_model_ids)
-            fields = ArenaChallengeCreate(
+            shared = dict(
                 name=evaluation.name,
                 type=ArenaChallengeType.TRANSLATION if evaluation.task == "translation" else ArenaChallengeType.QUESTION_ANSWER,
                 source_language=evaluation.input_language, target_language=evaluation.output_language,
                 description=evaluation.description[:300] or None,
                 access=ArenaChallengeAccess.OPEN if evaluation.participant_access == "public" and "human" in evaluation.methods else ArenaChallengeAccess.EVALUATORS,
-                prompt=None if skill else evaluation.prompt,
-                skill=skill.pin.__dict__ if skill else None,
                 model_ids=evaluation.model_ids,
             )
+            fields = ArenaChallengeFromSkill(**shared) if skill else ArenaChallengeCreate(prompt=evaluation.prompt, **shared)
             arena = arena_challenges.create(db, gateway, fields, user, now, skill=skill, storage=storage, commit=False)
             evaluation.arena_id = arena.id
             evaluation.prompt = arena.prompt
