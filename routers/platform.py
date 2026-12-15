@@ -5,6 +5,8 @@ engines. An uploaded file, AI run or funding pledge is never reported as a
 completed result before that action actually completes.
 """
 import json
+from collections import Counter
+from pydantic import ValidationError
 import uuid
 from typing import Annotated, Optional
 
@@ -14,7 +16,7 @@ from sqlalchemy.orm import Session
 from auth import authenticate, get_optional_user, require_signed_in_admin
 from database import get_db
 from models import ArenaChallenge, Submission, User
-from models.platform import AiRun, CaseContribution, DatasetVersion, ResourceSuggestion
+from models.platform import Evaluation, AiRun, CaseContribution, DatasetVersion, ResourceSuggestion
 from models.user import ADMIN_ROLE
 from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gateway, get_model_gateway_lazily
@@ -99,6 +101,73 @@ def models(_user: Actor, db: DB, gateway: ModelGateway = Depends(get_model_gatew
     except ModelGatewayError as exc:
         raise _provider_error(exc) from None
     return OpenRouterListRead(models=[OpenRouterModelRead.from_model(model) for model in offered])
+
+
+@router.get("/models/public-usage")
+def public_usage(db: DB, user: Actor):
+    """Count public evaluation selections, not private activity or provider traffic."""
+    counts = Counter()
+    rows = db.query(Evaluation.model_ids).filter_by(
+        status="published", participant_access="public", result_visibility="public"
+    )
+    for (ids,) in rows.yield_per(200):
+        counts.update(set(ids or []))
+    return dict(counts)
+
+
+def _questions(file: UploadFile):
+    rows = evaluations.parse_cases(file.file.read(evaluations.MAX_CONTRIBUTION_BYTES + 1),
+                                   file.filename, voting=True)
+    if len({row["input"] for row in rows}) != len(rows):
+        raise HTTPException(422, "Remove duplicate questions or examples before uploading.")
+    return rows
+
+
+@router.post("/question-preview")
+def question_preview(user: Actor, file: UploadFile = File(...)):
+    """Validate using the same parser as creation without storing user inputs."""
+    rows = _questions(file)
+    return dict(count=len(rows), references=sum("reference" in row for row in rows),
+                input_chars=sum(len(row["input"]) for row in rows),
+                reference_chars=sum(len(row.get("reference", "")) for row in rows))
+
+
+@router.post("/evaluations/with-inputs", status_code=201)
+def create_with_inputs(db: DB, user: Actor, clock: Now, setup: str = Form(...),
+                       inputs_file: UploadFile = File(...),
+                       category_id: Optional[uuid.UUID] = Form(None),
+                       ground_truth_file: Optional[UploadFile] = File(None),
+                       media_archive_file: Optional[UploadFile] = File(None),
+                       storage_factory=Depends(get_object_storage_lazily),
+                       max_media_bytes: int = Depends(media_archive_size_limit)):
+    """Create a draft and its owner's first dataset together. Never start inference."""
+    try:
+        body = EvaluationCreate.model_validate_json(setup)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    now = clock()
+    if body.methods == ["script"]:
+        if not category_id or not body.scorer or not ground_truth_file:
+            raise HTTPException(422, "Choose a scoring method, category and reference answers.")
+        row = evaluations.create(db, body, user, now, commit=False)
+        row = evaluations.configure_benchmark(
+            db, row, user, now, storage_factory(), category_id=category_id,
+            scorer_name=body.scorer.name, scorer_params=json.dumps(body.scorer.params),
+            inputs=inputs_file.file.read(10 * 1024 * 1024 + 1),
+            ground_truth=ground_truth_file.file.read(10 * 1024 * 1024 + 1),
+            media_archive=media_archive_file.file if media_archive_file else None,
+            max_media_bytes=max_media_bytes)
+    else:
+        if ground_truth_file or media_archive_file or category_id:
+            raise HTTPException(422, "For voting, include references in the question file.")
+        rows = _questions(inputs_file)
+        if body.reference_mode == "reference" and any("reference" not in row for row in rows):
+            raise HTTPException(422, "Provide a reference answer for every question.")
+        row = evaluations.create(db, body, user, now, commit=False)
+        row.dataset_version = 1
+        db.add(DatasetVersion(evaluation_id=row.id, version=1, cases=rows, created_by=user.id, created_at=now))
+        db.commit()
+    return catalogue.describe(db, row, user, detail=True)
 
 
 @router.post("/evaluations", status_code=201)
