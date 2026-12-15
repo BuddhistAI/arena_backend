@@ -44,6 +44,7 @@ LANGUAGES = [
 ]
 METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
 DEFAULT_TAGS = ["Tibetan Buddhism", "Theravāda", "East Asian Buddhism", "Mahāyāna", "Vajrayāna", "Early Buddhism", "Madhyamaka", "Yogācāra", "Abhidharma", "Abhidhamma", "Vinaya", "Meditation", "Ethics", "Buddhist history", "Buddhist philosophy", "Prajñāpāramitā", "Lamrim", "Dzogchen", "Mahāmudrā", "Multiple traditions"]
+MIN_HUMAN_VOTES = 10
 VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
 INCOMPLETE_COST_NOTE = "Average response costs and Best value are unavailable until billing for the run that generated these answers is confirmed complete."
 
@@ -248,6 +249,16 @@ def _case_count(db, evaluation, method, run=None):
     return arena.question_count if arena and method == "human" else None
 
 
+def _human_coverage(rows, pool):
+    # Ratings only exist after a first vote. Include unseen pool participants
+    # and distinguish skill variants of the same underlying model.
+    votes = {row.get("configuration_id") or row["model_id"]: row["sample_count"] for row in rows}
+    for participant in pool:
+        votes.setdefault(participant, 0)
+    return dict(entry_count=len(votes), minimum_votes_per_model=MIN_HUMAN_VOTES,
+                least_votes=min(votes.values(), default=0) if len(votes) >= 2 else 0)
+
+
 def _result_summary(db, evaluation, method, rows, total, updated, run, run_id):
     """Describe the evidence actually shown, independently of publication state."""
     summary = dict(method=method, status="not_started", evaluated_at=None, date_kind=None,
@@ -281,10 +292,14 @@ def _result_summary(db, evaluation, method, rows, total, updated, run, run_id):
         summary["case_count"] = _case_count(db, evaluation, method, evidence_run)
     elif method == "human":
         arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
-        if total:
-            summary["status"] = "completed" if arena and arena.status == ArenaChallengeStatus.CLOSED else "in_progress"
-            if updated is not None:
-                summary.update(evaluated_at=_utc_iso(updated), date_kind="last_vote")
+        from service.arena_model_pool import pool_model_ids
+        summary.update(_human_coverage(rows, pool_model_ids(db, arena.id) if arena else []))
+        if arena and arena.status == ArenaChallengeStatus.CLOSED:
+            summary["status"] = "completed" if summary["least_votes"] >= MIN_HUMAN_VOTES else "incomplete"
+        elif total:
+            summary["status"] = "in_progress"
+        if total and updated is not None:
+            summary.update(evaluated_at=_utc_iso(updated), date_kind="last_vote")
         summary["case_count"] = _case_count(db, evaluation, method)
     else:
         if rows:
@@ -370,9 +385,15 @@ def ranking(db, evaluation, user, method, *, run_id=None):
                 judge_model_ids=run.judge_model_ids if run else [], rubric_version=run.rubric_version if run else None)
 
 
+def _eligible(board):
+    return bool(board["rows"]) and (
+        board["method"] != "human" or board["result_summary"]["least_votes"] >= MIN_HUMAN_VOTES
+    )
+
+
 def recommendations(board):
     rows = board["rows"]
-    if not rows:
+    if not _eligible(board):
         return None, None
     def recommendation(row):
         return {**row, "metric_label": board["metric_label"], "method": board["method"]}
@@ -417,7 +438,9 @@ def describe(db, evaluation, user, *, method=None, detail=False):
         boards = [ranking(db, evaluation, user, choice)
                   for choice in ([method] if method else evaluation.methods) if choice in evaluation.methods]
         if boards:
-            board = min(boards, key=lambda item: result_summary_sort_key(item["result_summary"], item["method"]))
+            # A provisional human board must not hide an eligible result from another method.
+            eligible = [item for item in boards if _eligible(item)]
+            board = min(eligible or boards, key=lambda item: result_summary_sort_key(item["result_summary"], item["method"]))
             top, value = recommendations(board)
             result_summary = board["result_summary"]
             cost_note = board.get("cost_note")

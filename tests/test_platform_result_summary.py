@@ -117,7 +117,7 @@ def test_completed_ai_recommendation_and_status_beat_newer_human_vote_in_multi_m
     assert described["top_performing"]["method"] == described["result_summary"]["method"] == "ai"
     assert described["result_summary"]["status"] == "completed"
     human = client.get(f"/platform/evaluations/{evaluation['id']}?method=human").json()
-    assert human["top_performing"]["method"] == human["result_summary"]["method"] == "human"
+    assert human["top_performing"] is None and human["result_summary"]["method"] == "human"
     assert human["result_summary"]["status"] == "in_progress"
 
 
@@ -138,7 +138,9 @@ def test_human_voting_status_and_last_vote_are_independent_of_archive_date(
     archived = client.patch(f"/platform/evaluations/{evaluation['id']}", headers=user_headers, json={"status": "archived"})
     assert archived.status_code == 200, archived.text
     summary = board(client, evaluation, "human")["result_summary"]
-    assert summary["status"] == "completed" and summary["evaluated_at"] == last_vote
+    assert summary["status"] == "incomplete" and summary["evaluated_at"] == last_vote
+    assert summary["least_votes"] == 1 and summary["minimum_votes_per_model"] == 10
+    assert client.get("/platform/discovery?method=human").json()["total"] == 0
     assert summary["date_kind"] == "last_vote"
 
 
@@ -182,8 +184,9 @@ def test_completed_first_and_actual_finish_date_ordering_happen_before_paginatio
     battle_id = ready_battle(client, user_headers, human["arena_id"], battle_worker)
     assert vote(client, user_headers, battle_id, "a").status_code == 200
     expected = [second["id"], first["id"], human["id"]]
-    for path in ("/platform/evaluations", "/platform/discovery"):
-        assert [client.get(path, params={"limit": 1, "offset": offset}).json()["items"][0]["id"] for offset in range(3)] == expected
+    for path, ids in (("/platform/evaluations", expected), ("/platform/discovery", expected[:2])):
+        assert client.get(path).json()["total"] == len(ids)
+        assert [client.get(path, params={"limit": 1, "offset": offset}).json()["items"][0]["id"] for offset in range(len(ids))] == ids
     assert [item["id"] for item in client.get("/platform/evaluations?method=human").json()["items"]] == [human["id"]]
 
 
@@ -206,15 +209,15 @@ def test_rankings_per_method_and_unranked_evaluations_split_and_page_the_whole_l
         answer = client.get(path, params=params).json()
         return [(item["id"], item["top_performing"] and item["top_performing"]["method"]) for item in answer["items"]], answer["total"]
 
-    # Completed AI rankings first, newest first; then the human one, still open.
-    rankings = [(only_ai["id"], "ai"), (both["id"], "ai"), (both["id"], "human")]
-    assert listed(ranked_only=True, per_method=True) == (rankings, 3)
-    assert [listed(ranked_only=True, per_method=True, limit=2, offset=offset) for offset in (0, 2)] == [(rankings[:2], 3), (rankings[2:], 3)]
-    assert listed(ranked_only=True, per_method=True, method="human") == (rankings[2:], 1)
+    # A single human vote is reviewable but cannot produce a recommendation.
+    rankings = [(only_ai["id"], "ai"), (both["id"], "ai")]
+    assert listed(ranked_only=True, per_method=True) == (rankings, 2)
+    assert [listed(ranked_only=True, per_method=True, limit=1, offset=i) for i in (0, 1)] == [(rankings[:1], 2), (rankings[1:], 2)]
+    assert listed(ranked_only=True, per_method=True, method="human") == ([], 0)
     # An evaluation with any ranking is not among the others, unless the
     # chosen method has none.
     assert listed(unranked_only=True) == ([(waiting["id"], None)], 1)
-    assert {id for id, _ in listed(unranked_only=True, method="human")[0]} == {waiting["id"]}
+    assert {id for id, _ in listed(unranked_only=True, method="human")[0]} == {waiting["id"], both["id"]}
     # Each entry carries its own method's results, never another's.
     for item in client.get(path, params={"per_method": True, "ranked_only": True}).json()["items"]:
         assert item["result_summary"]["method"] == item["ranking_preview"]["method"] == item["top_performing"]["method"]
@@ -248,3 +251,15 @@ def test_utc_serializer_converts_aware_dates_without_local_time_ambiguity():
     from service.platform_catalogue import _utc_iso
     india = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
     assert _utc_iso(datetime.datetime(2026, 12, 15, 5, 14, 20, tzinfo=india)) == "2026-12-14T23:44:20Z"
+
+
+@pytest.mark.parametrize("votes, eligible", [(9, False), (10, True)])
+def test_human_vote_floor_counts_each_configuration_and_unseen_participants(votes, eligible):
+    from service.platform_catalogue import _human_coverage, recommendations
+    rows = [dict(model_id="same", configuration_id=key, sample_count=count, score=1000)
+            for key, count in [("raw", 20), ("skilled", votes)]]
+    assert _human_coverage(rows, ["raw", "skilled", "unseen"])["least_votes"] == 0
+    summary = _human_coverage(rows, ["raw", "skilled"])
+    assert summary["entry_count"] == 2 and summary["least_votes"] == votes
+    top, _ = recommendations(dict(method="human", rows=rows, result_summary=summary, metric_label="Elo"))
+    assert (top is not None) is eligible
