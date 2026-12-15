@@ -86,6 +86,8 @@ def reserve(db, battle, arena):
     evaluation = db.query(Evaluation).filter_by(arena_id=arena.id).first()
     if not evaluation:
         return  # Existing unowned arenas retain operator routing.
+    if db.query(User.id).filter_by(id=evaluation.owner_id, role="blocked").first():
+        raise HTTPException(403, "This evaluation owner is blocked.")
     policy = db.get(Policy, 1, with_for_update=True)
     plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
     if not policy and (not plan or plan.source != "personal"):
@@ -192,6 +194,8 @@ def ai_total(db, *, evaluation=None, source=None, owner=None, month=None):
 
 
 def reserve_run(db, run, evaluation, prediction=False):
+    if db.query(User.id).filter_by(id=evaluation.owner_id, role="blocked").first():
+        raise HTTPException(403, "This evaluation owner is blocked.")
     policy = db.get(Policy, 1, with_for_update=True)
     plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
     if not policy and (not plan or plan.source != "personal"):
