@@ -369,6 +369,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
         from service.arena_evaluators import may_battle
         can_participate = evaluation.status == "published" and may_battle(db, arena, user)
     top, value, cost_note, result_summary = None, None, None, None
+    preview = None
     if can_view:
         boards = [ranking(db, evaluation, user, choice)
                   for choice in ([method] if method else evaluation.methods) if choice in evaluation.methods]
@@ -377,6 +378,11 @@ def describe(db, evaluation, user, *, method=None, detail=False):
             top, value = recommendations(board)
             result_summary = board["result_summary"]
             cost_note = board.get("cost_note")
+            # Same method and frozen run as the recommendation; no per-card requests.
+            preview = dict(method=board["method"], metric_label=board["metric_label"],
+                           higher_is_better=board["higher_is_better"], run_id=board["run_id"],
+                           rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name")}
+                                 for row in board["rows"][:3]])
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
                   methods=evaluation.methods, participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
@@ -392,6 +398,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   dataset_case_count=len(version.cases) if version else None,
                   created_at=evaluation.created_at, updated_at=evaluation.updated_at,
                   top_performing=top, best_value=value, cost_note=cost_note, result_summary=result_summary,
+                  ranking_preview=preview,
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         result.update(prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,

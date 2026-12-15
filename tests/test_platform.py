@@ -103,6 +103,7 @@ def test_public_participation_does_not_publish_team_results(client, user_headers
     result = client.get(f"/platform/evaluations/{evaluation['id']}").json()
     assert result["can_participate"] and not result["can_view_results"]
     assert result["top_performing"] is None
+    assert result["ranking_preview"] is None
     assert client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard").status_code == 403
     assert client.get(f"/arena/challenges/{evaluation['arena_id']}/leaderboard").status_code == 404
 
@@ -207,6 +208,12 @@ def test_ai_votes_have_an_audit_and_never_modify_human_ratings(client, user_head
     assert client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=human").json()["rows"] == []
     recommended = client.get(f"/platform/evaluations/{evaluation['id']}?method=ai").json()
     assert recommended["top_performing"]["method"] == "ai" and recommended["best_value"] is None
+    preview = recommended["ranking_preview"]
+    assert preview["method"] == "ai" and preview["run_id"] == run["id"]
+    assert preview["metric_label"] == board["metric_label"]
+    assert preview["rows"] == [{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name")} for row in board["rows"][:3]]
+    listed = client.get("/platform/evaluations?method=ai&ranked_only=true").json()["items"]
+    assert listed[0]["ranking_preview"] == preview
 
 
 def test_ai_cost_stop_and_cancel_make_no_inference_call(client, user_headers, provider, clock):
