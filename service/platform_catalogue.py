@@ -399,6 +399,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
     can_view = access.results_visible(db, evaluation, user)
     can_participate = access.participates(db, evaluation, user)
     arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
+    owner = db.get(User, evaluation.owner_id)
     version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.dataset_version).first() if evaluation.dataset_version else None
     if getattr(evaluation, "_legacy_id", None) and arena:
         from service.arena_evaluators import may_battle
@@ -419,6 +420,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                            rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name", "configuration_id", "harness", "package_hash", "sample_count", "avg_latency_ms", "avg_tokens", "avg_cost_usd") if key in row and (key in ("rank", "model_id", "name", "score", "skill_name") or "configuration_id" in row)}
                                  for row in board["rows"][:3]])
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
+                  # The public username only: never the owner's id, real name or email.
+                  publisher=owner.username if owner else None,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
                   methods=evaluation.methods, participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
                   reference_mode=evaluation.reference_mode or "blind",

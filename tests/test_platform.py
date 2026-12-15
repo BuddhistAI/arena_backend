@@ -88,6 +88,19 @@ def test_regular_contributor_can_publish_operational_evaluation_but_draft_is_pri
     assert db.query(ArenaModelPoolEntry).filter_by(arena_challenge_id=arena.id).count() == 2
 
 
+def test_evaluations_name_their_publisher_by_public_username_only(client, user_headers, admin_headers, provider, db):
+    from models import User
+    owner = db.get(User, user_headers["Authorization"].removeprefix("Bearer "))
+    admin = db.get(User, admin_headers["Authorization"].removeprefix("Bearer "))
+    evaluation = publish(client, user_headers, draft(client, user_headers))
+    arena = create_arena_challenge(client, admin_headers).json()  # Listed without a stored evaluation.
+    listed = {item["id"]: item for item in client.get("/platform/evaluations").json()["items"]}
+    assert listed[evaluation["id"]]["publisher"] == owner.username
+    assert listed[f"arena:{arena['id']}"]["publisher"] == admin.username
+    assert "owner_id" not in listed[evaluation["id"]]
+    assert owner.email not in json.dumps(listed)
+
+
 def test_team_privacy_applies_to_old_routes_and_username_membership(client, user_headers, provider, make_user, headers_for):
     evaluation = publish(client, user_headers, draft(client, user_headers, participant_access="team", result_visibility="team"))
     outsider = make_user(name="outsider")
