@@ -9,6 +9,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstrain
 from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, ArenaChallengeType
 from ports.model_gateway import Completion
 from schemas.model_usage import UsageRead
+from schemas.platform import HumanConfiguration
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -113,15 +114,21 @@ class ArenaChallengeFields(BaseModel):
 
     @field_validator("model_ids")
     @classmethod
-    def _at_least_two_different_models(cls, model_ids: List[str]) -> List[str]:
-        distinct = list(dict.fromkeys(model_ids))
-        if len(distinct) < MIN_STARTING_MODELS:
-            raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
-        return distinct
+    def _distinct_models(cls, model_ids: List[str]) -> List[str]:
+        return list(dict.fromkeys(model_ids))
 
 
 class ArenaChallengeCreate(ArenaChallengeFields):
     """A new Arena Challenge with an Arena Prompt an admin wrote."""
+
+    configurations: Optional[List[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
+    model_ids: List[NonEmpty] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_pool(self):
+        if not self.configurations and len(self.model_ids) < MIN_STARTING_MODELS:
+            raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
+        return self
 
     # Not stripped: the Arena Prompt is given to the models exactly as written.
     prompt: str = Field(..., min_length=1, description="The Arena Prompt: the system message of every Battle")
@@ -130,6 +137,13 @@ class ArenaChallengeCreate(ArenaChallengeFields):
 class ArenaChallengeFromSkill(ArenaChallengeFields):
     """A new Arena Challenge whose Arena Prompt a skill makes; the skill
     itself is sent next to it."""
+
+    @field_validator("model_ids")
+    @classmethod
+    def _check_pool(cls, ids: List[str]) -> List[str]:
+        if len(ids) < MIN_STARTING_MODELS:
+            raise ValueError(f"Pick at least {MIN_STARTING_MODELS} different Arena Models.")
+        return ids
 
     scripts_enabled: bool = Field(
         False,

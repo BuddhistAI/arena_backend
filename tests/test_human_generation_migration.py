@@ -12,12 +12,15 @@ from test_platform import provider, draft, publish, cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_human_audit_migration_preserves_existing_battle_and_adopts_create_all(app, client, arena_challenge, user_headers):
+def test_human_audit_migration_preserves_existing_battle_and_adopts_create_all(app, client, arena_challenge, user_headers, db):
     from alembic import command
     from alembic.config import Config
     import database
     response = start_battle(client, user_headers, arena_challenge["id"])
     identifier = response.json()["id"]
+    # Release the fixture's user refresh transaction before Alembic drops
+    # the package-owner FK on its own PostgreSQL connection.
+    db.rollback()
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "head")
     try:

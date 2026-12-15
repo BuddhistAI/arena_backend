@@ -67,6 +67,14 @@ def legacy_arena(db, arena):
         judge_model_ids=[], arena_id=arena.id, dataset_version=0,
         created_at=arena.created_at, updated_at=arena.closed_at or arena.created_at,
     )
+    from models.configuration import Configuration
+    entries = db.query(Configuration, ArenaModel.display_name).join(ArenaModel, ArenaModel.id == Configuration.id).filter(
+        Configuration.arena_id == arena.id, Configuration.settings.isnot(None)).order_by(Configuration.id).all()
+    if entries:
+        evaluation.configurations = [dict(name=name, model_id=entry.model_id, harness=entry.harness,
+            package_id=entry.package_id, temperature=entry.settings["temperature"], max_tokens=entry.settings["max_tokens"])
+            for entry, name in entries]
+        evaluation.model_ids = list(dict.fromkeys(entry.model_id for entry, _ in entries))
     evaluation._legacy_id = f"arena:{arena.id}"
     return evaluation
 
@@ -135,8 +143,18 @@ def _human_rows(db, evaluation):
     ratings = db.query(Rating, ArenaModel.display_name).join(ArenaModel, ArenaModel.id == Rating.arena_model_id).filter(Rating.arena_challenge_id == evaluation.arena_id).order_by(Rating.rating.desc(), Rating.vote_count.desc(), ArenaModel.display_name).all()
     battles = db.query(Battle).filter(Battle.arena_challenge_id == evaluation.arena_id, Battle.status == BattleStatus.VOTED).all()
     costs, credits, counts = defaultdict(list), defaultdict(float), defaultdict(int)
+    metrics = defaultdict(list)
+    configurations = {}
     for battle in battles:
         for side, model in (("a", battle.model_a), ("b", battle.model_b)):
+            if battle.execution:
+                info = battle.execution[side]
+                configurations[model] = info
+                metrics[model].append(info["latency_ms"])
+            prompt = getattr(battle, f"prompt_tokens_{side}")
+            completion = getattr(battle, f"completion_tokens_{side}")
+            if prompt is not None and completion is not None:
+                metrics[(model, "tokens")].append(prompt + completion)
             value = getattr(battle, f"cost_usd_{side}")
             if value is not None:
                 costs[model].append(float(value))
@@ -149,6 +167,15 @@ def _human_rows(db, evaluation):
             win_rate=credits[rating.arena_model_id] / counts[rating.arena_model_id] if counts[rating.arena_model_id] else None,
             avg_cost_usd=sum(measured) / len(measured) if measured else None, cost_sample_count=len(measured),
             skill_name=skill.get("name"), setup_url=skill.get("url"), skill_download_available=bool(skill.get("snapshot_key")), download_url=None, submission_id=None))
+        key = rating.arena_model_id
+        if key in configurations:
+            info = configurations[key]
+            rows[-1].update(configuration_id=key, model_id=info["model_id"], harness=info["harness"],
+                            skill_name=info["skill_name"], package_hash=info["package_hash"],
+                            avg_latency_ms=sum(metrics[key])/len(metrics[key]))
+        tokens = metrics[(key, "tokens")]
+        if tokens:
+            rows[-1]["avg_tokens"] = sum(tokens)/len(tokens)
     return rows, len(battles), max((b.voted_at for b in battles if b.voted_at), default=None)
 
 
@@ -381,7 +408,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
             # Same method and frozen run as the recommendation; no per-card requests.
             preview = dict(method=board["method"], metric_label=board["metric_label"],
                            higher_is_better=board["higher_is_better"], run_id=board["run_id"],
-                           rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name")}
+                           rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name", "configuration_id", "harness", "package_hash", "sample_count", "avg_latency_ms", "avg_tokens", "avg_cost_usd") if key in row and (key in ("rank", "model_id", "name", "score", "skill_name") or "configuration_id" in row)}
                                  for row in board["rows"][:3]])
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
@@ -401,7 +428,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   ranking_preview=preview,
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
-        result.update(prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
+        result.update(configurations=evaluation.configurations, prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
                       judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id)
     return result
 

@@ -47,6 +47,8 @@ class Submission(Base):
     model_link = Column(String, nullable=True)
     # Prompt and Skill only. A free-text model id, deliberately not a reference
     # to a model: it may name a model the arena has never seen.
+    execution_model = Column(String, nullable=True)
+    recommended_model = Column(String, nullable=True)
     preferred_model = Column(String, nullable=True)
     license = Column(String, nullable=True)
     # Private object storage key of the prompt (markdown) or skill zip.

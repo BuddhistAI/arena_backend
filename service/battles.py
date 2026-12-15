@@ -41,7 +41,7 @@ from models.battle import (
 from models.user import ADMIN_ROLE, User
 from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus, ArenaChallengeType
 from models.arena_question import ArenaQuestion
-from service import arena_evaluators, arena_model_pool, rating, human_generation
+from service import arena_evaluators, arena_model_pool, rating
 from service.arena_challenges import ArenaChallengeNotFound
 
 
@@ -118,6 +118,12 @@ def start(
         pool = arena_model_pool.pool_model_ids(db, arena_challenge.id)
         if len(pool) < 2:
             raise NotEnoughArenaModels()
+        # Serialize funded admissions before locking either participant or
+        # creator. A creator may be voting at the same time as another user.
+        from models.funding import Policy
+        from service.platform_access import for_arena
+        if for_arena(db, arena_challenge.id):
+            db.get(Policy, 1, with_for_update=True)
         _reserve(db, user, now, daily_battle_limit)
         question = None
         source_text = None
@@ -132,6 +138,8 @@ def start(
             # Drawn uniformly: ``random.sample`` picks two different ones in
             # random order, so A and B are assigned at random too.
             model_a, model_b = random.sample(pool, 2)
+        from service.configurations import snapshot
+        settings, execution = snapshot(db, arena_challenge.id, {"a": model_a, "b": model_b})
         battle = Battle(
             arena_challenge_id=arena_challenge.id,
             user_id=user.id,
@@ -140,11 +148,14 @@ def start(
             source_text=source_text,
             model_a=model_a,
             model_b=model_b,
-            generation_settings=human_generation.snapshot({"a": model_a, "b": model_b}),
+            generation_settings=settings, execution=execution,
             status=BattleStatus.GENERATING,
             created_at=now,
         )
         db.add(battle)
+        db.flush()
+        from service.funding import reserve
+        reserve(db, battle, arena_challenge)
         db.commit()
     except IntegrityError as exc:
         db.rollback()

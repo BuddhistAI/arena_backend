@@ -180,7 +180,7 @@ def read_snapshot(snapshot: bytes) -> Dict[str, bytes]:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-def load_from_zip(data: bytes, file_name: str) -> ImportedSkill:
+def load_from_zip(data: bytes, file_name: str, *, alternate_instructions=False) -> ImportedSkill:
     """The skill in an uploaded zip: ``SKILL.md`` and its files at the top
     of the zip, or all inside one folder, as zipping a folder makes it.
     Nothing is written to disk.
@@ -196,6 +196,13 @@ def load_from_zip(data: bytes, file_name: str) -> ImportedSkill:
         entries = {
             path: info for info in archive.infolist() if (path := published_path(info)) is not None
         }
+        if alternate_instructions and not any(path.split("/")[-1] == SKILL_FILE for path in entries):
+            # Validate the original archive first. Normalize only one unambiguous
+            # entry point, retaining the source hash in SkillUpload.
+            candidates = [path for path in entries if path.split("/")[-1] in ("CLAUDE.md", "AGENTS.md", "INSTRUCTIONS.md")]
+            if len(candidates) == 1:
+                name = candidates[0]
+                entries[name.rpartition("/")[0] + name.rpartition("/")[1] + SKILL_FILE] = entries.pop(name)
         folder = _skill_folder(list(entries))
         return _build(
             SkillUpload(_file_name(file_name), hashlib.sha256(data).hexdigest(), data),

@@ -268,6 +268,10 @@ def rename_model(db: Session, model_id: str, display_name: str) -> ArenaModel:
         ArenaModelNotFound: no Arena Model has the id.
     """
     arena_model = db.get(ArenaModel, model_id)
+    from models.configuration import Configuration
+    if db.query(Configuration).filter(Configuration.id == model_id, Configuration.settings.isnot(None)).first():
+        from fastapi import HTTPException
+        raise HTTPException(409, "Configuration names are frozen.")
     if arena_model is None:
         raise ArenaModelNotFound(model_id)
     arena_model.display_name = display_name
@@ -280,6 +284,10 @@ def _lock_live(db: Session, arena_challenge: ArenaChallenge) -> None:
     # Shared lock, as a Battle start takes: a Close waits for this change to
     # finish, and a change waits for a Close.
     db.refresh(arena_challenge, with_for_update={"read": True})
+    from models.configuration import Configuration
+    from fastapi import HTTPException
+    if db.query(Configuration).filter(Configuration.arena_id == arena_challenge.id, Configuration.settings.isnot(None)).first():
+        raise HTTPException(409, "Create a revision to change the published configurations.")
     if arena_challenge.status is ArenaChallengeStatus.CLOSED:
         raise PoolOfClosedArenaChallenge()
 

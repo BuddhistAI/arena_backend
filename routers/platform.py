@@ -27,7 +27,10 @@ from service.challenge_data import media_archive_size_limit
 from service import platform_evidence as evidence
 from service.submission_download import DownloadNotFound, presigned_download_url
 
+from service.funding import catalogue as provider_catalogue
+from routers.funding import router as funding_router
 router = APIRouter(prefix="/platform", tags=["platform"])
+router.include_router(funding_router)
 DB = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]
@@ -85,9 +88,10 @@ def discovery(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_o
 
 
 @router.get("/models", response_model=OpenRouterListRead)
-def models(_user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+def models(_user: Actor, db: DB, gateway: ModelGateway = Depends(get_model_gateway)):
     try:
-        offered = arena_model_pool.offered_models(gateway)
+        from service.funding import catalogue as model_catalogue
+        offered = arena_model_pool.offered_models(model_catalogue(db, _user, gateway))
     except ModelGatewayError as exc:
         raise _provider_error(exc) from None
     return OpenRouterListRead(models=[OpenRouterModelRead.from_model(model) for model in offered])
@@ -116,7 +120,7 @@ def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now,
         gateway_factory=Depends(get_model_gateway_lazily), source: SkillSource = Depends(get_skill_source), storage_factory=Depends(get_object_storage_lazily)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
     try:
-        gateway = gateway_factory() if set(row.methods) & {"human", "ai"} else None
+        gateway = provider_catalogue(db, user, gateway_factory()) if set(row.methods) & {"human", "ai"} else None
         row = evaluations.publish(db, row, user, clock(), gateway, source, storage_factory)
     except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
         raise _provider_error(exc) from None
@@ -265,7 +269,7 @@ def next_evaluation_version(evaluation_id: str, db: DB, user: Actor, clock: Now,
 def queue_run(evaluation_id: str, body: AiRunCreate, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
     try:
-        run = ai.queue(db, row, body, user, clock(), gateway)
+        run = ai.queue(db, row, body, user, clock(), provider_catalogue(db, user, gateway))
     except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
         raise _provider_error(exc) from None
     return ai.read_run(db, run)
@@ -275,7 +279,7 @@ def queue_run(evaluation_id: str, body: AiRunCreate, db: DB, user: Actor, clock:
 def estimate_run(evaluation_id: str, body: AiRunCreate, db: DB, user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
     try:
-        return ai.estimate(db, row, body, user, gateway)
+        return ai.estimate(db, row, body, user, provider_catalogue(db, user, gateway))
     except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
         raise _provider_error(exc) from None
 
@@ -370,3 +374,69 @@ def pledge(body: PledgeCreate, db: DB, user: Actor, clock: Now):
 @router.put("/support/budget")
 def update_budget(body: BudgetUpdate, db: DB, admin: Admin, clock: Now):
     return community.record_budget(db, body, admin, clock())
+
+
+@router.get("/packages")
+def package_versions(db: DB, user: Actor):
+    from models.configuration import PackageVersion as Version
+    from service import packages
+    return [packages.describe(p) for p in db.query(Version).filter(
+        (Version.owner_id == user.id) | Version.shared).order_by(Version.created_at.desc())]
+
+
+@router.post("/packages", status_code=201)
+def upload_package(db: DB, user: Actor, clock: Now, name: str = Form(...),
+                   file: Optional[UploadFile] = File(None), github: Optional[str] = Form(None),
+                   share_consent: bool = Form(False), storage: ObjectStorage = Depends(get_object_storage),
+                   source: SkillSource = Depends(get_skill_source)):
+    from service import packages
+    if bool(file) == bool(github):
+        raise HTTPException(422, "Choose one ZIP or GitHub folder.")
+    try:
+        if file:
+            data = file.file.read(arena_skills.MAX_ZIP_BYTES + 1)
+            if len(data) > arena_skills.MAX_ZIP_BYTES:
+                raise HTTPException(413, "ZIP exceeds 10 MiB.")
+            skill = packages.load_zip(data)
+        else:
+            from ports.skill_source import GitHubSkillSource
+            if isinstance(source, GitHubSkillSource):
+                source = GitHubSkillSource()  # Never lend the platform token to an importer.
+            skill = arena_skills.load_from_link(source, arena_skills.parse_link(github))
+        return packages.create(db, storage, skill, name, share_consent, user, clock())
+    except SKILL_ERRORS as exc:
+        raise _skill_failed(exc) from None
+
+
+@router.get("/packages/{identifier}/download")
+def download_package(identifier: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
+    from service import packages
+    pkg = packages.allowed(db, identifier, user)
+    return Response(packages.snapshot(storage, pkg), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{pkg.id}.zip"', "Cache-Control": "private, no-store"})
+
+
+@router.get("/harnesses")
+def available_harnesses(_user: Actor):
+    from service.native_harness import supported
+    return ["direct-v1", *supported()]
+
+
+from service import predictions
+
+
+@router.get("/evaluations/{evaluation_id}/predictions")
+def prediction_list(evaluation_id: str, db: DB, user: Actor):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    jobs = db.query(predictions.PredictionJob).filter_by(evaluation_id=row.id, created_by=user.id)
+    return [predictions.describe(job) for job in jobs.order_by(predictions.PredictionJob.created_at.desc()).limit(25)]
+
+
+@router.post("/evaluations/{evaluation_id}/predictions", status_code=202)
+def generate_predictions(evaluation_id: str, body: predictions.Generate, db: DB, user: Actor,
+                         clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    try:
+        return predictions.enqueue(db, user, row, body, provider_catalogue(db, user, gateway), clock())
+    except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
+        raise _provider_error(exc) from None

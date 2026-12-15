@@ -82,6 +82,8 @@ async def startup_event():
     start_battle_workers()  # Sweep stuck Battles; generate started ones (needs an inference provider's key)
     from service.platform_ai import start_ai_voting_worker
     start_ai_voting_worker()
+    from service.predictions import start as start_predictions
+    start_predictions()
     
 
 def custom_openapi():

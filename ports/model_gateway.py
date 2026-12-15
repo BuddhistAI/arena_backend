@@ -76,6 +76,7 @@ class GatewayModel:
     released_at: datetime
     provider: str = OPENROUTER
     supports_tools: bool = False
+    context_length: Optional[int] = None
 
     @property
     def is_free_variant(self) -> bool:

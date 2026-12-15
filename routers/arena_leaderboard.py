@@ -22,6 +22,7 @@ router = APIRouter(prefix="/arena/challenges", tags=["arena challenges"])
 @router.get(
     "/{arena_challenge_id}/leaderboard",
     response_model=List[ArenaLeaderboardEntry],
+    response_model_exclude_none=True,
     summary="Read an Arena Challenge's Arena Leaderboard",
     responses={404: {"description": "No Arena Challenge has this id."}},
 )

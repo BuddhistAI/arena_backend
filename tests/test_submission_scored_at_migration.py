@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_scoring_timestamp_migration_preserves_old_scores_and_adopts_create_all(
-    app, client, challenge, participant, headers_for, submission_worker,
+    app, client, challenge, participant, headers_for, submission_worker, db,
 ):
     from alembic import command
     from alembic.config import Config
@@ -20,6 +20,8 @@ def test_scoring_timestamp_migration_preserves_old_scores_and_adopts_create_all(
     assert response.status_code == 202, response.text
     identifier = uuid.UUID(response.json()["id"])
     submission_worker.drain()
+    # Release the fixture user read lock before the package FK is dropped.
+    db.rollback()
     config = Config(str(ROOT / "alembic.ini"))
     command.stamp(config, "head")
     try:

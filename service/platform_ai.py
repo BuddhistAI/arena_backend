@@ -28,7 +28,7 @@ from models.platform import AiRun, AiAnswer, AiComparison, Evaluation
 from ports.clock import utc_now
 from ports.model_gateway import OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayTimeout, ModelGatewayCancelled, ModelGatewayNoVisibleAnswer
 from ports.openrouter_model_gateway import price_capped_routing
-from service import arena_model_pool
+from service import arena_model_pool, funding
 from service import platform_access as access
 from service.platform_evaluations import dataset
 
@@ -174,7 +174,9 @@ def _reserve_budget(db, actor, requested, now):
     monthly = daily.replace(day=1)
     outstanding = AiRun.status.in_(["queued", "running"])
     charge_time = func.coalesce(AiRun.completed_at, AiRun.created_at)
-    rows = db.query(AiRun).filter(or_(outstanding, charge_time >= monthly)).all()
+    from models.funding import RunFunding
+    personal = db.query(RunFunding.run_id).filter_by(source="personal")
+    rows = db.query(AiRun).filter(~AiRun.id.in_(personal), or_(outstanding, charge_time >= monthly)).all()
     def committed(run):
         return run.budget_usd if run.status in ("queued", "running") or not run.cost_complete else run.spent_usd
     def in_day(run):
@@ -324,10 +326,12 @@ def prepare(db, evaluation, body, actor, gateway, *, identifier=None):
     for identifier, model in offered.items():
         if not model.prompt_price.is_finite() or not model.completion_price.is_finite() or model.prompt_price < 0 or model.completion_price < 0:
             raise HTTPException(422, "AI voting needs models with known prices so the budget can be enforced.")
-        if model.provider != OPENROUTER:
+        from service.studio_providers import provider_for
+        adapter = provider_for(model.id)
+        if model.provider != OPENROUTER and (not adapter or adapter.name != model.provider):
             raise HTTPException(422, f"{model.id} uses a provider without enforceable price ceilings. It remains available for human voting; bounded AI voting currently requires OpenRouter.")
         price = {"input": str(model.prompt_price), "output": str(model.completion_price), "name": model.name, "provider": model.provider}
-        price["routing"] = price_capped_routing(_priced_settings(answer_settings, price))
+        price["routing"] = ({"fixed_tariff": True} if adapter else price_capped_routing(_priced_settings(answer_settings, price)))
         prices[identifier] = price
     character_limit = _answer_character_limit(source) if source else max(16000, answer_settings.max_tokens * 8)
     settings_snapshot = {"answers": _generation_snapshot(answer_settings),
@@ -414,7 +418,10 @@ def queue(db, evaluation, body, actor, now, gateway):
         raise HTTPException(422, "This run exceeds the operator's configured per-run budget cap.")
     identifier = uuid.uuid4()
     prepared = prepare(db, evaluation, body, actor, gateway, identifier=identifier)
-    _reserve_budget(db, actor, body.budget_usd, now)
+    from models.funding import Allocation
+    plan = db.get(Allocation, evaluation.id, with_for_update=False)
+    if not plan or plan.source != "personal":
+        _reserve_budget(db, actor, body.budget_usd, now)
     judge_instructions = _judge_system(prepared["rubric"], prepared["reference_mode"], evaluation.prompt)
     references = sorted([{"id": str(case["id"]), "reference": case.get("reference")} for case in prepared["inputs"]], key=lambda case: case["id"])
     run = AiRun(id=identifier, evaluation_id=evaluation.id, created_by=actor.id, request_id=body.request_id, status="queued",
@@ -431,6 +438,7 @@ def queue(db, evaluation, body, actor, now, gateway):
         cost_complete=True, cancel_requested=False, created_at=now)
     db.add(run)
     try:
+        funding.reserve_run(db, run, evaluation)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -704,7 +712,9 @@ class AiVotingWorker:
             db.commit()
         try:
             try:
-                completion = self.gateway.complete(model, system, user, settings)
+                client = funding.run_gateway(db, run.id, self.gateway)
+                db.commit()
+                completion = client.complete(model, system, user, settings)
             except ModelGatewayNoVisibleAnswer as outcome:
                 if kind == "answer" and run.generation_settings.get("candidate_outcome_policy") != CANDIDATE_OUTCOME_POLICY:
                     raise

@@ -109,6 +109,7 @@ class BattleModelRead(BaseModel):
 
     id: str
     display_name: str
+    configuration: Optional[dict] = None
 
 
 class ScriptRunRead(BaseModel):
@@ -241,8 +242,8 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         output_translation=_output_translation(battle) if show_outputs else None,
         output_a_translated=battle.output_a_translated if show_outputs else None,
         output_b_translated=battle.output_b_translated if show_outputs else None,
-        model_a=_model(battle.arena_model_a) if show_models else None,
-        model_b=_model(battle.arena_model_b) if show_models else None,
+        model_a=_model(battle.arena_model_a, (battle.execution or {}).get("a")) if show_models else None,
+        model_b=_model(battle.arena_model_b, (battle.execution or {}).get("b")) if show_models else None,
         result=battle.result,
         note=battle.note,
         created_at=battle.created_at,
@@ -258,8 +259,8 @@ def _output_translation(battle: Battle) -> Optional[str]:
     return "done" if battle.output_a_translated is not None else "pending"
 
 
-def _model(model: ArenaModel) -> BattleModelRead:
-    return BattleModelRead(id=model.id, display_name=model.display_name)
+def _model(model: ArenaModel, configuration=None) -> BattleModelRead:
+    return BattleModelRead(id=model.id, display_name=model.display_name, configuration=configuration)
 
 
 def _usage(battle: Battle, side: Side) -> Optional[UsageRead]:

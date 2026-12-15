@@ -33,6 +33,8 @@ from service import platform_access
 import datetime
 import math
 import uuid
+from ports.model_gateway import get_model_gateway_lazily, ModelGatewayError
+from service import arena_model_pool
 
 # Constants for repeated strings
 SUBMISSION_ID_PATH_DESCRIPTION = "This is the ID of the submission"
@@ -238,6 +240,8 @@ def submission_form(
     name: str = Form("", description="Name of the Submission; for a Model, the model name (reused or created)"),
     description: str = Form("", description="Description of the Submission; for a Prompt or Skill, how to run it"),
     model_link: Optional[str] = Form(None, description="Model only: optional https link to the model"),
+    execution_model: Optional[str] = Form(None, min_length=1, max_length=180),
+    recommended_model: Optional[str] = Form(None, max_length=180),
     preferred_model: Optional[str] = Form(None, description="Prompt or Skill: the exact model id it was run with"),
     license_: Optional[str] = Form(
         None, alias="license", description="Prompt or Skill: CC-BY-4.0, CC0-1.0, MIT or Apache-2.0"
@@ -260,6 +264,7 @@ def submission_form(
         description=description,
         model_link=model_link,
         preferred_model=preferred_model,
+        execution_model=execution_model, recommended_model=recommended_model,
         license=license_,
         prompt_text=prompt_text,
         prompt_file=_read(prompt_file),
@@ -318,6 +323,7 @@ def create_submission(
     clock: Clock = Depends(get_clock),
     challenge_id: uuid.UUID = Form(..., description="ID of the Challenge submitted to"),
     form: SubmissionForm = Depends(submission_form),
+    gateway_factory=Depends(get_model_gateway_lazily),
 ) -> Union[SubmissionCreatedResponse, JSONResponse]:
     """
     Submit to a Challenge (signed-in users). Every check runs before anything
@@ -329,6 +335,14 @@ def create_submission(
     challenge = _live_challenge_or_404(db, challenge_id)
     platform_access.guard_benchmark(db, challenge_id, current_user, participation=True)
     try:
+        if form.execution_model:
+            try:
+                from service.funding import catalogue
+                arena_model_pool.offered_by_id(catalogue(db, current_user, gateway_factory()), [form.execution_model])
+            except arena_model_pool.ModelNotOffered:
+                raise HTTPException(422, "Select an available execution model.") from None
+            except ModelGatewayError:
+                raise HTTPException(503, "Model catalogue unavailable.") from None
         submission = intake.submit(challenge, current_user, form)
     except DailyLimitReached as exc:
         return _daily_limit_response(exc, clock())

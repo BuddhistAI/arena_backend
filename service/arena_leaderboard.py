@@ -25,6 +25,7 @@ class LeaderboardEntry:
     display_name: str
     rating: float
     vote_count: int
+    configuration: dict | None = None
 
 
 def leaderboard(db: Session, arena_challenge_id: uuid.UUID) -> List[LeaderboardEntry]:
@@ -43,12 +44,21 @@ def leaderboard(db: Session, arena_challenge_id: uuid.UUID) -> List[LeaderboardE
         .order_by(Rating.rating.desc(), Rating.vote_count.desc(), ArenaModel.display_name, ArenaModel.id)
         .all()
     )
+    from models.configuration import Configuration
+    configured = db.query(Configuration).filter_by(arena_id=arena_challenge_id).filter(Configuration.settings.isnot(None)).first()
+    details = {}
+    if configured:
+        from service.platform_catalogue import _human_rows
+        from types import SimpleNamespace
+        entries, _, _ = _human_rows(db, SimpleNamespace(arena_id=arena_challenge_id))
+        details = {entry["configuration_id"]: entry for entry in entries}
     return [
         LeaderboardEntry(
             arena_model_id=rating.arena_model_id,
             display_name=display_name,
             rating=rating.rating,
             vote_count=rating.vote_count,
+            configuration=details.get(rating.arena_model_id),
         )
         for rating, display_name in rows
     ]

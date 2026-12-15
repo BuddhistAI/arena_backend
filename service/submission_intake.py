@@ -85,6 +85,8 @@ class SubmissionForm:
     prompt_text: Optional[str] = None
     prompt_file: Optional[bytes] = None
     skill_file: Optional[bytes] = None
+    execution_model: Optional[str] = None
+    recommended_model: Optional[str] = None
 
 
 class SubmissionRejected(ValueError):
@@ -197,6 +199,8 @@ class SubmissionIntake:
         check_daily_limit(self.db, challenge, user, self.clock())
         form = _cleaned(form)
         type_intake = _type_intake(form.type)
+        if form.execution_model is not None and (not form.execution_model.strip() or (form.preferred_model and form.preferred_model != form.execution_model)):
+            raise SubmissionRejected([FormError("execution_model", "Supply one exact execution model ID.")])
         candidate = Candidate(challenge=challenge, form=form, storage=self.storage)
         errors = [error for rule in _pipeline(type_intake) for error in rule(candidate)]
         if errors:
@@ -234,6 +238,8 @@ class SubmissionIntake:
             user_id=user.id,
             challenge_id=challenge.id,
             type=SubmissionType(form.type),
+            execution_model=form.execution_model or form.preferred_model,
+            recommended_model=form.recommended_model,
             name=form.name,
             description=form.description,
             predictions_url=stash.put("predictions.jsonl", form.predictions, content_type="application/jsonl"),

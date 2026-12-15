@@ -42,6 +42,7 @@ class Evaluation(Base):
     status = Column(String(16), nullable=False, default="draft")
     prompt = Column(Text, nullable=True)
     skill_url = Column(Text, nullable=True)
+    configurations = Column(JSON)
     model_ids = Column(JSON, nullable=False, default=list)
     judge_model_ids = Column(JSON, nullable=False, default=list)
     rubric = Column(Text, nullable=True)
