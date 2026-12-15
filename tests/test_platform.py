@@ -239,7 +239,10 @@ def test_invalid_judge_reply_is_a_failure_not_a_vote(client, user_headers, provi
     drain_ai(provider, clock)
     result = client.get(f"/platform/runs/{run['id']}", headers=user_headers).json()
     assert result["status"] == "failed" and result["completed_pairs"] == 0
-    assert result["comparisons"][0]["judgements"][0]["verdict"] is None
+    # Parallel comparisons may finish in either order. Require evidence of
+    # the invalid reply and ensure no recorded judge supplied a verdict.
+    replies = [j for comparison in result["comparisons"] for j in comparison["judgements"]]
+    assert replies and all(reply["verdict"] is None for reply in replies)
     assert float(result["spent_usd"]) > 0
     assert client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=ai").json()["rows"] == []
 

@@ -37,8 +37,11 @@ def validate_cards(db, cards, user):
             if card["package_id"]
             else None
         )
+        if pkg and card["harness"] == DIRECT and any(item["role"] == "script" for item in pkg.manifest):
+            raise HTTPException(422, "Direct API cannot execute scripts. Upload a text-only version or select a supported isolated harness.")
         identity = (
             card["model_id"],
+            card.get("prompt", "").strip(),
             card["harness"],
             pkg.digest if pkg else None,
             card["temperature"],
@@ -64,7 +67,7 @@ def prepare(db, cards, offered, prompt):
         settings.update(temperature=card["temperature"], max_tokens=card["max_tokens"])
         # One token per byte, with room for the longest UTF-8 user input and framing.
         limit = min(model.context_length or 32768, 131072)
-        if (pkg.context_bytes if pkg else 0) + len(prompt.encode()) + settings[
+        if (pkg.context_bytes if pkg else 0) + len(prompt.encode()) + len(card.get("prompt", "").encode()) + 2 + settings[
             "max_tokens"
         ] + 9000 > limit:
             raise HTTPException(
@@ -77,7 +80,7 @@ def prepare(db, cards, offered, prompt):
                 model_id=model.id,
                 package_id=card["package_id"],
                 harness=card["harness"],
-                settings=settings,
+                settings=dict(settings, custom_prompt=card.get("prompt", "").strip()),
             )
         )
         participants.append(replace(model, id=identifier, name=card["name"]))
@@ -96,7 +99,8 @@ def snapshot(db, arena_id, models):
         if not row or not row.settings:
             raise HTTPException(409, "Inconsistent configuration pool.")
         pkg = db.get(PackageVersion, row.package_id) if row.package_id else None
-        settings[side] = row.settings
+        settings[side] = dict(row.settings)
+        settings[side].pop("custom_prompt", None)
         execution[side] = dict(
             configuration_id=row.id,
             model_id=row.model_id,

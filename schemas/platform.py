@@ -29,6 +29,7 @@ def safe_url(value):
 
 
 class HumanConfiguration(Fields):
+    prompt: str = Field("", max_length=4000)
     name: Name
     model_id: Name
     package_id: Optional[Name] = None

@@ -1,0 +1,59 @@
+"""Funding is separate from participant identity and public execution snapshots."""
+from sqlalchemy import Column, String, ForeignKey, DateTime, Integer, JSON, Numeric, Boolean
+from sqlalchemy.dialects.postgresql import UUID
+from database import Base
+
+
+class Policy(Base):
+    __tablename__ = "inference_policy"
+    id = Column(Integer, primary_key=True)
+    limits = Column(JSON, nullable=False)
+
+
+class Account(Base):
+    __tablename__ = "inference_account"
+    user_id = Column(String, ForeignKey("user.id"), primary_key=True)
+    allowance = Column(Integer, nullable=False)
+    requested = Column(Boolean, nullable=False, default=False)
+    favorites = Column(JSON, nullable=False, default=list)
+
+
+class Credential(Base):
+    __tablename__ = "inference_key"
+    scope = Column(String, primary_key=True)
+    version = Column(String, nullable=False)
+    ciphertext = Column(String)
+    suffix = Column(String)
+
+
+class Allocation(Base):
+    __tablename__ = "inference_allocation"
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), primary_key=True)
+    source = Column(String, nullable=False, default="credits")
+    budget = Column(Numeric, nullable=False, default=0)
+    sponsor_budget = Column(Numeric, nullable=False, default=0)
+    sponsored = Column(Integer, nullable=False, default=0)
+
+
+class Charge(Base):
+    __tablename__ = "inference_charge"
+    battle_id = Column(UUID(as_uuid=True), ForeignKey("battle.id"), primary_key=True)
+    evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
+    owner_id = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    source = Column(String, nullable=False)
+    scope = Column(String, ForeignKey("inference_key.scope"), nullable=False)
+    version = Column(String, nullable=False)
+    started = Column(DateTime, nullable=False, index=True)
+    state = Column(String, nullable=False)
+    reserved = Column(Numeric, nullable=False)
+    amount = Column(Numeric, nullable=False)
+    caps = Column(JSON, nullable=False)
+
+
+class RunFunding(Base):
+    __tablename__ = "inference_run_funding"
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_ai_run.id"), primary_key=True)
+    owner_id = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    source = Column(String, nullable=False)
+    scope = Column(String, ForeignKey("inference_key.scope"), nullable=False)
+    version = Column(String, nullable=False)

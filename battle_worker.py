@@ -29,7 +29,9 @@ import logging
 import queue
 import threading
 import time
-from service import configurations
+from service import configurations, funding
+from models import Configuration
+from dataclasses import replace
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -116,6 +118,8 @@ class _Request:
     snapshot_key: Optional[str] = None
     execution: dict = field(default_factory=dict)
     files: dict = field(default_factory=dict)
+    instructions: dict = field(default_factory=dict)
+    gateway: Optional[ModelGateway] = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -220,20 +224,31 @@ class BattleWorker:
             db.close()
 
     def _request(self, db: Session, battle_id: uuid.UUID) -> Optional[_Request]:
-        battle = db.get(Battle, battle_id)
+        battle = db.get(Battle, battle_id, with_for_update=True)
         if battle is None or battle.status is not BattleStatus.GENERATING:
             logger.info("Battle worker %s: Battle %s is not generating", self.worker_id, battle_id)
             return None
         arena_challenge = db.get(ArenaChallenge, battle.arena_challenge_id)
         translated = battle.source_text is not None
+        funded = funding.claim(db, battle)
+        if funded is False:
+            return None
+        gateway, caps = funded or (None, {})
+        instructions = {}
+        for side, info in (battle.execution or {}).items():
+            record = db.get(Configuration, (battle.arena_challenge_id, info["configuration_id"]))
+            custom = record.settings.get("custom_prompt") if record and record.settings else None
+            if custom:
+                instructions[side] = "\n\n" + custom
         return _Request(
+            gateway=gateway, instructions=instructions,
             prompt=f"{arena_challenge.prompt}\n\n{translation.ANSWER_IN_ENGLISH}" if translated else arena_challenge.prompt,
             input_text=battle.input_text,
             translated=translated,
             models={side: info["model_id"] for side, info in battle.execution.items()} if battle.execution else {"a": battle.model_a, "b": battle.model_b},
             execution=battle.execution or {},
             files={side: configurations.resources(db, self.storage, info) for side, info in (battle.execution or {}).items()},
-            settings={side: human_generation.from_snapshot(battle.generation_settings, side) for side in SIDES},
+            settings={side: replace(human_generation.from_snapshot(battle.generation_settings, side), **caps) for side in SIDES},
             snapshot_key=arena_challenge.skill_source["snapshot_key"] if arena_challenge.scripts_enabled else None,
         )
 
@@ -270,12 +285,16 @@ class BattleWorker:
             info = request.execution.get(side, {})
             if info and info["harness"] != configurations.DIRECT:
                 from service.native_harness import run
-                completion = run(info, request.files[side], request.prompt, request.input_text, request.settings[side], cancel)
+                completion = run(info, request.files[side], request.prompt + request.instructions.get(side, ""), request.input_text, request.settings[side], cancel)
             elif scripts is None:
-                completion = self.gateway.complete(
+                system = request.prompt + request.instructions.get(side, "")
+                message = configurations.user_message(request.files.get(side), request.input_text)
+                if request.gateway and len(system.encode()) + len(message.encode()) + 1024 > funding.INPUT_LIMIT:
+                    raise ModelGatewayError("Funded context limit exceeded.")
+                completion = (request.gateway or self.gateway).complete(
                     model_id,
-                    system=request.prompt,
-                    user=configurations.user_message(request.files.get(side), request.input_text),
+                    system=system,
+                    user=message,
                     settings=request.settings[side],
                     cancel=cancel,
                 )
@@ -285,7 +304,7 @@ class BattleWorker:
                     scripts.sandbox,
                     scripts.files,
                     model_id,
-                    system=request.prompt,
+                    system=request.prompt + request.instructions.get(side, ""),
                     user=request.input_text,
                     settings=request.settings[side],
                     cancel=cancel,
@@ -331,6 +350,7 @@ class BattleWorker:
             battle.error_message = "; ".join(errors)
         else:
             battle.status = BattleStatus.READY
+        funding.settle(db, battle)
         db.commit()
         logger.info("Battle worker %s: Battle %s is %s", self.worker_id, battle_id, battle.status.value)
         return battle.status is BattleStatus.READY
@@ -345,6 +365,7 @@ class BattleWorker:
                                     for side, info in battle.execution.items()}
             battle.status = BattleStatus.FAILED
             battle.error_message = error
+            funding.settle(db, battle)
         db.commit()
 
 
@@ -371,6 +392,7 @@ def sweep_stuck_battles(session_factory: Callable[[], Session], clock: Clock = u
                                     for side, info in battle.execution.items()}
             battle.status = BattleStatus.FAILED
             battle.error_message = STUCK_BATTLE_ERROR
+            funding.settle(db, battle)
         # Outputs whose translation was lost (e.g. to a restart) stop being
         # shown as "translating".
         lost = db.scalars(

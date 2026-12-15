@@ -208,7 +208,7 @@ def _ranked(challenge: Challenge) -> Select:
             User.username.label("submitter"),
             Submission.created_at,
             Submission.headline_metric,
-            Submission.preferred_model,
+            func.coalesce(Submission.execution_model, Submission.preferred_model).label("preferred_model"),
         )
         .join(User, User.id == Submission.user_id)
         .where(

@@ -118,6 +118,12 @@ def start(
         pool = arena_model_pool.pool_model_ids(db, arena_challenge.id)
         if len(pool) < 2:
             raise NotEnoughArenaModels()
+        # Serialize funded admissions before locking either participant or
+        # creator. A creator may be voting at the same time as another user.
+        from models.funding import Policy
+        from service.platform_access import for_arena
+        if for_arena(db, arena_challenge.id):
+            db.get(Policy, 1, with_for_update=True)
         _reserve(db, user, now, daily_battle_limit)
         question = None
         source_text = None
@@ -147,6 +153,9 @@ def start(
             created_at=now,
         )
         db.add(battle)
+        db.flush()
+        from service.funding import reserve
+        reserve(db, battle, arena_challenge)
         db.commit()
     except IntegrityError as exc:
         db.rollback()

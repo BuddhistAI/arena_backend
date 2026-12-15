@@ -58,7 +58,7 @@ def load_zip(data):
                 raise skills.InvalidSkill(
                     "Unsafe ZIP encoding, expansion or size. Use store or deflate, under 2 MiB and 200 entries."
                 )
-        return skills.load_from_zip(data, "package.zip")
+        return skills.load_from_zip(data, "package.zip", alternate_instructions=True)
     except (zipfile.BadZipFile, UnicodeError, RuntimeError, RecursionError) as exc:
         raise skills.InvalidSkill("Invalid ZIP or metadata.") from exc
 
@@ -95,6 +95,8 @@ def create(db, storage, skill, name, shared, user, now):
                 text = data.decode()
             except UnicodeError:
                 raise HTTPException(422, "All resources must be UTF-8.") from None
+            if re.search(r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", text + " " + path):
+                raise HTTPException(422, "Possible personal email address. Remove private information before uploading.")
             if "\0" in text or SECRET.search(text) or SECRET.search(path):
                 raise HTTPException(
                     422,

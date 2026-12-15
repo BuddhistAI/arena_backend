@@ -27,7 +27,9 @@ from service.challenge_data import media_archive_size_limit
 from service import platform_evidence as evidence
 from service.submission_download import DownloadNotFound, presigned_download_url
 
+from routers.funding import router as funding_router
 router = APIRouter(prefix="/platform", tags=["platform"])
+router.include_router(funding_router)
 DB = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]
@@ -85,9 +87,10 @@ def discovery(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_o
 
 
 @router.get("/models", response_model=OpenRouterListRead)
-def models(_user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+def models(_user: Actor, db: DB, gateway: ModelGateway = Depends(get_model_gateway)):
     try:
-        offered = arena_model_pool.offered_models(gateway)
+        from service.funding import catalogue as model_catalogue
+        offered = arena_model_pool.offered_models(model_catalogue(db, _user, gateway))
     except ModelGatewayError as exc:
         raise _provider_error(exc) from None
     return OpenRouterListRead(models=[OpenRouterModelRead.from_model(model) for model in offered])

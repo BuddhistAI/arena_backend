@@ -28,7 +28,7 @@ from models.platform import AiRun, AiAnswer, AiComparison, Evaluation
 from ports.clock import utc_now
 from ports.model_gateway import OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayTimeout, ModelGatewayCancelled, ModelGatewayNoVisibleAnswer
 from ports.openrouter_model_gateway import price_capped_routing
-from service import arena_model_pool
+from service import arena_model_pool, funding
 from service import platform_access as access
 from service.platform_evaluations import dataset
 
@@ -431,6 +431,7 @@ def queue(db, evaluation, body, actor, now, gateway):
         cost_complete=True, cancel_requested=False, created_at=now)
     db.add(run)
     try:
+        funding.reserve_run(db, run, evaluation)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -704,7 +705,9 @@ class AiVotingWorker:
             db.commit()
         try:
             try:
-                completion = self.gateway.complete(model, system, user, settings)
+                client = funding.run_gateway(db, run.id, self.gateway)
+                db.commit()
+                completion = client.complete(model, system, user, settings)
             except ModelGatewayNoVisibleAnswer as outcome:
                 if kind == "answer" and run.generation_settings.get("candidate_outcome_policy") != CANDIDATE_OUTCOME_POLICY:
                     raise

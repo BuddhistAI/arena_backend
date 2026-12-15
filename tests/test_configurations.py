@@ -39,9 +39,7 @@ def card(pkg=None, model=MODELS[0]):
 def test_same_model_vote(
     client, provider, user_headers, battle_worker, db, admin_headers
 ):
-    pkg = upload(
-        client, user_headers, **{"scripts/test.py": "raise RuntimeError"}
-    ).json()
+    pkg = upload(client, user_headers).json()
     other = upload(client, user_headers, **{"memory.md": "Alternate"})
     assert pkg["digest"] != other.json()["digest"]
     path = f"/platform/packages/{pkg['id']}/download"
@@ -326,3 +324,25 @@ def test_runner_metering_and_cleanup(monkeypatch):
     )
     assert result["cost_usd"] == "0.003" and result["completion_tokens"] == 3
     assert not calls[0].exists()
+
+def test_direct_api_rejects_executable_package(client, user_headers, db):
+    from service.configurations import validate_cards
+    from models import User
+    from schemas.platform import HumanConfiguration
+    from fastapi import HTTPException
+    pkg = upload(client, user_headers, **{"scripts/test.py": "raise RuntimeError"}).json()
+    user = db.get(User, user_headers["Authorization"].split(" ")[1])
+    with pytest.raises(HTTPException, match="cannot execute scripts"):
+        validate_cards(db, [HumanConfiguration(**card(pkg["id"])).model_dump()], user)
+
+
+def test_alternate_instruction_file(client, user_headers):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("translator/CLAUDE.md", "Translate carefully.")
+        archive.writestr("translator/memory.md", "Remember terminology.")
+    response = client.post("/platform/packages", headers=user_headers,
+        files={"file": ("translator.zip", data.getvalue())}, data={"name": "Translator"})
+    assert response.status_code == 201, response.text
+    assert {item["path"] for item in response.json()["manifest"]} == {"SKILL.md", "memory.md"}
+    assert upload(client, user_headers, **{"private.md":"reader@example.org"}).status_code == 422
