@@ -3,6 +3,7 @@
 No model calls, no unrestricted source metadata, no reference answers for
 ongoing or blind evaluations. Anonymous visitors see a fixed sample only.
 """
+import json
 import uuid
 from collections import OrderedDict
 from threading import Lock
@@ -81,6 +82,11 @@ def _summary(case):
                 translation_reviewed=translation.get("human_reviewed") if isinstance(translation.get("human_reviewed"), bool) else None)
 
 
+def _search_text(value):
+    # Script benchmarks can have structured inputs such as audio metadata.
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, limit=50, offset=0, full_access=False, sample_access=False):
     if method not in evaluation.methods:
         raise HTTPException(404, "This evaluation does not use that method.")
@@ -130,7 +136,7 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
     rows = [_summary(case) for case in cases]
     topics = sorted({row["topic"] for row in rows if row["topic"]})
     matching = [row for row in rows if (not topic or row["topic"] == topic)
-                and (not q or q.casefold() in row["input"].casefold())]
+                and (not q or q.casefold() in _search_text(row["input"]).casefold())]
     return dict(items=matching[offset:offset+limit], total=len(matching), case_count=case_count, topics=topics,
                 full_access=full_access, sample_count=min(3, case_count) if sample_access else 0,
                 dataset_version=version, run_id=str(run.id) if run else None,
