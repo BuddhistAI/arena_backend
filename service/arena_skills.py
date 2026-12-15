@@ -14,7 +14,8 @@ other files. Loading it makes:
   reference file (``.md``, ``.txt``, ``.json``, ``.jsonl``, ``.yaml``,
   ``.yml``, ``.csv``) under a ``# <path>`` heading, in path order;
 - the **snapshot**: a zip of every file imported, scripts included, which
-  is stored privately when the Arena Challenge is created.
+  is stored privately when the Arena Challenge is created. An uploaded zip is
+  stored next to it exactly as it was uploaded.
 
 Scripts (``.py``, ``.sh``, ``.js``, ``.ts``) are imported into the snapshot
 but not into the prompt. Where the Arena Challenge lets models run them, they
@@ -116,11 +117,12 @@ class SkillPin:
 
 @dataclass(frozen=True)
 class SkillUpload:
-    """The zip a skill was uploaded as: its name, and the SHA-256 of its
-    bytes, which says whether two uploads were the same."""
+    """The zip a skill was uploaded as: its name, its bytes, and their
+    SHA-256, which says whether two uploads were the same."""
 
     file_name: str
     sha256: str
+    data: bytes = field(repr=False)
 
     def record(self) -> dict:
         return {"file_name": self.file_name, "sha256": self.sha256}
@@ -159,14 +161,16 @@ class ImportedSkill:
                 archive.writestr(path, self.contents[path])
         return buffer.getvalue()
 
-    def record(self, snapshot_key: str) -> dict:
-        """What the Arena Challenge keeps about its skill (``skill_source``)."""
+    def record(self, snapshot_key: str, upload_key: Optional[str] = None) -> dict:
+        """What the Arena Challenge keeps about its skill (``skill_source``);
+        ``upload_key`` is where the zip it was uploaded as is stored."""
         return {
             **self.origin.record(),
             "name": self.name,
             "license": self.license,
             "files": [file.__dict__ for file in self.files],
             "snapshot_key": snapshot_key,
+            **({"upload_key": upload_key} if upload_key is not None else {}),
         }
 
 
@@ -194,7 +198,7 @@ def load_from_zip(data: bytes, file_name: str) -> ImportedSkill:
         }
         folder = _skill_folder(list(entries))
         return _build(
-            SkillUpload(_file_name(file_name), hashlib.sha256(data).hexdigest()),
+            SkillUpload(_file_name(file_name), hashlib.sha256(data).hexdigest(), data),
             [
                 TreeEntry(path[len(folder):], info.file_size)
                 for path, info in entries.items()

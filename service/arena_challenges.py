@@ -21,7 +21,7 @@ from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
 from ports.object_storage import ObjectStorage, private_key
 from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
 from service import arena_model_pool, script_tool
-from service.arena_skills import ImportedSkill
+from service.arena_skills import ImportedSkill, SkillUpload
 
 
 class ArenaChallengeNotFound(Exception):
@@ -47,6 +47,13 @@ def skill_snapshot_key(arena_challenge_id: uuid.UUID) -> str:
     return private_key("arena", "skills", f"{arena_challenge_id}.zip")
 
 
+def skill_upload_key(arena_challenge_id: uuid.UUID) -> str:
+    """A new key for the zip an admin uploaded, laid out like a Challenge's
+    uploads: ``challenges/<id>/<upload id>/<file name>``. Private, as it may
+    hold files that are not part of the Arena Prompt."""
+    return private_key("arena", "challenges", str(arena_challenge_id), uuid.uuid4().hex, "skill.zip")
+
+
 def create(
     db: Session,
     gateway: ModelGateway,
@@ -70,8 +77,8 @@ def create(
         now: Its creation time, naive UTC.
         skill: The loaded skill, with ``ArenaChallengeFromSkill``: its
             prompt becomes the Arena Prompt, and a snapshot of its files is
-            stored. None when ``fields.prompt`` is the Arena Prompt.
-        storage: Where the skill's snapshot is stored; needed with ``skill``.
+            stored, with the zip it was uploaded as, if any. None when ``fields.prompt`` is the Arena Prompt.
+        storage: Where the skill's files are stored; needed with ``skill``.
 
     Returns:
         The stored Arena Challenge.
@@ -106,12 +113,17 @@ def create(
         created_by=creator.id,
         created_at=now,
     )
-    snapshot_key = None
+    stored = []
     try:
         if skill is not None:
-            snapshot_key = skill_snapshot_key(arena_challenge.id)
+            snapshot_key, upload_key = skill_snapshot_key(arena_challenge.id), None
             storage.put(snapshot_key, skill.snapshot(), content_type="application/zip")
-            arena_challenge.skill_source = skill.record(snapshot_key)
+            stored.append(snapshot_key)
+            if isinstance(skill.origin, SkillUpload):
+                upload_key = skill_upload_key(arena_challenge.id)
+                storage.put(upload_key, skill.origin.data, content_type="application/zip")
+                stored.append(upload_key)
+            arena_challenge.skill_source = skill.record(snapshot_key, upload_key)
         db.add(arena_challenge)
         db.flush()
         arena_model_pool.put_in_pool(db, arena_challenge.id, starting_models.values(), creator, now)
@@ -121,8 +133,8 @@ def create(
             db.flush()
     except Exception:
         db.rollback()
-        if snapshot_key is not None:
-            storage.delete(snapshot_key)
+        for key in stored:
+            storage.delete(key)
         raise
     db.refresh(arena_challenge)
     return arena_challenge
@@ -202,13 +214,14 @@ def delete(
     Args:
         db: The session; committed here, or rolled back on refusal.
         arena_challenge: The Arena Challenge to delete.
-        storage: Gives the object storage its imported skill's snapshot is
-            in, if it has one; the snapshot is removed once the row is gone.
+        storage: Gives the object storage its skill's files are in, if it
+            has a skill; they are removed once the row is gone.
 
     Raises:
         HasBattles: A Battle (or anything else) still references it.
     """
-    snapshot_key = (arena_challenge.skill_source or {}).get("snapshot_key")
+    skill = arena_challenge.skill_source or {}
+    stored = [key for key in (skill.get("snapshot_key"), skill.get("upload_key")) if key]
     db.delete(arena_challenge)
     try:
         db.commit()
@@ -219,8 +232,9 @@ def delete(
         ):
             raise HasBattles() from exc
         raise
-    if snapshot_key and storage is not None:
-        storage().delete(snapshot_key)
+    if storage is not None:
+        for key in stored:
+            storage().delete(key)
 
 
 def try_prompt(gateway: ModelGateway, model_id: str, prompt: str, text: str) -> Completion:

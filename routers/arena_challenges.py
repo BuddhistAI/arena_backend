@@ -217,8 +217,8 @@ def create_arena_challenge_from_skill(
     sandbox: Callable[[], Sandbox] = Depends(get_sandbox_lazily),
 ):
     """As creating one with a written prompt, but the prompt the skill makes
-    becomes the Arena Prompt, and a snapshot of the skill's files is stored
-    privately. ``scripts_enabled`` lets the models of its Battles run the
+    becomes the Arena Prompt, and the zip is stored privately as it is, with
+    a snapshot of the files used. ``scripts_enabled`` lets the models of its Battles run the
     skill's scripts; that is fixed as well."""
     if fields.scripts_enabled:
         try:

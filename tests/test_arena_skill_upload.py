@@ -1,8 +1,8 @@
 """Arena Challenges from an uploaded skill: instead of writing the Arena
 Prompt, an admin uploads a skill as a zip. The preview shows the prompt it
 makes (SKILL.md, then its reference files) and what happens to each file, and
-stores nothing. Creating takes the same zip again and stores a snapshot of
-the imported files privately.
+stores nothing. Creating takes the same zip again and stores it privately as
+it is, next to a snapshot of the imported files.
 
 OpenRouter is the in-memory ``model_gateway``, S3 the in-memory ``storage``.
 """
@@ -10,6 +10,7 @@ OpenRouter is the in-memory ``model_gateway``, S3 the in-memory ``storage``.
 import hashlib
 import io
 import json
+import re
 import stat
 import zipfile
 
@@ -269,17 +270,40 @@ def test_admin_creates_an_arena_challenge_from_a_skill(client, admin_headers, op
     assert created["skill"]["sha256"] == hashlib.sha256(zipped(SKILL)).hexdigest()
     assert created["skill"]["name"] == "tibetan-translator"
     assert created["skill"]["url"] is None and created["skill"]["commit_sha"] is None
-    assert "snapshot_key" not in created["skill"]
+    assert not {"snapshot_key", "upload_key", "data"} & set(created["skill"])
     assert listed(client)[created["id"]] == created
+
+
+def stored_files(storage, arena_challenge_id):
+    """The stored snapshot's key, and the stored upload's."""
+    snapshot = f"evalai/private/arena/skills/{arena_challenge_id}.zip"
+    assert snapshot in storage.objects
+    [upload] = set(storage.objects) - {snapshot}
+    return snapshot, upload
 
 
 def test_creating_stores_a_private_snapshot_of_every_imported_file(client, admin_headers, openrouter, storage):
     created = create_from(client, admin_headers, zipped(SKILL, folder="translator/")).json()
 
-    assert list(storage.objects) == [f"evalai/private/arena/skills/{created['id']}.zip"]
-    with zipfile.ZipFile(io.BytesIO(storage.get(*storage.objects))) as archive:
+    snapshot, _ = stored_files(storage, created["id"])
+    with zipfile.ZipFile(io.BytesIO(storage.get(snapshot))) as archive:
         assert sorted(archive.namelist()) == list(IMPORTED)
         assert archive.read("scripts/segment.py") == b"print('segments')\n"
+
+
+@pytest.mark.parametrize("challenge_type", ["translation", "question_answer"])
+def test_creating_stores_the_zip_as_it_was_uploaded(client, admin_headers, openrouter, storage, challenge_type):
+    data = zipped(SKILL, folder="translator/")
+
+    response = create_from(client, admin_headers, data, type=challenge_type)
+
+    assert response.status_code == 201, response.text
+    created = response.json()
+    _, upload = stored_files(storage, created["id"])
+    assert re.fullmatch(rf"evalai/private/arena/challenges/{created['id']}/[0-9a-f]{{32}}/skill\.zip", upload)
+    assert storage.get(upload) == data
+    assert storage.content_types[upload] == "application/zip"
+    assert created["type"] == challenge_type
 
 
 def test_a_written_prompt_has_no_skill(client, admin_headers, openrouter, storage):
@@ -327,8 +351,24 @@ def test_a_refused_create_leaves_no_snapshot(client, admin_headers, model_gatewa
     assert storage.objects == {}
 
 
-def test_deleting_an_arena_challenge_removes_its_snapshot(client, admin_headers, openrouter, storage):
+def test_a_failed_upload_leaves_nothing_stored(client, admin_headers, openrouter, storage, monkeypatch):
+    put = storage.put
+
+    def failing(key, *args, **kwargs):
+        if key.endswith("/skill.zip"):
+            raise RuntimeError("S3 is down")
+        put(key, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "put", failing)
+    with pytest.raises(RuntimeError, match="S3 is down"):
+        create_from(client, admin_headers)
+
+    assert storage.objects == {} and listed(client) == {}
+
+
+def test_deleting_an_arena_challenge_removes_its_files(client, admin_headers, openrouter, storage):
     created = create_from(client, admin_headers).json()
+    assert len(storage.objects) == 2
 
     assert client.delete(f"/arena/challenges/{created['id']}", headers=admin_headers).status_code == 204
     assert storage.objects == {}
