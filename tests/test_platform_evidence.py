@@ -53,3 +53,13 @@ def test_rate_limit_uses_account_bucket(monkeypatch):
         platform_evidence.limit_reads("test-a")
     assert exc.value.status_code == 429
     platform_evidence.limit_reads("test-b")
+
+
+def test_structured_examples_are_searchable_only_within_the_allowed_sample(monkeypatch):
+    from types import SimpleNamespace
+    study = SimpleNamespace(methods=["script"], benchmark_dataset_version=1)
+    cases = [{"id": str(i), "input": {"domain": f"བོད {i}", "audio_len": i}} for i in range(4)]
+    monkeypatch.setattr(platform_evidence.evaluations, "dataset", lambda *_: SimpleNamespace(cases=cases))
+    result = platform_evidence.read(None, study, "script", q="བོད 2", sample_access=True)
+    assert [item["id"] for item in result["items"]] == ["2"]
+    assert platform_evidence.read(None, study, "script", q="བོད 3", sample_access=True)["total"] == 0
