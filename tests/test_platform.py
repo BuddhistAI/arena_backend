@@ -89,6 +89,15 @@ def test_task_options_follow_visible_evaluations(client, user_headers, provider)
     ]
 
 
+def test_language_options_are_the_one_list_every_picker_offers(client):
+    languages = client.get("/platform/options").json()["languages"]
+    labels = {language["code"]: language["label"] for language in languages}
+    assert len(labels) == len(languages)
+    # Buddhist source languages, and those only the Arena Challenge form used to list.
+    assert labels["pi"] == "Pāli" and labels["sa"] == "Sanskrit"
+    assert {"ar", "nl", "sv", "no", "da", "fi", "pl", "tr"} <= labels.keys()
+
+
 def test_regular_contributor_can_publish_operational_evaluation_but_draft_is_private(client, user_headers, provider, db):
     evaluation = draft(client, user_headers)
     assert evaluation["status"] == "draft"
