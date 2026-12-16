@@ -185,10 +185,20 @@ class AiComparison(Base):
 
 
 class ResourceSuggestion(Base):
+    """Every Resources entry: the curated directory and community suggestions.
+
+    ``source`` is empty for a community suggestion. ``accepted`` entries are
+    public; ``archived`` ones were public and can be restored. ``slug`` is the
+    readable public id of the initial entries; the others use ``id``.
+    """
     __tablename__ = "platform_resource_suggestion"
-    __table_args__ = (CheckConstraint("status IN ('pending','accepted','rejected')", name="ck_platform_resource_status"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('pending','accepted','rejected','archived')", name="ck_platform_resource_status"),
+        UniqueConstraint("slug", name="uq_platform_resource_slug"),
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(String, ForeignKey("user.id"), nullable=False)
+    slug = Column(String(120), nullable=True)
+    user_id = Column(String, ForeignKey("user.id"), nullable=True)
     name = Column(String(180), nullable=False)
     url = Column(Text, nullable=True)
     category = Column(String(32), nullable=False)
@@ -198,11 +208,15 @@ class ResourceSuggestion(Base):
     contact = Column(String(320), nullable=True)
     license = Column(String(200), nullable=True)
     workflow = Column(JSON, nullable=True)
+    links = Column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+    source = Column(String(120), nullable=True)
     status = Column(String(16), nullable=False, default="pending")
     review_note = Column(Text, nullable=True)
     reviewed_by = Column(String, ForeignKey("user.id"), nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=now)
+    updated_by = Column(String, ForeignKey("user.id"), nullable=True)
+    updated_at = Column(DateTime, nullable=True)
 
 
 class FundingPledge(Base):

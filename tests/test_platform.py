@@ -513,7 +513,7 @@ def test_accepted_script_cases_create_a_new_benchmark_without_changing_original(
     assert again["id"] == new["id"]
 
 
-def test_resources_are_searchable_and_suggestions_require_review(client, user_headers, admin_headers):
+def test_resources_are_searchable_and_suggestions_require_review(client, user_headers, admin_headers, initial_resources):
     assert client.get("/platform/resources").json()["total"] >= 26
     guides = client.get("/platform/resources?category=guides&q=GEPA").json()
     assert guides["total"] == 2

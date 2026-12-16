@@ -1,12 +1,12 @@
 """Starter workflows remain usable, explicit templates rather than ranked evidence."""
 from schemas.platform import ResourceCreate, WorkflowSetup
-from service.platform_community import CURATED
+from service.resource_seed import INITIAL
 
 
 def test_seeded_workflows_have_complete_schema_and_no_model_or_evaluation_claims():
-    identifiers = [row["id"] for row in CURATED]
+    identifiers = [row["id"] for row in INITIAL]
     assert len(identifiers) == len(set(identifiers))
-    starters = [row for row in CURATED if row.get("source") == "BuddhistAI starter template"]
+    starters = [row for row in INITIAL if row.get("source") == "BuddhistAI starter template"]
     assert {row["workflow"]["task"] for row in starters} == {"translation", "question_answer"}
     assert len(starters) == 2
     for row in starters:
@@ -20,7 +20,7 @@ def test_seeded_workflows_have_complete_schema_and_no_model_or_evaluation_claims
         assert "review" in " ".join(workflow.steps).lower()
 
 
-def test_public_catalog_keeps_starter_steps_and_source_without_inference(client, model_gateway):
+def test_public_catalog_keeps_starter_steps_and_source_without_inference(client, model_gateway, initial_resources):
     response = client.get("/platform/resources?category=workflows")
     assert response.status_code == 200
     starters = [item for item in response.json()["items"] if item.get("source") == "BuddhistAI starter template"]

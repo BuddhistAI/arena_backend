@@ -304,6 +304,15 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
 
 
 @pytest.fixture
+def initial_resources(db):
+    """The Resources entries every installation starts with."""
+    from service.resource_seed import seed
+
+    seed(db.connection())
+    db.commit()
+
+
+@pytest.fixture
 def make_user(db):
     """Create a user with the given role and return it."""
     from models.user import User
