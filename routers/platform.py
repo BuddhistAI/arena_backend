@@ -31,8 +31,10 @@ from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
 from routers.funding import router as funding_router
+from routers.private_comparisons import router as private_router
 router = APIRouter(prefix="/platform", tags=["platform"])
 router.include_router(funding_router)
+router.include_router(private_router)
 DB = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]

@@ -16,3 +16,4 @@ from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribu
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "Rating"]
 from .configuration import Configuration, PackageVersion
 from .funding import Policy, Account, Credential, Allocation, Charge
+from .private_comparison import PersonalAI, PrivateComparison
