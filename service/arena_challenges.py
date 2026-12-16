@@ -104,6 +104,12 @@ def create(
     starting_models = arena_model_pool.offered_by_id(
         gateway, [card["model_id"] for card in cards] if cards else fields.model_ids, needs_tools=scripts_enabled
     )
+    if cards:
+        from service.configurations import SCRIPTS
+        without_tools = [card["model_id"] for card in cards
+                         if card["harness"] == SCRIPTS and not starting_models[card["model_id"]].supports_tools]
+        if without_tools:
+            raise arena_model_pool.ModelsWithoutTools(list(dict.fromkeys(without_tools)))
     arena_challenge = ArenaChallenge(
         id=uuid.uuid4(),
         name=fields.name,

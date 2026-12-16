@@ -12,13 +12,17 @@ until it writes its answer:
 - a script that crashes or times out is the model's to deal with: it gets
   the exit code and the error output. A sandbox that cannot run scripts at
   all raises ``SandboxError``, which fails the Battle, so an outage never
-  costs a model a Vote.
+  costs a model a Vote;
+- where the answer is paid from a budget, all its calls together read at most
+  ``INPUT_CALLS`` times what one call may (``InputBudget``), so its cost stays
+  under what was reserved for it. Long outputs are cut to fit, and the model
+  is told to answer while there is still room for it.
 """
 
 import json
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ports.model_gateway import (
@@ -39,9 +43,30 @@ from ports.sandbox import MAX_INPUT_CHARACTERS, Sandbox, can_run, well_formed
 RUN_SCRIPT = "run_script"
 MAX_CALLS = 5
 """How many tool calls each side of a Battle may make."""
+INPUT_CALLS = 2
+"""The input tokens all model calls of one funded answer may read together, as
+a multiple of what one call may. Most calls are far below that limit."""
+FRAMING_BYTES = 1024
+"""Allowed for what the provider adds around the messages of one call."""
 TIME_LIMIT_SECONDS = 360
 """No new model call starts this long after a side began, so that it ends
 before the stuck-Battle sweep would fail its Battle."""
+
+
+@dataclass(frozen=True)
+class InputBudget:
+    """The input tokens one funded answer may use. Text is counted before a
+    call as one token per byte, which no tokenizer exceeds."""
+
+    per_call: int
+
+    def left(self, used: List[Usage]) -> int:
+        """What the next call may read."""
+        return min(self.per_call, INPUT_CALLS * self.per_call - sum(usage.prompt_tokens for usage in used))
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 def runnable_scripts(paths) -> List[str]:
@@ -60,6 +85,7 @@ def answer(
     cancel: threading.Event,
     runs: List[Dict[str, Any]],
     now: Callable[[], float] = time.monotonic,
+    budget: Optional[InputBudget] = None,
 ) -> Completion:
     """``model_id``'s answer, after the script runs it asked for.
 
@@ -70,6 +96,7 @@ def answer(
             even when this raises. Each has the ``script`` and ``input``,
             and either what came out (``ScriptRun``) or why it was
             ``refused``.
+        budget: What a funded answer may read, or None without a limit.
 
     Returns:
         The output of the last turn, and the usage of all of them together.
@@ -78,8 +105,8 @@ def answer(
         SandboxError: The sandbox could not run a script.
         ModelGatewayNoVisibleAnswer: The answer is empty; it carries the
             usage of all turns together.
-        ModelGatewayError: A model call failed, or the model went on calling
-            scripts when told to answer.
+        ModelGatewayError: A model call failed, the model went on calling
+            scripts when told to answer, or the answer is over ``budget``.
     """
     scripts = runnable_scripts(files)
     tools = (_tool(scripts),)
@@ -88,11 +115,21 @@ def answer(
         {"role": "user", "content": user},
     ]
     used: List[Usage] = []
+    framing = FRAMING_BYTES + _size([tools[0].name, tools[0].description, tools[0].parameters])
     deadline = now() + TIME_LIMIT_SECONDS
     while True:
         if now() >= deadline:
             raise ModelGatewayTimeout(f"{model_id} was still running scripts after {TIME_LIMIT_SECONDS} seconds")
         may_call = len(runs) < MAX_CALLS
+        if budget is not None:
+            size = _size(messages) + framing
+            left = budget.left(used)
+            if size > left:
+                raise ModelGatewayError(f"{model_id} reached the input limit of a funded answer")
+            # Only with room for one more call that reads all this again, what
+            # the model writes now (up to 4 bytes per token) and some output.
+            after = min(budget.per_call, INPUT_CALLS * budget.per_call - sum(u.prompt_tokens for u in used) - size)
+            may_call = may_call and size + 4 * settings.max_tokens + 8192 <= after
         try:
             turn = gateway.complete_turn(
                 model_id, messages, settings, tools, may_call_tools=may_call, cancel=cancel
@@ -104,12 +141,16 @@ def answer(
         if not turn.tool_calls:
             return Completion(turn.output, _total(used))
         if not may_call:
-            raise ModelGatewayError(f"{model_id} went on calling scripts after its {MAX_CALLS} calls")
+            raise ModelGatewayError(f"{model_id} went on calling scripts when it had to answer")
         messages.append(turn.message)
-        for call in turn.tool_calls:
+        for index, call in enumerate(turn.tool_calls):
             if cancel.is_set():
                 raise ModelGatewayCancelled(f"{model_id}: cancelled before running a script")
-            messages.append(tool_result(call, _run(sandbox, files, scripts, call, runs)))
+            result = _run(sandbox, files, scripts, call, runs)
+            if budget is not None:
+                room = budget.left(used) - _size(messages) - framing
+                result = _cut(result, room // (len(turn.tool_calls) - index) - _size(tool_result(call, "")))
+            messages.append(tool_result(call, result))
 
 
 def _tool(scripts: List[str]) -> Tool:
@@ -155,6 +196,19 @@ def _run(
     elif result.truncated:
         shown["note"] = "The output was too long and was cut."
     return json.dumps(shown, ensure_ascii=False)
+
+
+def _cut(result: str, room: int) -> str:
+    """``result``, as ``_run`` gives it, with its output cut to ``room`` bytes."""
+    if _size(result) <= room:
+        return result
+    shown = json.loads(result)
+    shown["note"] = "The output was too long and was cut."
+    while _size(result) > room and (shown.get("stdout") or shown.get("stderr")):
+        for stream in ("stdout", "stderr"):
+            shown[stream] = shown[stream][: len(shown[stream]) // 2]
+        result = json.dumps(shown, ensure_ascii=False)
+    return result
 
 
 def _arguments(call: ToolCall, scripts: List[str]) -> Tuple[str, str, Optional[str]]:

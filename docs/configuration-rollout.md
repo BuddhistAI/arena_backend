@@ -27,6 +27,14 @@ Use one SKILL.md at the root or in a single enclosing ZIP folder. ZIPs are limit
 
 Direct v1 uses the configured model gateway. The common task is the system message. A baseline receives the original input. A package adds a JSON user envelope with untrusted resources and input. SKILL.md follows frontmatter removal, then lexically ordered .md, .txt, .csv, .json, .jsonl, .yaml and .yml files with path headings. This includes memory, glossaries, instructions, examples and references. Scripts (.py, .js, .ts, .sh) stay in the snapshot and never run in direct mode. Admission uses a conservative UTF-8 byte estimate plus 9,000 for input/framing and the requested output, bounded by the provider context (32,768 fallback, 131,072 ceiling). Providers can still reject individual requests. The battle records the effective settings, policy, participant IDs, package hashes, usage, latency and status.
 
+## Skills with scripts
+
+`scripts-v1` sends the same messages as direct v1 and gives the model one tool, `run_script`, for the .py, .sh and .js files of its own package. Each side of a battle has only its own package, so two versions, or a version and the raw model, can be compared. Scripts run in the [Arena script runner](https://github.com/BuddhistAI/arena-script-runner) (`CLOUDFLARE_RUNNER_URL`, `CLOUDFLARE_RUNNER_TOKEN`), never on this server: text on stdin, no arguments, internet or extra packages, 10 seconds per run, 5 runs per answer. GET `/platform/harnesses` lists it only for admins, and only where the runner is configured. Saving or publishing a configuration that uses it needs an admin, a script that can run and, when publishing, a model that supports tools.
+
+An answer can take six model calls. Funded battles reserve twice the input limit and six times the output limit for that side, and the worker keeps all its calls within this (`script_tool.InputBudget`): it cuts long script output and makes the model answer while there is still room. Actual usage of all calls is settled. A script that fails is reported to the model. A runner that fails makes a failed battle, whose charge follows the usual rules for uncertain usage.
+
+Battles record each run in `script_runs`. Only admins can read them, because they would tell voters which side has the skill. After the vote, `configuration.script_calls` says how many times that side called a script. Generated predictions (script scoring) stay text only.
+
 ## Native workers
 
 Native modes default off. The platform lists available versions at GET `/platform/harnesses`. Never mount a Docker socket on the API host. Provision the optional broker on a dedicated Linux worker with cgroup CPU, memory and PID enforcement, Docker and the Python backend dependencies. Set a bounded request body at the TLS proxy, restrict ingress to the arena, limit concurrency and restrict outbound traffic to OpenRouter. Start `uvicorn deploy.harness.runner:app` behind that proxy.

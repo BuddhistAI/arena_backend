@@ -211,6 +211,15 @@ def get_sandbox() -> Sandbox:
     return CloudflareSandbox.from_env()
 
 
+def sandbox_configured() -> bool:
+    """Whether there is a script runner to run scripts in. Does not call it."""
+    try:
+        CloudflareSandbox.from_env()
+    except SandboxNotConfigured:
+        return False
+    return True
+
+
 def get_sandbox_lazily() -> Callable[[], Sandbox]:
     """FastAPI dependency for routes that need the sandbox only sometimes:
     it returns ``get_sandbox`` uncalled."""

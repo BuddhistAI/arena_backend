@@ -96,6 +96,11 @@ class PinnedGateway:
             raise ModelGatewayError("Model was not reserved.")
         return self.clients[model_id].complete(model_id, *args, **kwargs)
 
+    def complete_turn(self, model_id, *args, **kwargs):
+        if model_id not in self.clients:
+            raise ModelGatewayError("Model was not reserved.")
+        return self.clients[model_id].complete_turn(model_id, *args, **kwargs)
+
 
 def resolve(db, scope, version, owner):
     from service import funding

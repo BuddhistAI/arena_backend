@@ -283,7 +283,8 @@ class BattleWorker:
         try:
             started = time.monotonic()
             info = request.execution.get(side, {})
-            if info and info["harness"] != configurations.DIRECT:
+            own_scripts = info.get("harness") == configurations.SCRIPTS
+            if info and not own_scripts and info["harness"] != configurations.DIRECT:
                 from service.native_harness import run
                 completion = run(info, request.files[side], request.prompt + request.instructions.get(side, ""), request.input_text, request.settings[side], cancel)
             elif scripts is None:
@@ -291,13 +292,27 @@ class BattleWorker:
                 message = configurations.user_message(request.files.get(side), request.input_text)
                 if request.gateway and len(system.encode()) + len(message.encode()) + 1024 > funding.INPUT_LIMIT:
                     raise ModelGatewayError("Funded context limit exceeded.")
-                completion = (request.gateway or self.gateway).complete(
-                    model_id,
-                    system=system,
-                    user=message,
-                    settings=request.settings[side],
-                    cancel=cancel,
-                )
+                if own_scripts:
+                    completion = script_tool.answer(
+                        request.gateway or self.gateway,
+                        self.sandbox(),
+                        request.files[side],
+                        model_id,
+                        system=system,
+                        user=message,
+                        settings=request.settings[side],
+                        cancel=cancel,
+                        runs=runs,
+                        budget=script_tool.InputBudget(funding.INPUT_LIMIT) if request.gateway else None,
+                    )
+                else:
+                    completion = (request.gateway or self.gateway).complete(
+                        model_id,
+                        system=system,
+                        user=message,
+                        settings=request.settings[side],
+                        cancel=cancel,
+                    )
             else:
                 completion = script_tool.answer(
                     self.gateway,
@@ -332,11 +347,14 @@ class BattleWorker:
             return False
         if battle.execution:
             battle.execution = {side: dict(battle.execution[side], latency_ms=outcome.latency_ms,
+                **({"script_calls": len(outcome.script_runs)} if battle.execution[side]["harness"] == configurations.SCRIPTS else {}),
                 status="failed" if outcome.error else "completed") for side, outcome in sides.items()}
         for side, outcome in sides.items():
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage)
-        if request.snapshot_key is not None:
+        if request.snapshot_key is not None or any(
+            info["harness"] == configurations.SCRIPTS for info in request.execution.values()
+        ):
             battle.script_runs = {side: outcome.script_runs for side, outcome in sides.items()}
         failed = [side for side in SIDES if sides[side].error]
         # A side cancelled because the other failed is not the reason.

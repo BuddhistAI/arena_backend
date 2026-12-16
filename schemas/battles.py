@@ -152,7 +152,8 @@ class BattleRead(BaseModel):
     script_runs_a: Optional[List[ScriptRunRead]] = Field(
         None,
         description="The scripts Model A ran, in order, once the outputs are there; null where models may "
-        "not run the skill's scripts",
+        "not run the skill's scripts. Where each side has its own skill, only admins get them: they would "
+        "tell the two apart",
     )
     script_runs_b: Optional[List[ScriptRunRead]] = Field(None, description="The same for Model B")
     output_translation: Optional[OutputTranslation] = Field(
@@ -193,7 +194,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
     if viewer.role != ADMIN_ROLE:
         return starter_read(battle)
     return BattleAdminRead(
-        **_fields(battle, show_models=True, show_outputs=True),
+        **_fields(battle, show_models=True, show_outputs=True, show_scripts=True),
         user_id=battle.user_id,
         evaluator_name=display_name(battle.user),
         error_message=battle.error_message,
@@ -222,11 +223,12 @@ def starter_read(battle: Battle) -> BattleRead:
             battle,
             show_models=battle.status is BattleStatus.VOTED,
             show_outputs=battle.status in _SHOWS_OUTPUTS,
+            show_scripts=battle.status in _SHOWS_OUTPUTS and not battle.execution,
         )
     )
 
 
-def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
+def _fields(battle: Battle, *, show_models: bool, show_outputs: bool, show_scripts: bool) -> dict:
     return dict(
         id=battle.id,
         arena_challenge_id=battle.arena_challenge_id,
@@ -237,8 +239,8 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool) -> dict:
         status=battle.status,
         output_a=battle.output_a if show_outputs else None,
         output_b=battle.output_b if show_outputs else None,
-        script_runs_a=(battle.script_runs or {}).get("a") if show_outputs else None,
-        script_runs_b=(battle.script_runs or {}).get("b") if show_outputs else None,
+        script_runs_a=(battle.script_runs or {}).get("a") if show_scripts else None,
+        script_runs_b=(battle.script_runs or {}).get("b") if show_scripts else None,
         output_translation=_output_translation(battle) if show_outputs else None,
         output_a_translated=battle.output_a_translated if show_outputs else None,
         output_b_translated=battle.output_b_translated if show_outputs else None,

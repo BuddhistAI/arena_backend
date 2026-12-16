@@ -195,6 +195,9 @@ def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now,
     try:
         gateway = provider_catalogue(db, user, gateway_factory()) if set(row.methods) & {"human", "ai"} else None
         row = evaluations.publish(db, row, user, clock(), gateway, source, storage_factory)
+    except arena_model_pool.ModelsWithoutTools as exc:
+        raise HTTPException(422, "These models cannot run a skill’s scripts: " + ", ".join(exc.model_ids)
+                            + ". Choose models that support tools.") from None
     except (arena_model_pool.ModelNotOffered, ModelGatewayError) as exc:
         raise _provider_error(exc) from None
     except SKILL_ERRORS as exc:
@@ -518,9 +521,9 @@ def delete_package(identifier: str, db: DB, user: Actor, storage: ObjectStorage 
 
 
 @router.get("/harnesses")
-def available_harnesses(_user: Actor):
-    from service.native_harness import supported
-    return ["direct-v1", *supported()]
+def available_harnesses(user: Actor):
+    from service.configurations import available
+    return available(user)
 
 
 from service import predictions
