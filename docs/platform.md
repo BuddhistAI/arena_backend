@@ -431,9 +431,23 @@ dependency pin. The repository Dockerfile/CI pass the same build-constraint file
 
 ## Resources and support
 
-Resources include curated projects, tools, datasets and guides. Authenticated
+Resources include curated projects, tools, datasets and guides. Every entry,
+curated or suggested, is a row in `platform_resource_suggestion`. Authenticated
 suggestions are pending until administrator review; accepted records appear in
-the public directory. Support pledges are stored intentions, not payments or
+the public directory. Administrators manage entries on the Resources page:
+
+| Route | Effect |
+| --- | --- |
+| `GET /platform/resources/manage` | Listed and archived entries, with who last changed them |
+| `POST /platform/resources` | Publish an entry without review |
+| `PUT /platform/resources/{id}` | Replace an entry's content, or fix a pending suggestion |
+| `PATCH /platform/resources/{id}` | Set `status` to `archived` or back to `accepted` |
+
+Migration `c2d7e9f4a1b6` (or the empty-database bootstrap) imports the starting
+entries once from `service/data/initial_resources.json`. Later changes to that
+file do not reach existing installations. Their readable ids are kept in `slug`.
+
+Support pledges are stored intentions, not payments or
 credits. Only an administrator can set a timestamped verified funding snapshot;
 after its reset time, remaining/spent figures return to unknown until rechecked.
 The legacy diagnostic `/file-upload` route is administrator-only. Participant

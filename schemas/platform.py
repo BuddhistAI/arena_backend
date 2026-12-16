@@ -190,6 +190,25 @@ class ResourceCreate(Fields):
         return self
 
 
+class ResourceLink(Fields):
+    label: Tag
+    url: str = Field(..., max_length=2000)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value):
+        return safe_url(value)
+
+
+class ResourceWrite(ResourceCreate):
+    """An admin's whole entry. Leaving ``links`` out of an edit keeps them."""
+    links: Optional[list[ResourceLink]] = Field(None, max_length=10)
+
+
+class ResourceStatus(Fields):
+    status: Literal["accepted", "archived"]
+
+
 class PledgeCreate(Fields):
     amount_usd: Decimal = Field(..., gt=0, le=1000000, max_digits=12, decimal_places=2)
     frequency: Literal["once", "monthly"]

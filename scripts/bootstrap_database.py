@@ -16,11 +16,13 @@ def bootstrap(engine, config):
     from sqlalchemy import inspect
     import models  # noqa: F401: registers every table in Base.metadata
     from database import Base
+    from service.resource_seed import seed
 
     with engine.begin() as connection:
         if inspect(connection).get_table_names():
             raise ValueError("The database is not empty. Use alembic upgrade head; no tables or migration records were changed.")
         Base.metadata.create_all(connection)
+        seed(connection)
         prior = config.attributes.get("connection")
         config.attributes["connection"] = connection
         try:
@@ -43,7 +45,7 @@ def main():
         bootstrap(engine, Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")))
     except ValueError as error:
         parser.exit(2, f"{error}\n")
-    print("Initialized the empty database at the current schema. No users, evaluations or inference calls were created.")
+    print("Initialized the empty database at the current schema. It lists the initial Resources entries. No users, evaluations or inference calls were created.")
 
 
 if __name__ == "__main__":

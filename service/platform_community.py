@@ -1,16 +1,14 @@
-"""Curated resources, moderated suggestions and clearly separated funding intent."""
-import json
+"""The resource directory, moderated suggestions and clearly separated funding intent."""
 import os
-from pathlib import Path
+import uuid
 from fastapi import HTTPException
 from sqlalchemy import func
 
 from models.platform import ResourceSuggestion, FundingPledge, FundingSnapshot, AiRun
-from models.user import ADMIN_ROLE
+from models.user import User
 from schemas.platform import safe_url
 from service.platform_catalogue import fold, LANGUAGES
-
-CURATED = json.loads((Path(__file__).parent / "data" / "resources.json").read_text())
+from service.resource_seed import CURATED_SOURCE
 
 
 def _public_evidence(db, identifier):
@@ -28,9 +26,22 @@ def _public_evidence(db, identifier):
             "has_results": description["top_performing"] is not None, "relationship": "author_supplied_link"}
 
 
+def lookup(db, identifier):
+    """The entry with this public id: a slug or a UUID."""
+    row = db.query(ResourceSuggestion).filter(ResourceSuggestion.slug == identifier).first()
+    if row is None:
+        try:
+            row = db.get(ResourceSuggestion, uuid.UUID(identifier))
+        except ValueError:
+            pass
+    if row is None:
+        raise HTTPException(404, "Resource not found.")
+    return row
+
+
 def resource_read(row, *, review=False, db=None):
     item = {name: getattr(row, name) for name in ("name", "url", "category", "description", "languages", "tags", "contact", "license", "status", "created_at")}
-    item.update(id=str(row.id), links=[], source="Community contribution")
+    item.update(id=row.slug or str(row.id), links=row.links or [], source=row.source or "Community contribution")
     workflow = dict(row.workflow) if row.workflow else None
     evidence = _public_evidence(db, workflow.get("evaluation_id")) if db is not None and workflow else None
     if workflow and not review and evidence is None:
@@ -41,9 +52,14 @@ def resource_read(row, *, review=False, db=None):
     return item
 
 
+def _directory(db, *statuses):
+    """Curated entries, then community ones, each by name."""
+    rows = db.query(ResourceSuggestion).filter(ResourceSuggestion.status.in_(statuses)).all()
+    return sorted(rows, key=lambda row: (row.source is None, fold(row.name), str(row.id)))
+
+
 def resources(db, category=None, q=None, language=None, tag=None):
-    items = [dict(row, source=row.get("source", "Curated directory"), workflow=row.get("workflow"), evidence=None) for row in CURATED]
-    items.extend(resource_read(row, db=db) for row in db.query(ResourceSuggestion).filter(ResourceSuggestion.status == "accepted").order_by(ResourceSuggestion.name))
+    items = [resource_read(row, db=db) for row in _directory(db, "accepted")]
     terms = fold(q).split()
     language_aliases = {fold(item["label"]): fold(item["code"]) for item in LANGUAGES}
     def language_key(value):
@@ -84,6 +100,68 @@ def review_resource(db, row, review, admin, now):
     row.status, row.review_note, row.reviewed_by, row.reviewed_at = review.decision, review.note, admin.id, now
     db.commit()
     return resource_read(row, review=True, db=db)
+
+
+def _managed_read(row, names, db):
+    return {**resource_read(row, review=True, db=db), "updated_at": row.updated_at, "updated_by": names.get(row.updated_by)}
+
+
+def _editor_names(db, rows):
+    users = db.query(User).filter(User.id.in_({row.updated_by for row in rows if row.updated_by})).all()
+    return {user.id: " ".join(filter(None, (user.first_name, user.last_name))) or user.username for user in users}
+
+
+def _saved(db, row, admin, now):
+    row.updated_by, row.updated_at = admin.id, now
+    db.commit()
+    return _managed_read(row, _editor_names(db, [row]), db)
+
+
+def managed(db):
+    rows = _directory(db, "accepted", "archived")
+    names = _editor_names(db, rows)
+    return {"items": [_managed_read(row, names, db) for row in rows], "total": len(rows)}
+
+
+def _require_public_evidence(db, workflow):
+    if workflow and workflow.get("evaluation_id") and _public_evidence(db, workflow["evaluation_id"]) is None:
+        raise HTTPException(422, "The linked evaluation must have public results. Remove the evaluation link or make its results public.")
+
+
+def publish(db, body, admin, now):
+    """An admin's own entry: listed at once, without review."""
+    values = body.model_dump()
+    _require_public_evidence(db, values["workflow"])
+    values["links"] = values["links"] or []
+    row = ResourceSuggestion(**values, user_id=admin.id, source=CURATED_SOURCE, status="accepted", created_at=now)
+    db.add(row)
+    return _saved(db, row, admin, now)
+
+
+def edit(db, row, body, admin, now):
+    """Replace an entry's content; its id, source and status stay."""
+    db.refresh(row, with_for_update=True)
+    if row.status == "rejected":
+        raise HTTPException(409, "This suggestion was declined and can no longer be edited.")
+    values = body.model_dump()
+    # An unchanged link may have become private since; it is hidden from the
+    # public entry, and must not stop an admin from fixing something else.
+    if (values["workflow"] or {}).get("evaluation_id") != (row.workflow or {}).get("evaluation_id"):
+        _require_public_evidence(db, values["workflow"])
+    if values["links"] is None:
+        del values["links"]
+    for name, value in values.items():
+        setattr(row, name, value)
+    return _saved(db, row, admin, now)
+
+
+def set_status(db, row, status, admin, now):
+    """Archive a listed entry, or restore an archived one."""
+    db.refresh(row, with_for_update=True)
+    if row.status not in ("accepted", "archived"):
+        raise HTTPException(409, "Only a listed resource can be archived or restored. Review this suggestion first.")
+    row.status = status
+    return _saved(db, row, admin, now)
 
 
 def support(db, now):

@@ -23,7 +23,7 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, Review
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import platform_evidence as evidence
@@ -413,9 +413,30 @@ def resources(db: DB, category: Optional[str] = None, q: Optional[str] = Query(N
     return community.resources(db, category, q, language, tag)
 
 
+@router.post("/resources", status_code=201)
+def publish_resource(body: ResourceWrite, db: DB, admin: Admin, clock: Now):
+    return community.publish(db, body, admin, clock())
+
+
+@router.get("/resources/manage")
+def managed_resources(db: DB, admin: Admin):
+    """Listed and archived entries with who last changed them, for admins."""
+    return community.managed(db)
+
+
+@router.put("/resources/{resource_id}")
+def edit_resource(resource_id: str, body: ResourceWrite, db: DB, admin: Admin, clock: Now):
+    return community.edit(db, community.lookup(db, resource_id), body, admin, clock())
+
+
+@router.patch("/resources/{resource_id}")
+def set_resource_status(resource_id: str, body: ResourceStatus, db: DB, admin: Admin, clock: Now):
+    return community.set_status(db, community.lookup(db, resource_id), body.status, admin, clock())
+
+
 @router.get("/resources/suggestions")
 def suggestions(db: DB, user: Actor, mine: bool = True):
-    query = db.query(ResourceSuggestion)
+    query = db.query(ResourceSuggestion).filter(ResourceSuggestion.source.is_(None))
     if mine or user.role != ADMIN_ROLE:
         query = query.filter(ResourceSuggestion.user_id == user.id)
     return {"items": [community.resource_read(row, review=True, db=db) for row in query.order_by(ResourceSuggestion.created_at.desc()).limit(200)]}
