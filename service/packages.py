@@ -3,13 +3,20 @@
 import hashlib
 import io
 import json
+import logging
 import re
 import uuid
 import zipfile
 from fastapi import HTTPException
-from models.configuration import PackageVersion
+from sqlalchemy import String, cast
+from sqlalchemy.exc import IntegrityError
+from models.configuration import Configuration, PackageVersion
+from models.funding import PredictionJob
+from models.platform import Evaluation
 from ports.object_storage import private_key
 from service import arena_skills as skills
+
+logger = logging.getLogger(__name__)
 
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:AKIA|ASIA)[A-Z0-9]{16}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|(?:api[_-]?key|secret|password|token)\s*[:=]\s*['\"]?[^\s'\"]{6,}",
@@ -24,18 +31,21 @@ def allowed(db, identifier, user):
     return pkg
 
 
-def describe(pkg):
+def describe(pkg, user):
     return {
-        key: getattr(pkg, key)
-        for key in (
-            "id",
-            "name",
-            "shared",
-            "created_at",
-            "digest",
-            "manifest",
-            "provenance",
-        )
+        **{
+            key: getattr(pkg, key)
+            for key in (
+                "id",
+                "name",
+                "shared",
+                "created_at",
+                "digest",
+                "manifest",
+                "provenance",
+            )
+        },
+        "owned": pkg.owner_id == user.id,
     }
 
 
@@ -128,7 +138,54 @@ def create(db, storage, skill, name, shared, user, now):
         db.rollback()
         storage.delete(key)
         raise
-    return describe(pkg)
+    return describe(pkg, user)
+
+
+def in_use(db, pkg, user):
+    """Why a version must stay, or None. Results and running work read it by ID."""
+    # Their own evaluations first, since those are the ones they can change.
+    evaluation = db.query(Evaluation).filter(
+        cast(Evaluation.configurations, String).contains(pkg.id)
+    ).order_by((Evaluation.owner_id == user.id).desc(), Evaluation.created_at).first()
+    if evaluation:
+        if evaluation.owner_id != user.id:
+            return "Another user’s evaluation uses this skill, so it can’t be deleted."
+        if evaluation.status == "draft":
+            return (
+                f"Your draft “{evaluation.name}” uses this skill. "
+                "Choose another skill there and save the draft, then delete this one."
+            )
+        return f"“{evaluation.name}” uses this skill for its results, so it can’t be deleted."
+    # Arena Challenges can also be created without an evaluation.
+    if db.query(Configuration).filter_by(package_id=pkg.id).first():
+        return "An Arena Challenge uses this skill, so it can’t be deleted."
+    if db.query(PredictionJob).filter(
+        PredictionJob.state.in_(["queued", "running"]),
+        cast(PredictionJob.settings, String).contains(pkg.id),
+    ).first():
+        return "Predictions are being generated with this skill. Delete it when they finish."
+    return None
+
+
+def delete(db, storage, identifier, user):
+    pkg = allowed(db, identifier, user)
+    if pkg.owner_id != user.id:
+        raise HTTPException(403, "Only the person who saved this skill can delete it.")
+    if reason := in_use(db, pkg, user):
+        raise HTTPException(409, reason)
+    key = pkg.storage_key
+    try:
+        db.delete(pkg)
+        db.commit()
+    except IntegrityError:
+        # Published with this skill since the check above.
+        db.rollback()
+        raise HTTPException(409, "This skill is now in use, so it can’t be deleted.") from None
+    try:
+        storage.delete(key)
+    except Exception:
+        # The version is gone for everyone; only its unreachable file is left.
+        logger.exception("Deleting the stored file %s of a removed skill failed", key)
 
 
 def snapshot(storage, pkg):

@@ -474,7 +474,7 @@ def update_budget(body: BudgetUpdate, db: DB, admin: Admin, clock: Now):
 def package_versions(db: DB, user: Actor):
     from models.configuration import PackageVersion as Version
     from service import packages
-    return [packages.describe(p) for p in db.query(Version).filter(
+    return [packages.describe(p, user) for p in db.query(Version).filter(
         (Version.owner_id == user.id) | Version.shared).order_by(Version.created_at.desc())]
 
 
@@ -508,6 +508,13 @@ def download_package(identifier: str, db: DB, user: Actor, storage: ObjectStorag
     pkg = packages.allowed(db, identifier, user)
     return Response(packages.snapshot(storage, pkg), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{pkg.id}.zip"', "Cache-Control": "private, no-store"})
+
+
+@router.delete("/packages/{identifier}", status_code=204)
+def delete_package(identifier: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
+    from service import packages
+    packages.delete(db, storage, identifier, user)
+    return Response(status_code=204)
 
 
 @router.get("/harnesses")

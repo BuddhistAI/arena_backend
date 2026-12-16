@@ -346,3 +346,61 @@ def test_alternate_instruction_file(client, user_headers):
     assert response.status_code == 201, response.text
     assert {item["path"] for item in response.json()["manifest"]} == {"SKILL.md", "memory.md"}
     assert upload(client, user_headers, **{"private.md":"reader@example.org"}).status_code == 422
+
+
+def test_delete_unused_version(client, user_headers, admin_headers, storage):
+    first = upload(client, user_headers, shared=True).json()
+    second = upload(client, user_headers, **{"memory.md": "Alternate"}).json()
+    path = f"/platform/packages/{first['id']}"
+    stored = {key for key in storage.objects if first["id"] in key}
+    assert len(stored) == 1
+
+    assert client.delete(path).status_code in (401, 403)
+    # Shared, so an admin sees it, but only its owner may delete it.
+    [seen] = client.get("/platform/packages", headers=admin_headers).json()
+    assert first["owned"] is True and seen["owned"] is False
+    assert client.delete(path, headers=admin_headers).status_code == 403
+    private = f"/platform/packages/{second['id']}"
+    assert client.delete(private, headers=admin_headers).status_code == 404
+
+    assert client.delete(path, headers=user_headers).status_code == 204
+    assert not stored & set(storage.objects)
+    assert [p["id"] for p in client.get("/platform/packages", headers=user_headers).json()] == [second["id"]]
+    assert client.get(private + "/download", headers=user_headers).status_code == 200
+    assert client.delete(path, headers=user_headers).status_code == 404
+
+
+def test_used_version_cannot_be_deleted(client, provider, user_headers, admin_headers):
+    pkg = upload(client, user_headers, shared=True).json()
+    path = f"/platform/packages/{pkg['id']}"
+    cards = [card(), card(pkg["id"])]
+    row = draft(client, user_headers, name="Verse test", methods=["human"], configurations=cards)
+
+    refused = client.delete(path, headers=user_headers)
+    assert refused.status_code == 409 and "Your draft “Verse test”" in refused.json()["detail"]
+    url = f"/platform/evaluations/{row['id']}"
+    other = [card(), card(model=MODELS[1])]
+    assert client.patch(url, headers=user_headers, json={"configurations": other}).status_code == 200
+
+    # Another user's evaluation blocks it too, without revealing its name.
+    theirs = draft(client, admin_headers, name="Secret study", methods=["human"], configurations=cards)
+    refused = client.delete(path, headers=user_headers)
+    assert refused.status_code == 409 and "Secret study" not in refused.text
+    client.patch(f"/platform/evaluations/{theirs['id']}", headers=admin_headers, json={"configurations": other})
+
+    assert client.patch(url, headers=user_headers, json={"configurations": cards}).status_code == 200
+    publish(client, user_headers, row)
+    refused = client.delete(path, headers=user_headers)
+    assert refused.status_code == 409 and "for its results" in refused.json()["detail"]
+    assert client.get(path + "/download", headers=user_headers).status_code == 200
+
+
+def test_delete_succeeds_when_file_removal_fails(client, user_headers, storage, monkeypatch):
+    pkg = upload(client, user_headers).json()
+
+    def fail(key):
+        raise RuntimeError("storage is down")
+
+    monkeypatch.setattr(storage, "delete", fail)
+    assert client.delete(f"/platform/packages/{pkg['id']}", headers=user_headers).status_code == 204
+    assert client.get("/platform/packages", headers=user_headers).json() == []

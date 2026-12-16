@@ -167,6 +167,26 @@ def test_generate_and_score(client, funded, user_headers, category, provider, db
     assert client.get(path, headers=user_headers).json()[0]["status"] == "submitted"
 
 
+def test_skill_stays_until_its_predictions_finish(client, funded, user_headers, category, provider, db, storage, submission_queue, clock):
+    import uuid
+    from test_configurations import upload
+    from test_platform import benchmark
+    from service import predictions
+    study = benchmark(client, user_headers, category)
+    skill = upload(client, user_headers).json()
+    path = "/platform/evaluations/"+study["id"]+"/predictions"
+    args = dict(request_id=str(uuid.uuid4()), name="Test", model_id=MODELS[0], budget_usd=2, package_id=skill["id"])
+    result = client.post(path, json=args, headers=user_headers)
+    assert result.status_code == 202, result.text
+    package = "/platform/packages/"+skill["id"]
+    refused = client.delete(package, headers=user_headers)
+    assert refused.status_code == 409 and "Predictions are being generated" in refused.json()["detail"]
+    predictions.process(db, storage, submission_queue, clock)
+    assert client.delete(package, headers=user_headers).status_code == 204
+    # The finished job still says which version it used.
+    assert client.get(path, headers=user_headers).json()[0]["package_hash"] == skill["digest"]
+
+
 def test_independent_judge_before_staff_activation(client, user_headers, provider, monkeypatch, db, clock):
     import json
 
