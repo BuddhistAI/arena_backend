@@ -4,9 +4,33 @@ from dataclasses import replace
 import uuid
 from fastapi import HTTPException
 from models.configuration import Configuration, PackageVersion
+from models.user import ADMIN_ROLE
+from ports.sandbox import RUNNABLE_EXTENSIONS, can_run, sandbox_configured
 from service import human_generation, packages, arena_skills
 
 DIRECT = "direct-v1"
+"""One model call with the skill's text files. Its scripts cannot run."""
+SCRIPTS = "scripts-v1"
+"""Like ``DIRECT``, and the model may run its own skill's scripts in the
+sandbox (``service.script_tool``)."""
+
+
+def available(user):
+    """The harnesses ``user`` may choose. Scripts are for admins for now:
+    they cost several model calls per answer and run uploaded code."""
+    from service.native_harness import supported
+
+    scripts = [SCRIPTS] if user.role == ADMIN_ROLE and sandbox_configured() else []
+    return [DIRECT, *scripts, *supported()]
+
+
+def _check_scripts(pkg, user):
+    if user.role != ADMIN_ROLE:
+        raise HTTPException(403, "Only admins can compare skills that run scripts.")
+    if not pkg or not any(can_run(item["path"]) for item in pkg.manifest if item["role"] == "script"):
+        raise HTTPException(422, f"Choose a skill with a script that can run ({', '.join(RUNNABLE_EXTENSIONS)}).")
+    if not sandbox_configured():
+        raise HTTPException(503, "The sandbox that runs scripts is not configured.")
 
 
 def validate(db, evaluation, user):
@@ -24,7 +48,7 @@ def validate(db, evaluation, user):
 def validate_cards(db, cards, user):
     identities = set()
     for card in cards:
-        if card["harness"] != DIRECT:
+        if card["harness"] not in (DIRECT, SCRIPTS):
             from service.native_harness import supported
 
             if card["harness"] not in supported():
@@ -39,6 +63,8 @@ def validate_cards(db, cards, user):
         )
         if pkg and card["harness"] == DIRECT and any(item["role"] == "script" for item in pkg.manifest):
             raise HTTPException(422, "Direct API cannot execute scripts. Upload a text-only version or select a supported isolated harness.")
+        if card["harness"] == SCRIPTS:
+            _check_scripts(pkg, user)
         identity = (
             card["model_id"],
             card.get("prompt", "").strip(),
@@ -109,7 +135,7 @@ def snapshot(db, arena_id, models):
             package_hash=pkg.digest if pkg else None,
             skill_name=pkg.name if pkg else None,
             context_policy="user-resources-v1"
-            if row.harness == DIRECT
+            if row.harness in (DIRECT, SCRIPTS)
             else "readonly-package-v1",
             status="generating",
         )

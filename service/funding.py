@@ -5,7 +5,8 @@ toward limits. Only a worker holding the battle row may claim or settle it.
 """
 from decimal import Decimal
 import os
-from service import studio_providers as routes
+from service.configurations import DIRECT, SCRIPTS
+from service import script_tool, studio_providers as routes
 import uuid
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -82,6 +83,14 @@ def sponsored(db):
     return db.query(Charge).filter(Charge.source != "personal", Charge.state != "released")
 
 
+def _side_maximum(settings, caps, scripts):
+    """The most one answer can cost, in millionths of a USD. One that runs
+    scripts takes several model calls, held to this by ``InputBudget``."""
+    inputs, outputs = (script_tool.INPUT_CALLS, script_tool.MAX_CALLS + 1) if scripts else (1, 1)
+    return (inputs * INPUT_LIMIT * Decimal(str(caps["input_price"])) +
+            outputs * settings["max_tokens"] * Decimal(str(caps["output_price"])))
+
+
 def reserve(db, battle, arena):
     evaluation = db.query(Evaluation).filter_by(arena_id=arena.id).first()
     if not evaluation:
@@ -100,18 +109,17 @@ def reserve(db, battle, arena):
     owner = evaluation.owner_id
     source = plan.source if plan else "credits"
     if battle.source_text or arena.scripts_enabled or any(
-        info["harness"] != "direct-v1" for info in (battle.execution or {}).values()
+        info["harness"] not in (DIRECT, SCRIPTS) for info in (battle.execution or {}).values()
     ):
-        raise HTTPException(422, "Funded generation supports direct API without scripts or extra translation calls.")
+        raise HTTPException(422, "Funded generation supports the direct API and a skill’s own scripts, without extra translation calls.")
     ids = [info["model_id"] for info in battle.execution.values()] if battle.execution else [battle.model_a, battle.model_b]
     if source != "personal" and not set(ids).issubset(limits["models"]):
         raise HTTPException(403, "Select sponsored models or use a personal OpenRouter key.")
     scope, version = routes.pin(db, owner if source == "personal" else None, ids)
     caps = ({"input_price":5, "output_price":20} if source == "personal" else
             {k: limits[k] for k in ("input_price", "output_price")})
-    maximum = sum(INPUT_LIMIT * Decimal(str(caps["input_price"])) +
-                  side["max_tokens"] * Decimal(str(caps["output_price"]))
-                  for side in battle.generation_settings.values()) / 1000000
+    maximum = sum(_side_maximum(side, caps, (battle.execution or {}).get(key, {}).get("harness") == SCRIPTS)
+                  for key, side in battle.generation_settings.items()) / 1000000
     history = db.query(Charge).filter(Charge.state != "released", Charge.source == source)
     count, spent = totals(history.filter_by(evaluation_id=evaluation.id))
     if source == "personal":
