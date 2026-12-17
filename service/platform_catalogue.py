@@ -32,6 +32,7 @@ TASKS = [
     {"id": "search", "label": "Search & retrieval"},
     {"id": "other", "label": "Other tasks"},
 ]
+# The one list of languages offered by every language picker in the frontend.
 LANGUAGES = [
     {"code": code, "label": label} for code, label in [
         ("bo", "Tibetan"), ("en", "English"), ("pi", "Pāli"), ("sa", "Sanskrit"),
@@ -39,7 +40,9 @@ LANGUAGES = [
         ("vi", "Vietnamese"), ("my", "Burmese"), ("si", "Sinhala"), ("hi", "Hindi"),
         ("ne", "Nepali"), ("dz", "Dzongkha"), ("km", "Khmer"), ("mn", "Mongolian"),
         ("fr", "French"), ("de", "German"), ("es", "Spanish"), ("it", "Italian"),
-        ("pt", "Portuguese"), ("ru", "Russian"),
+        ("pt", "Portuguese"), ("ru", "Russian"), ("ar", "Arabic"), ("nl", "Dutch"),
+        ("sv", "Swedish"), ("no", "Norwegian"), ("da", "Danish"), ("fi", "Finnish"),
+        ("pl", "Polish"), ("tr", "Turkish"),
     ]
 ]
 METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
