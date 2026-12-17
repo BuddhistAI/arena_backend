@@ -106,3 +106,18 @@ def test_removed_reviewer_cannot_vote_a_ready_battle_and_past_ratings_stay_publi
     public = client.get(f"/platform/evaluations/{evaluation['id']}/leaderboard?method=human")
     assert public.status_code == 200 and public.json()["total_votes"] == 1
     assert len(public.json()["rows"]) == 2
+
+
+def test_owner_listed_as_a_reviewer_can_still_publish(
+    client, user_headers, provider, make_user, db,
+):
+    from models import ArenaChallengeEvaluator
+    owner_id = user_headers["Authorization"].removeprefix("Bearer ")
+    reviewer = make_user(name="second-reviewer")
+    evaluation = draft(client, user_headers, methods=["human"], participant_access="team")
+    for user_id in (owner_id, reviewer.id):
+        assert client.post(members_path(evaluation), json={"user_id": user_id}, headers=user_headers).status_code == 201
+    evaluation = publish(client, user_headers, evaluation)
+    assert evaluation["status"] == "published"
+    evaluators = db.query(ArenaChallengeEvaluator).filter_by(arena_challenge_id=uuid.UUID(evaluation["arena_id"]))
+    assert sorted(row.user_id for row in evaluators) == sorted([owner_id, reviewer.id])
