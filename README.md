@@ -409,6 +409,7 @@ Once the server is running, access the interactive API documentation:
 - `POST /arena/battles` - Start a Battle (signed in)
 - `GET /arena/battles/{id}` - Read a Battle
 - `POST /arena/battles/{id}/vote` - Vote on a Battle
+- `POST /arena/battles/{id}/notes` - Add a note on words selected in a response, before the Vote (`PATCH /{note_id}` updates its comment, also after the Vote; `DELETE /{note_id}` removes it before the Vote)
 - `GET /arena/models/openrouter` - OpenRouter's text models, for Try prompt and a new Arena Challenge (admin; `PATCH /arena/models/{model_id}` renames an Arena Model)
 
 **Tools**

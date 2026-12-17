@@ -28,7 +28,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from models.battle import (
     INPUT_TEXT_MAX_CHARACTERS,
@@ -497,7 +497,7 @@ def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List
         raise ArenaChallengeNotFound()
     return (
         db.query(Battle)
-        .options(joinedload(Battle.user))
+        .options(joinedload(Battle.user), selectinload(Battle.response_notes))
         .filter(Battle.arena_challenge_id == arena_challenge_id)
         .order_by(Battle.created_at.desc(), Battle.id)
         .all()
