@@ -1,6 +1,8 @@
 import json
 from test_platform import MODELS, category, draft, publish, provider, jsonl
 
+from service.translation import DEFAULT_TRANSLATION_MODEL
+
 ROOT = "/platform"
 CREATE = ROOT + "/evaluations/with-inputs"
 PREVIEW = ROOT + "/question-preview"
@@ -32,7 +34,8 @@ def test_plan_and_save(client, user_headers, provider):
     assert public["question_count"] == 2
     assert "question_preview" not in public
     assert client.get(USAGE, headers=user_headers).json() == {key: 1 for key in MODELS}
-    assert not provider.calls
+    # Publishing generates no answer; it only puts the questions in both languages.
+    assert {call.model_id for call in provider.calls} == {DEFAULT_TRANSLATION_MODEL}
 
 
 def test_bad_upload_never_creates_a_draft(client, user_headers):

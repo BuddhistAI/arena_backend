@@ -120,6 +120,8 @@ class _Request:
     files: dict = field(default_factory=dict)
     instructions: dict = field(default_factory=dict)
     gateway: Optional[ModelGateway] = field(default=None, repr=False)
+    # The price ceilings of a funded Battle's calls; empty otherwise.
+    price_caps: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,11 @@ class BattleWorker:
             if ready and request.translated:
                 # The Battle can be voted on already (in English); the
                 # translated outputs appear when they are done.
-                translation.translate_outputs(db, self.gateway, self.translation_model, task.battle_id)
+                cost = translation.translate_outputs(
+                    db, request.gateway or self.gateway, self.translation_model, task.battle_id, request.price_caps
+                )
+                funding.settle(db, db.get(Battle, task.battle_id), cost)
+                db.commit()
         except Exception as exc:  # noqa: BLE001  one bad Battle must not stop the worker
             logger.exception("Battle worker %s: unexpected error on %s", self.worker_id, task.battle_id)
             db.rollback()
@@ -241,7 +247,7 @@ class BattleWorker:
             if custom:
                 instructions[side] = "\n\n" + custom
         return _Request(
-            gateway=gateway, instructions=instructions,
+            gateway=gateway, price_caps=caps, instructions=instructions,
             prompt=f"{arena_challenge.prompt}\n\n{translation.ANSWER_IN_ENGLISH}" if translated else arena_challenge.prompt,
             input_text=battle.input_text,
             translated=translated,
@@ -368,7 +374,9 @@ class BattleWorker:
             battle.error_message = "; ".join(errors)
         else:
             battle.status = BattleStatus.READY
-        funding.settle(db, battle)
+        # A Battle whose answers are translated next is settled after that.
+        if errors or not request.translated:
+            funding.settle(db, battle)
         db.commit()
         logger.info("Battle worker %s: Battle %s is %s", self.worker_id, battle_id, battle.status.value)
         return battle.status is BattleStatus.READY
@@ -428,6 +436,7 @@ def sweep_stuck_battles(session_factory: Callable[[], Session], clock: Clock = u
         ).all()
         for battle in lost:
             battle.output_translation_error = LOST_TRANSLATION_ERROR
+            funding.settle(db, battle, None)  # nobody knows what was billed
         db.commit()
     finally:
         db.close()

@@ -72,6 +72,24 @@ run before the benchmark is attached. All platform objects remain private at
 rest. Platform benchmarks are excluded from the legacy automatic public GitHub
 sync queue.
 
+### Questions and answers in Tibetan and English
+
+Human voting on question answering (`question_answer`) with Tibetan or English
+questions is kept in both languages. Publishing, or accepting new questions,
+translates each question into the other language in the background
+(`arena_question.text_en` or `text_bo`). Models are given the English version and
+answer in English; both answers are then translated into Tibetan
+(`battle.output_a_translated`, `output_b_translated`). New battles answer 409
+while the first questions are still being translated. A failed translation never
+blocks voting. `POST /{id}/translate-questions` (owner or admin) translates the
+questions of an older challenge and retries failed ones; earlier answers are not
+translated.
+
+`GET /{id}/evidence?method=human` gives questions as `input_en` and `input_bo`.
+With `case_id`, the owner and admins also get the answers of battles already
+voted on, in both languages and without the voter. Nobody else does, because the
+answers name their models.
+
 `POST /{id}/contributions` accepts a UTF-8 JSONL/JSON/CSV/text file up to 2 MB
 (at most 1,000 cases per upload), or text. A case contains `id`, `input`, optional
 `reference`, optional flat `tags`, and optional private `metadata` (up to 32 KB).

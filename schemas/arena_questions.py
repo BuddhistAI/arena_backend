@@ -30,6 +30,9 @@ class ArenaQuestionRead(BaseModel):
     text_en: Optional[str] = Field(
         None, description="Its English translation, given to the models instead; null until translated"
     )
+    text_bo: Optional[str] = Field(
+        None, description="The Tibetan translation of a question uploaded in English, in a Studio challenge"
+    )
     translated_by: Optional[str] = Field(
         None, description="The translation model's id, or 'admin' once an admin edited the English"
     )
@@ -46,6 +49,7 @@ class ArenaQuestionRead(BaseModel):
             number=question.number,
             text=question.text,
             text_en=question.text_en,
+            text_bo=question.text_bo,
             translated_by=question.translated_by,
             translation_error=question.translation_error,
             added_at=question.added_at,

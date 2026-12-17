@@ -82,13 +82,14 @@ def test_bootstrap_repeated_start_is_idempotent_and_never_queues_inference(bundl
     from models.platform import Evaluation, AiRun
     storage = InMemoryObjectStorage()
     config = settings(storage, bundle, bundle["source_owner_id"])
+    before = len(provider.calls)  # the fixture's own, from publishing the source
     first = run_configured_study_import(environ=config, storage_factory=lambda: storage, session_factory=destination)
     second = run_configured_study_import(environ=config, storage_factory=lambda: storage, session_factory=destination)
     assert first["rows_created"] > 0 and second["rows_created"] == 0
     assert second["rows_reused"] == first["rows_created"]
     with destination() as db:
         assert db.query(Evaluation).count() == 1 and db.query(AiRun).count() == 0
-    assert provider.calls == []
+    assert len(provider.calls) == before
 
 
 def test_missing_attributed_team_account_rolls_back_the_entire_bootstrap(bundle, destination, db, make_user, clock):

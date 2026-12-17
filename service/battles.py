@@ -26,7 +26,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -62,6 +62,11 @@ class NotAnArenaEvaluator(Exception):
 class NotEnoughArenaModels(Exception):
     """The Arena Challenge's Arena Model Pool has fewer than two Arena Models,
     so no Battle can be drawn."""
+
+
+class QuestionsBeingTranslated(Exception):
+    """The Arena Challenge's first questions are still being translated, so
+    none can be given in both languages yet."""
 
 
 class OpenBattleExists(Exception):
@@ -108,7 +113,7 @@ def start(
     Raises:
         ArenaChallengeNotFound, ArenaChallengeClosed, NotAnArenaEvaluator,
         InvalidInputText, NotEnoughArenaModels, OpenBattleExists,
-        DailyBattleLimitReached.
+        DailyBattleLimitReached, QuestionsBeingTranslated.
     """
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
@@ -128,11 +133,11 @@ def start(
         question = None
         source_text = None
         if preset:
-            question = _next_question(db, user, arena_challenge.id)
-            # The models are given the English version where there is one,
-            # and answer in English; the evaluators see both versions.
-            input_text = question.text_en or question.text
-            source_text = question.text if question.text_en else None
+            question = _next_question(db, user, arena_challenge.id, now)
+            # The models are given the English version where the question is
+            # in both languages, and answer in English; the evaluators see
+            # both versions.
+            input_text, source_text = question.for_models
             model_a, model_b = _least_met_pair(db, arena_challenge.id, pool, question.id)
         else:
             # Drawn uniformly: ``random.sample`` picks two different ones in
@@ -258,11 +263,13 @@ def _check_input(input_text: Optional[str], arena_challenge_type: ArenaChallenge
         )
 
 
-def _next_question(db: Session, user: User, arena_challenge_id: uuid.UUID) -> ArenaQuestion:
+def _next_question(
+    db: Session, user: User, arena_challenge_id: uuid.UUID, now: datetime.datetime
+) -> ArenaQuestion:
     """The question to give ``user``'s next Battle: the one given to this user
     least, then the one battled least by anyone, Failed Battles aside; ties
-    at random. Once any question has an English version, only those that
-    have one are given, so every Battle tests the models in English. Locked for share, so it cannot be deleted before the Battle
+    at random. Once any question is in both languages, only those that are
+    are given, so every Battle tests the models in English. Locked for share, so it cannot be deleted before the Battle
     that uses it is stored."""
     counted = and_(Battle.question_id == ArenaQuestion.id, Battle.status != BattleStatus.FAILED)
     rows = (
@@ -270,14 +277,21 @@ def _next_question(db: Session, user: User, arena_challenge_id: uuid.UUID) -> Ar
             ArenaQuestion.id,
             func.count(Battle.id).filter(Battle.user_id == user.id),
             func.count(Battle.id),
-            ArenaQuestion.text_en.isnot(None),
+            or_(ArenaQuestion.text_en.isnot(None), ArenaQuestion.text_bo.isnot(None)),
         )
         .outerjoin(Battle, counted)
         .filter(ArenaQuestion.arena_challenge_id == arena_challenge_id)
         .group_by(ArenaQuestion.id)
         .all()
     )
-    translated = [(qid, by_user, overall) for qid, by_user, overall, english in rows if english]
+    translated = [(qid, by_user, overall) for qid, by_user, overall, both in rows if both]
+    if not translated and any(
+        question.is_translating(now)
+        for question in db.query(ArenaQuestion).filter(
+            ArenaQuestion.arena_challenge_id == arena_challenge_id, ArenaQuestion.translation_started_at.isnot(None)
+        )
+    ):
+        raise QuestionsBeingTranslated()
     rows = translated or [(qid, by_user, overall) for qid, by_user, overall, _ in rows]
     fewest = min((by_user, overall) for _, by_user, overall in rows)
     question_id = random.choice([qid for qid, by_user, overall in rows if (by_user, overall) == fewest])
