@@ -132,7 +132,10 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
             evaluation.prompt = arena.prompt
             snapshot_key = (arena.skill_source or {}).get("snapshot_key")
             _add_arena_member(db, evaluation, evaluation.owner_id, user.id, now)
-            for member in db.query(EvaluationMember).filter(EvaluationMember.evaluation_id == evaluation.id):
+            # The owner was just added and may also be listed as a reviewer.
+            for member in db.query(EvaluationMember).filter(
+                EvaluationMember.evaluation_id == evaluation.id, EvaluationMember.user_id != evaluation.owner_id
+            ):
                 _add_arena_member(db, evaluation, member.user_id, user.id, now)
             current = dataset(db, evaluation)
             if current and "human" in evaluation.methods:
