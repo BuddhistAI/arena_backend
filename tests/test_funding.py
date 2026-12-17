@@ -221,3 +221,30 @@ def test_independent_judge_before_staff_activation(client, user_headers, provide
     assert called and set(called) == {(custom.id,"personal-monlam-test")}
     assert not any(c.model_id == custom.id for c in provider.calls)
     assert client.get("/platform/runs/"+run["id"],headers=user_headers).json()["status"] == "completed"
+
+
+def test_challenge_made_outside_studio(client, funded, user_headers, admin_headers, db):
+    """Studio names it ``arena:<uuid>``: reading its funding changes nothing,
+    and saving a source adopts it."""
+    from models import Evaluation
+    from test_arena_challenges import create_arena_challenge
+    root = "/platform/funding"
+    arena = create_arena_challenge(client, admin_headers, model_ids=MODELS[:2]).json()
+    path = f"{root}/evaluation/arena:{arena['id']}"
+    stored = db.query(Evaluation).filter_by(arena_id=arena["id"])
+
+    plan = client.get(path, headers=admin_headers)
+    assert plan.status_code == 200, plan.text
+    assert (plan.json()["source"], plan.json()["budget"]) == ("credits", 0)
+    assert client.get(path, headers=user_headers).status_code == 404
+    assert client.get(f"{root}/evaluation/not-an-id", headers=admin_headers).status_code == 404
+    personal = {"source": "personal", "budget": 3}
+    assert client.put(path, headers=admin_headers, json=personal).status_code == 409
+    assert client.put(path, headers=admin_headers, json={"source": "sponsored"}).status_code == 403
+    assert stored.count() == 0
+
+    assert client.post(root+"/key/save", headers=admin_headers, json={"key": "personal-sample-key"}).is_success
+    saved = client.put(path, headers=admin_headers, json=personal)
+    assert saved.status_code == 200, saved.text
+    assert stored.count() == 1
+    assert client.get(path, headers=admin_headers).json()["budget"] == 3

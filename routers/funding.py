@@ -13,7 +13,7 @@ from auth import authenticate, require_signed_in_admin
 from database import get_db
 from models import Evaluation, User
 from models.funding import Account, Allocation, Charge, Credential, Policy
-from service import funding as funds, studio_providers as routes
+from service import funding as funds, platform_catalogue as catalogue, studio_providers as routes
 
 router = APIRouter(prefix="/funding")
 DB = Annotated[Session, Depends(get_db)]
@@ -130,15 +130,22 @@ def change_key(action: Literal["save", "test", "revoke"],
 
 
 def owned(db, identifier, actor):
-    evaluation = db.get(Evaluation, identifier)
-    if not evaluation or evaluation.owner_id != actor.id:
+    """The actor's evaluation, by its Studio id: a UUID, or ``arena:<uuid>``
+    for an Arena Challenge made outside Studio. The latter has no platform
+    record until ``catalogue.stored`` adopts it."""
+    evaluation = catalogue.lookup(db, identifier, actor)
+    if evaluation.owner_id != actor.id:
         raise HTTPException(404, "Evaluation not found.")
     return evaluation
 
 
 @router.get("/evaluation/{identifier}")
-def read_plan(identifier: uuid.UUID, db: DB, actor: Actor):
-    owned(db, identifier, actor)
+def read_plan(identifier: str, db: DB, actor: Actor):
+    return plan_of(db, owned(db, identifier, actor), actor)
+
+
+def plan_of(db, evaluation, actor):
+    identifier = evaluation.id
     row = db.get(Allocation, identifier)
     policy = db.get(Policy, 1)
     history = db.query(Charge).filter(Charge.evaluation_id == identifier, Charge.state != "released")
@@ -152,22 +159,24 @@ def read_plan(identifier: uuid.UUID, db: DB, actor: Actor):
 
 
 @router.put("/evaluation/{identifier}")
-def set_plan(identifier: uuid.UUID, body: Plan, db: DB, actor: Actor):
+def set_plan(identifier: str, body: Plan, db: DB, actor: Actor):
     if not db.get(Policy, 1, with_for_update=True) and body.source != "personal":
         raise HTTPException(409, "Staff have not enabled funding.")
-    owned(db, identifier, actor)
-    row = db.get(Allocation, identifier) or Allocation(evaluation_id=identifier)
+    evaluation = owned(db, identifier, actor)
+    row = db.get(Allocation, evaluation.id)
     if body.source == "personal":
         if not mask(db, actor.id) and not any(item["key"] for item in masks(db, actor.id)):
             raise HTTPException(409, "Add a provider key first.")
         if not body.budget:
             raise HTTPException(422, "Set a personal spending limit.")
-    if body.source == "sponsored" and not (row.sponsored or row.sponsor_budget):
+    if body.source == "sponsored" and not (row and (row.sponsored or row.sponsor_budget)):
         raise HTTPException(403, "No sponsorship allocated.")
+    evaluation = catalogue.stored(db, evaluation)
+    row = row or Allocation(evaluation_id=evaluation.id)
     row.source, row.budget = body.source, body.budget
     db.add(row)
     db.commit()
-    return read_plan(identifier, db, actor)
+    return plan_of(db, evaluation, actor)
 
 
 IN_HOUSE = "In-house"
@@ -331,8 +340,8 @@ class Transfer(BaseModel):
 
 
 @router.post("/evaluation/{identifier}/transfer")
-def allocate(identifier: uuid.UUID, body: Transfer, db: DB, actor: Actor):
-    owned(db, identifier, actor)
+def allocate(identifier: str, body: Transfer, db: DB, actor: Actor):
+    evaluation = owned(db, identifier, actor)
     db.get(Policy, 1, with_for_update=True)
     team = db.get(TeamBudget, body.team, with_for_update=True)
     if not team or actor.id not in team.members:
@@ -342,12 +351,13 @@ def allocate(identifier: uuid.UUID, body: Transfer, db: DB, actor: Actor):
         raise HTTPException(402, "Insufficient team allocation.")
     team.credits -= body.credits
     team.usd -= usd
-    plan = db.get(Allocation, identifier, with_for_update=True) or Allocation(evaluation_id=identifier)
+    evaluation = catalogue.stored(db, evaluation)
+    plan = db.get(Allocation, evaluation.id, with_for_update=True) or Allocation(evaluation_id=evaluation.id)
     plan.sponsored = (plan.sponsored or 0) + body.credits
     plan.sponsor_budget = (plan.sponsor_budget or 0) + usd
     db.add(plan)
     db.commit()
-    return read_plan(identifier, db, actor)
+    return plan_of(db, evaluation, actor)
 
 
 @router.post("/admin/predictions/{identifier}/settle")
