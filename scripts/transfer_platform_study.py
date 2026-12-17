@@ -39,6 +39,16 @@ def _encode(value):
     return value
 
 
+# Added after bundles were first exported: one without them is still imported.
+LATER_COLUMNS = {"arena_question": {"text_bo", "translation_started_at"}}
+# Written in the target database after an import, so not evidence that differs.
+LOCAL_COLUMNS = {"arena_question": {"text_en", "text_bo", "translated_by", "translation_error", "translation_started_at"}}
+
+
+def _evidence(table, row):
+    return {name: value for name, value in row.items() if name not in LOCAL_COLUMNS.get(table, ())}
+
+
 def _row(value):
     return {column.name: _encode(getattr(value, column.name)) for column in value.__table__.columns}
 
@@ -161,9 +171,10 @@ def _bundle_graph(db, tables, models):
         expected = {column.name for column in columns}
         decoded[table], primary_keys[table] = [], set()
         for row in rows:
-            if not isinstance(row, dict) or set(row) != expected:
+            later = LATER_COLUMNS.get(table, set())
+            if not isinstance(row, dict) or not expected - later <= set(row) <= expected:
                 raise ValueError(f"The {table} schema differs; use the same application revision for export and import.")
-            values = {column.name: _decode(column, row[column.name]) for column in columns}
+            values = {column.name: _decode(column, row.get(column.name)) for column in columns}
             identity = tuple(values[column.name] for column in model.__table__.primary_key)
             if identity in primary_keys[table]:
                 raise ValueError(f"The bundle repeats a {table} identity.")
@@ -281,7 +292,7 @@ def import_study(db, owner_id, bundle):
                 if existing is not None:
                     # Model identity is shared across studies; its current
                     # display name/creator never gets overwritten by import.
-                    if model is not ArenaModel and _canonical(_row(existing)) != _canonical(row):
+                    if model is not ArenaModel and _canonical(_evidence(table, _row(existing))) != _canonical(_evidence(table, row)):
                         raise ValueError(f"An existing {table} row differs. Import will not overwrite published or local evidence.")
                     reused += 1
                     continue

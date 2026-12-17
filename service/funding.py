@@ -6,7 +6,7 @@ toward limits. Only a worker holding the battle row may claim or settle it.
 from decimal import Decimal
 import os
 from service.configurations import DIRECT, SCRIPTS
-from service import script_tool, studio_providers as routes
+from service import script_tool, studio_providers as routes, translation
 import uuid
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -91,6 +91,42 @@ def _side_maximum(settings, caps, scripts):
             outputs * settings["max_tokens"] * Decimal(str(caps["output_price"])))
 
 
+def _translation_maximum(settings, caps):
+    """The most translating one answer can cost, in millionths of a USD. The
+    translator may count the answer's tokens differently: allow twice."""
+    return ((2 * settings["max_tokens"] + 1024) * Decimal(str(caps["input_price"])) +
+            translation.TRANSLATION_SETTINGS.max_tokens * Decimal(str(caps["output_price"])))
+
+
+PERSONAL_CAPS = {"input_price": 5, "output_price": 20}
+
+
+def _check_translator(limits, model):
+    if model not in limits["models"]:
+        raise HTTPException(403, f"The translation model {model} is not sponsored. Ask staff to add it to the sponsored models, or use a personal OpenRouter key.")
+
+
+def per_token(caps):
+    """Price caps per million tokens as the gateway's settings take them."""
+    return {f"max_{name}_price": Decimal(str(caps[field])) / 1000000
+            for name, field in (("prompt", "input_price"), ("completion", "output_price"))}
+
+
+def translation_caps(db, evaluation, model):
+    """The price ceilings for translating this evaluation's questions, or
+    None where it is not metered and keeps operator routing (as ``reserve``)."""
+    policy = db.get(Policy, 1)
+    plan = db.get(Allocation, evaluation.id)
+    if not policy and not plan and os.getenv("STUDIO_FUNDING") != "required":
+        return None
+    if plan and plan.source == "personal":
+        return per_token(PERSONAL_CAPS)
+    if not policy:
+        raise HTTPException(402, "Choose a personal API key or request sponsorship in Studio.")
+    _check_translator(policy.limits, model)
+    return per_token(policy.limits)
+
+
 def reserve(db, battle, arena):
     evaluation = db.query(Evaluation).filter_by(arena_id=arena.id).first()
     if not evaluation:
@@ -108,18 +144,26 @@ def reserve(db, battle, arena):
     limits = policy.limits if policy else {"input_price": 5, "output_price": 20}
     owner = evaluation.owner_id
     source = plan.source if plan else "credits"
-    if battle.source_text or arena.scripts_enabled or any(
+    if arena.scripts_enabled or any(
         info["harness"] not in (DIRECT, SCRIPTS) for info in (battle.execution or {}).values()
     ):
-        raise HTTPException(422, "Funded generation supports the direct API and a skill’s own scripts, without extra translation calls.")
+        raise HTTPException(422, "Funded generation supports the direct API and a skill’s own scripts.")
     ids = [info["model_id"] for info in battle.execution.values()] if battle.execution else [battle.model_a, battle.model_b]
     if source != "personal" and not set(ids).issubset(limits["models"]):
         raise HTTPException(403, "Select sponsored models or use a personal OpenRouter key.")
+    if battle.source_text:
+        # Both answers are translated once they are there, on the same funds.
+        translator = translation.translation_model()
+        if source != "personal":
+            _check_translator(limits, translator)
+        ids = list(dict.fromkeys([*ids, translator]))
     scope, version = routes.pin(db, owner if source == "personal" else None, ids)
-    caps = ({"input_price":5, "output_price":20} if source == "personal" else
+    caps = (PERSONAL_CAPS if source == "personal" else
             {k: limits[k] for k in ("input_price", "output_price")})
     maximum = sum(_side_maximum(side, caps, (battle.execution or {}).get(key, {}).get("harness") == SCRIPTS)
                   for key, side in battle.generation_settings.items()) / 1000000
+    if battle.source_text:
+        maximum += sum(_translation_maximum(side, caps) for side in battle.generation_settings.values()) / 1000000
     history = db.query(Charge).filter(Charge.state != "released", Charge.source == source)
     count, spent = totals(history.filter_by(evaluation_id=evaluation.id))
     if source == "personal":
@@ -159,15 +203,16 @@ def claim(db, battle):
         return False
     client = routes.resolve(db, row.scope, row.version, row.owner_id if row.source == "personal" else None)
     row.state = "running"
-    return client, {f"max_{name}_price": Decimal(str(row.caps[field])) / 1000000
-                    for name, field in (("prompt", "input_price"), ("completion", "output_price"))}
+    return client, per_token(row.caps)
 
 
-def settle(db, battle):
+def settle(db, battle, translation_cost=Decimal(0)):
+    """Replace the reservation by what the Battle cost. ``translation_cost``
+    is what translating its answers cost, None where that is not known."""
     row = db.get(Charge, battle.id, with_for_update=True)
     if not row or row.state not in ("reserved", "running"):
         return
-    costs = (battle.cost_usd_a, battle.cost_usd_b)
+    costs = (battle.cost_usd_a, battle.cost_usd_b, translation_cost)
     if row.state == "reserved":
         row.state, row.amount = "released", 0
     elif None in costs:

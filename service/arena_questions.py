@@ -168,11 +168,15 @@ def delete(db: Session, arena_challenge: ArenaChallenge, question_id: uuid.UUID)
 
 
 def untranslated_ids(db: Session, arena_challenge_id: uuid.UUID) -> List[uuid.UUID]:
-    """The Arena Challenge's questions with no English version yet, by number."""
+    """The Arena Challenge's questions in one language only so far, by number."""
     return [
         qid
         for (qid,) in db.query(ArenaQuestion.id)
-        .filter(ArenaQuestion.arena_challenge_id == arena_challenge_id, ArenaQuestion.text_en.is_(None))
+        .filter(
+            ArenaQuestion.arena_challenge_id == arena_challenge_id,
+            ArenaQuestion.text_en.is_(None),
+            ArenaQuestion.text_bo.is_(None),
+        )
         .order_by(ArenaQuestion.number)
     ]
 

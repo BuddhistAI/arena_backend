@@ -10,7 +10,7 @@ from pydantic import ValidationError
 import uuid
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from auth import authenticate, get_optional_user, require_signed_in_admin
@@ -27,6 +27,7 @@ from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, Evalua
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import platform_evidence as evidence
+from service import studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -63,6 +64,18 @@ def _provider_error(exc):
     if isinstance(exc, arena_model_pool.ModelNotOffered):
         return HTTPException(422, "One or more selected model ids are not offered as text models by the configured providers.")
     return HTTPException(502, "The configured inference provider could not complete this request. Try again later.")
+
+
+def _translate_questions(background_tasks: BackgroundTasks, db, evaluation, gateway_factory, clock) -> int:
+    """Translate the questions there in one language only, after the response
+    is sent. Returns how many."""
+    import database
+
+    evaluation_id = evaluation.id
+    ids = studio_translation.begin(db, evaluation, clock())
+    if ids:
+        background_tasks.add_task(studio_translation.run, database.SessionLocal, gateway_factory, evaluation_id, ids, clock)
+    return len(ids)
 
 
 @router.get("/options")
@@ -189,7 +202,7 @@ def update_evaluation(evaluation_id: str, body: EvaluationPatch, db: DB, user: A
 
 
 @router.post("/evaluations/{evaluation_id}/publish")
-def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now,
+def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
         gateway_factory=Depends(get_model_gateway_lazily), source: SkillSource = Depends(get_skill_source), storage_factory=Depends(get_object_storage_lazily)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
     try:
@@ -202,7 +215,21 @@ def publish_evaluation(evaluation_id: str, db: DB, user: Actor, clock: Now,
         raise _provider_error(exc) from None
     except SKILL_ERRORS as exc:
         raise _skill_failed(exc) from None
+    _translate_questions(background_tasks, db, row, gateway_factory, clock)
     return catalogue.describe(db, row, user, detail=True)
+
+
+@router.post("/evaluations/{evaluation_id}/translate-questions", status_code=202)
+def translate_questions(evaluation_id: str, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
+                        gateway_factory=Depends(get_model_gateway_lazily)):
+    """Translate the questions still in one language only: those of an older
+    challenge, and those whose translation failed."""
+    row = catalogue.stored(db, catalogue.lookup(db, evaluation_id, user, manage=True))
+    if studio_translation.into(row) is None:
+        raise HTTPException(422, "Only human voting on Tibetan or English questions is kept in both languages.")
+    if row.status != "published":
+        raise HTTPException(409, "Questions are translated once the evaluation is published.")
+    return {"translating": _translate_questions(background_tasks, db, row, gateway_factory, clock)}
 
 
 @router.get("/evaluations/{evaluation_id}/leaderboard")
@@ -287,11 +314,15 @@ def contribute(evaluation_id: str, db: DB, user: Actor, clock: Now, file: Option
 
 
 @router.post("/contributions/{contribution_id}/review")
-def review_contribution(contribution_id: uuid.UUID, body: Review, db: DB, user: Actor, clock: Now, storage_factory=Depends(get_object_storage_lazily)):
+def review_contribution(contribution_id: uuid.UUID, body: Review, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
+                        storage_factory=Depends(get_object_storage_lazily), gateway_factory=Depends(get_model_gateway_lazily)):
     row = db.get(CaseContribution, contribution_id)
     if row is None:
         raise HTTPException(404, "Contribution not found.")
-    return evaluations.contribution_read(evaluations.review_contribution(db, row, body, user, clock(), storage_factory))
+    row = evaluations.review_contribution(db, row, body, user, clock(), storage_factory)
+    if row.status == "accepted":
+        _translate_questions(background_tasks, db, db.get(Evaluation, row.evaluation_id), gateway_factory, clock)
+    return evaluations.contribution_read(row)
 
 
 @router.get("/evaluations/{evaluation_id}/versions")
@@ -301,7 +332,7 @@ def versions(evaluation_id: str, db: DB, user: Actor):
 
 
 @router.get("/evaluations/{evaluation_id}/evidence")
-def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Response,
+def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Response, clock: Now,
                         method: str = Query("ai", pattern="^(human|ai|script)$"),
                         run_id: Optional[str] = None, case_id: Optional[str] = Query(None, max_length=100),
                         q: Optional[str] = Query(None, max_length=300), topic: Optional[str] = Query(None, max_length=100),
@@ -315,7 +346,7 @@ def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Resp
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
     return evidence.read(db, row, method, run_id, case_id, q, topic, limit, offset,
-                         full_access=full, sample_access=sample)
+                         full_access=full, sample_access=sample, manager=access.manages(row, user), now=clock())
 
 
 @router.get("/evaluations/{evaluation_id}/dataset")
@@ -532,7 +563,8 @@ from service import predictions
 @router.get("/evaluations/{evaluation_id}/predictions")
 def prediction_list(evaluation_id: str, db: DB, user: Actor):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
-    jobs = db.query(predictions.PredictionJob).filter_by(evaluation_id=row.id, created_by=user.id)
+    jobs = db.query(predictions.PredictionJob).filter_by(evaluation_id=row.id, created_by=user.id).filter(
+        predictions.PredictionJob.settings["kind"].as_string().is_(None))  # not question translations
     return [predictions.describe(job) for job in jobs.order_by(predictions.PredictionJob.created_at.desc()).limit(25)]
 
 

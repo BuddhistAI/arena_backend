@@ -118,8 +118,8 @@ def _checked_start(start: BattleStart, db: db_dependency, user: user_dependency)
         },
         404: {"description": "No Arena Challenge has this id."},
         409: {
-            "description": "The Arena Challenge is Closed, or the user has an Open Battle; then the body "
-            "also carries its `battle_id`."
+            "description": "The Arena Challenge is Closed, its questions are still being translated, or the "
+            "user has an Open Battle; then the body also carries its `battle_id`."
         },
         429: {
             "description": "The user has reached the Daily Battle Limit; the body also carries `limit`, "
@@ -162,6 +162,11 @@ def start_battle(
             status_code=status.HTTP_409_CONFLICT,
             content={"detail": "Vote on your Open Battle before starting another.", "battle_id": str(exc.battle_id)},
         )
+    except battles.QuestionsBeingTranslated:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The questions are still being translated. Try again in a minute.",
+        ) from None
     except battles.DailyBattleLimitReached as exc:
         return _daily_limit_response(exc, now)
     battle_queue.add_task(BattleTask(battle_id=battle.id))
