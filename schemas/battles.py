@@ -16,6 +16,7 @@ from models.arena_model import ArenaModel
 from models.battle import Battle, BattleStatus, Side, VoteResult
 from models.user import ADMIN_ROLE, User
 from schemas.model_usage import UsageRead
+from schemas.response_notes import ResponseNoteAdminRead, ResponseNoteRead, note_admin_read, note_read
 
 
 class BattleStart(BaseModel):
@@ -167,6 +168,9 @@ class BattleRead(BaseModel):
     model_b: Optional[BattleModelRead] = None
     result: Optional[VoteResult] = None
     note: Optional[str] = Field(None, description="The evaluator's note, given with the Vote or the Skip")
+    response_notes: List[ResponseNoteRead] = Field(
+        default_factory=list, description="The evaluator's notes on words they selected in the responses"
+    )
     created_at: datetime.datetime
     voted_at: Optional[datetime.datetime] = None
 
@@ -175,6 +179,9 @@ class BattleAdminRead(BattleRead):
     """A Battle as an admin sees it: models, usage and error always."""
 
     user_id: str
+    response_notes: List[ResponseNoteAdminRead] = Field(
+        default_factory=list, description="The same notes, each with the comment it had before a later change"
+    )
     evaluator_name: Optional[str] = Field(
         None,
         description="The starter's display name: first and last name, else username, else email",
@@ -195,6 +202,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         return starter_read(battle)
     return BattleAdminRead(
         **_fields(battle, show_models=True, show_outputs=True, show_scripts=True),
+        response_notes=[note_admin_read(note) for note in battle.response_notes],
         user_id=battle.user_id,
         evaluator_name=display_name(battle.user),
         error_message=battle.error_message,
@@ -224,7 +232,8 @@ def starter_read(battle: Battle) -> BattleRead:
             show_models=battle.status is BattleStatus.VOTED,
             show_outputs=battle.status in _SHOWS_OUTPUTS,
             show_scripts=battle.status in _SHOWS_OUTPUTS and not battle.execution,
-        )
+        ),
+        response_notes=[note_read(note) for note in battle.response_notes],
     )
 
 

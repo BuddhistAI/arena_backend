@@ -10,10 +10,11 @@ from .arena_model_pool import ArenaModelPoolEntry
 from .arena_challenge_evaluator import ArenaChallengeEvaluator
 from .arena_question import ArenaQuestion
 from .battle import Battle
+from .battle_response_note import BattleResponseNote
 from .rating import Rating
 from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot
 
-__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "Rating"]
+__all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "BattleResponseNote", "Rating"]
 from .configuration import Configuration, PackageVersion
 from .funding import Policy, Account, Credential, Allocation, Charge
 from .private_comparison import PersonalAI, PrivateComparison

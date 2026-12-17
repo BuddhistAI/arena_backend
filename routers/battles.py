@@ -33,7 +33,8 @@ from schemas.battles import (
     starter_read,
     utc_timestamp,
 )
-from service import battles
+from schemas.response_notes import ResponseNoteCreate, ResponseNoteRead, ResponseNoteUpdate, note_read
+from service import battles, response_notes
 from service.arena_limits import arena_daily_battle_limit
 
 router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
@@ -305,3 +306,113 @@ def skip_battle(
             status.HTTP_409_CONFLICT, detail="This Battle cannot be skipped: it is already voted, skipped or failed."
         ) from None
     return battle_read(skipped, user)
+
+
+NOTE_NOT_FOUND = {404: {"description": "No such Battle, it is someone else's, or it has no such note."}}
+NOT_THE_STARTER = {403: {"description": "Only the Battle's starter may write its notes."}}
+
+
+def _note_refusal(exc: Exception) -> HTTPException:
+    if isinstance(exc, battles.NotTheStarter):
+        return HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="Only the user who started this Battle can write notes on it."
+        )
+    if isinstance(exc, response_notes.NotReadyForNotes):
+        return HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="Notes can be added or deleted only before you vote or skip.",
+        )
+    if isinstance(exc, response_notes.InvalidSelection):
+        return HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="That selection is not in this response. Select the words again."
+        )
+    if isinstance(exc, response_notes.NoteNotFound):
+        return HTTPException(status.HTTP_404_NOT_FOUND, detail="Note not found")
+    raise TypeError(f"not a note refusal: {exc!r}")
+
+
+@router.post(
+    "/{battle_id:uuid}/notes",
+    response_model=ResponseNoteRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a note on words of a response (the Battle's starter only)",
+    responses={
+        **NOT_SIGNED_IN,
+        **NOT_FOUND,
+        **NOT_THE_STARTER,
+        400: {"description": "The range is not some words of that response."},
+        409: {"description": "The Battle is not ready: still generating, failed, voted or skipped."},
+    },
+)
+def add_response_note(
+    body: ResponseNoteCreate,
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Accepted while the Battle is ready, so every note starts blind. The
+    quote is taken from the stored response."""
+    try:
+        note = response_notes.add(
+            db,
+            user,
+            battle.id,
+            side=body.side,
+            version=body.version,
+            start_offset=body.start_offset,
+            end_offset=body.end_offset,
+            comment=body.comment,
+            now=clock(),
+        )
+    except (battles.NotTheStarter, response_notes.NotReadyForNotes, response_notes.InvalidSelection) as exc:
+        raise _note_refusal(exc) from None
+    return note_read(note)
+
+
+@router.patch(
+    "/{battle_id:uuid}/notes/{note_id:uuid}",
+    response_model=ResponseNoteRead,
+    summary="Update a response note's comment (the Battle's starter only)",
+    responses={**NOT_SIGNED_IN, **NOTE_NOT_FOUND, **NOT_THE_STARTER},
+)
+def update_response_note(
+    note_id: uuid.UUID,
+    body: ResponseNoteUpdate,
+    db: db_dependency,
+    user: user_dependency,
+    clock: Annotated[Clock, Depends(get_clock)],
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Accepted after the Vote or the Skip too: the note is then marked
+    ``edited_after_battle``, and admins still see the earlier comment."""
+    try:
+        note = response_notes.update(db, user, battle.id, note_id, body.comment, clock())
+    except (battles.NotTheStarter, response_notes.NoteNotFound) as exc:
+        raise _note_refusal(exc) from None
+    return note_read(note)
+
+
+@router.delete(
+    "/{battle_id:uuid}/notes/{note_id:uuid}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a response note (the Battle's starter only)",
+    responses={
+        **NOT_SIGNED_IN,
+        **NOTE_NOT_FOUND,
+        **NOT_THE_STARTER,
+        409: {"description": "The Battle was already voted on or skipped."},
+    },
+)
+def delete_response_note(
+    note_id: uuid.UUID,
+    db: db_dependency,
+    user: user_dependency,
+    battle: Battle = Depends(_readable_battle_or_404),
+):
+    """Accepted while the Battle is ready."""
+    try:
+        response_notes.delete(db, user, battle.id, note_id)
+    except (battles.NotTheStarter, response_notes.NotReadyForNotes, response_notes.NoteNotFound) as exc:
+        raise _note_refusal(exc) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
