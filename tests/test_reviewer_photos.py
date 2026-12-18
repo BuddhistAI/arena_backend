@@ -101,7 +101,7 @@ def test_another_manager_cannot_replace_a_photo_but_an_admin_can(
 def test_only_managers_and_only_for_their_own_reviewers(client, user_headers, team, make_user, headers_for):
     evaluation, reviewer = team
     outsider = make_user(name="photo-outsider")
-    # A reviewer cannot set photos, even their own.
+    # A reviewer cannot use the evaluation's routes; their own is on /users/me/photo.
     assert upload(client, headers_for(reviewer), evaluation, reviewer, image_bytes()).status_code in (403, 404)
     # A manager cannot set a photo for someone outside their team.
     assert upload(client, user_headers, evaluation, outsider, image_bytes()).status_code == 404
@@ -134,3 +134,43 @@ def test_exif_rotation_is_applied_and_metadata_dropped():
         # After rotating 90° clockwise, the black half is on top.
         assert result.convert("L").getpixel((128, 10)) < 60
         assert result.convert("L").getpixel((128, 245)) > 200
+
+
+def my_photo(client, headers, content, name="me.png"):
+    return client.post("/users/me/photo", headers=headers, files={"file": (name, content, "image/png")})
+
+
+def test_a_person_sets_and_removes_their_own_photo(client, make_user, headers_for, storage):
+    me = headers_for(make_user(name="self-photo"))
+    assert client.get("/users/me", headers=me).json()["photo_url"] is None
+    response = my_photo(client, me, image_bytes())
+    assert response.status_code == 200, response.text
+    assert client.get("/users/me", headers=me).json()["photo_url"] == response.json()["photo_url"]
+    assert my_photo(client, me, b"nope").status_code == 422
+
+    assert client.delete("/users/me/photo", headers=me).status_code == 204
+    assert client.get("/users/me", headers=me).json()["photo_url"] is None
+    assert not [key for key in storage.objects if "/reviewer-photos/" in key]
+    assert client.delete("/users/me/photo", headers=me).status_code == 404
+
+
+def test_a_person_can_replace_a_managers_photo_and_then_it_is_theirs(client, user_headers, team, headers_for):
+    evaluation, reviewer = team
+    assert upload(client, user_headers, evaluation, reviewer, image_bytes(color=(0, 0, 255))).status_code == 200
+    manager_set = client.get("/users/me", headers=headers_for(reviewer)).json()["photo_url"]
+    assert manager_set
+
+    assert my_photo(client, headers_for(reviewer), image_bytes(color=(0, 255, 0))).status_code == 200
+    mine = client.get("/users/me", headers=headers_for(reviewer)).json()["photo_url"]
+    assert mine and mine != manager_set
+    # The reviewer list shows the same photo, and the manager can no longer change it.
+    row = member(client, user_headers, evaluation, reviewer)
+    assert row["photo_url"] == mine and row["can_change_photo"] is False
+    assert upload(client, user_headers, evaluation, reviewer, image_bytes()).status_code == 403
+
+
+def test_a_person_can_remove_a_photo_a_manager_uploaded(client, user_headers, team, headers_for):
+    evaluation, reviewer = team
+    upload(client, user_headers, evaluation, reviewer, image_bytes())
+    assert client.delete("/users/me/photo", headers=headers_for(reviewer)).status_code == 204
+    assert member(client, user_headers, evaluation, reviewer)["photo_url"] is None
