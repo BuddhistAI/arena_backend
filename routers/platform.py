@@ -26,6 +26,7 @@ from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
 from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
+from service import reviewer_photos
 from service import platform_evidence as evidence
 from service import studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
@@ -264,15 +265,36 @@ def skill_download_link(evaluation_id: str, db: DB, user: Viewer, storage: Objec
 
 
 @router.get("/evaluations/{evaluation_id}/members")
-def list_members(evaluation_id: str, db: DB, user: Actor):
+def list_members(evaluation_id: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
-    return {"items": evaluations.members(db, row)}
+    return {"items": reviewer_photos.with_photos(db, evaluations.members(db, row), storage, user)}
 
 
 @router.post("/evaluations/{evaluation_id}/members", status_code=201)
-def add_member(evaluation_id: str, body: MemberAdd, db: DB, user: Actor, clock: Now):
+def add_member(evaluation_id: str, body: MemberAdd, db: DB, user: Actor, clock: Now,
+               storage: ObjectStorage = Depends(get_object_storage)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
-    return {"items": evaluations.add_member(db, row, body, user, clock())}
+    return {"items": reviewer_photos.with_photos(db, evaluations.add_member(db, row, body, user, clock()), storage, user)}
+
+
+# Declared before the member DELETE below, whose ``:path`` would otherwise
+# also match ``.../photo``.
+@router.post("/evaluations/{evaluation_id}/members/{user_id:path}/photo")
+def set_member_photo(evaluation_id: str, user_id: str, db: DB, user: Actor, clock: Now, file: UploadFile = File(...),
+                     storage: ObjectStorage = Depends(get_object_storage)):
+    """Upload a photo for a reviewer of this evaluation (JPEG, PNG or WebP,
+    at most 5 MB). It is shown wherever they are listed as a reviewer."""
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    content = file.file.read(reviewer_photos.MAX_PHOTO_BYTES + 1)
+    return {"photo_url": reviewer_photos.set_photo(db, row, user_id, content, user, storage, clock())}
+
+
+@router.delete("/evaluations/{evaluation_id}/members/{user_id:path}/photo", status_code=204)
+def remove_member_photo(evaluation_id: str, user_id: str, db: DB, user: Actor,
+                        storage: ObjectStorage = Depends(get_object_storage)):
+    row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    reviewer_photos.remove_photo(db, row, user_id, user, storage)
+    return Response(status_code=204)
 
 
 @router.delete("/evaluations/{evaluation_id}/members/{user_id:path}", status_code=204)
