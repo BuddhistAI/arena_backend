@@ -1,4 +1,4 @@
-from fastapi import APIRouter, status, HTTPException, Depends, Path
+from fastapi import APIRouter, status, HTTPException, Depends, File, Path, Response, UploadFile
 from typing import Annotated, List
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -8,6 +8,9 @@ from database import get_db
 from schemas.user import UserCreate, UserRead, UserUpdate, UserResponse
 from fastapi import Body
 from auth import get_current_active_user, require_signed_in_admin
+from ports.clock import Clock, get_clock
+from ports.object_storage import ObjectStorage, get_object_storage
+from service import reviewer_photos
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -15,12 +18,32 @@ db_dependency = Annotated[Session, Depends(get_db)]
 
 
 @router.get("/me", response_model=UserResponse)
-def read_users_me(db: db_dependency, current_user: User = Depends(get_current_active_user)):
+def read_users_me(db: db_dependency, current_user: User = Depends(get_current_active_user),
+                  storage: ObjectStorage = Depends(get_object_storage)):
     """Get current user info. Creates user if it doesn't exist."""
     # The get_current_active_user dependency already handles user creation
     # in auth.py via get_or_create_user_from_token, so current_user will
     # always be a valid User object (either existing or newly created)
-    return current_user
+    me = UserResponse.model_validate(current_user)
+    me.photo_url = reviewer_photos.photo_url(db, current_user.id, storage)
+    return me
+
+
+@router.post("/me/photo")
+def upload_my_photo(db: db_dependency, current_user: User = Depends(get_current_active_user),
+                    file: UploadFile = File(...), storage: ObjectStorage = Depends(get_object_storage),
+                    clock: Clock = Depends(get_clock)):
+    """Set your own photo (JPEG, PNG or WebP, at most 5 MB), replacing any
+    photo, including one an evaluation manager uploaded for you."""
+    content = file.file.read(reviewer_photos.MAX_PHOTO_BYTES + 1)
+    return {"photo_url": reviewer_photos.store(db, current_user.id, content, current_user, storage, clock())}
+
+
+@router.delete("/me/photo", status_code=status.HTTP_204_NO_CONTENT)
+def remove_my_photo(db: db_dependency, current_user: User = Depends(get_current_active_user),
+                    storage: ObjectStorage = Depends(get_object_storage)):
+    reviewer_photos.delete(db, current_user.id, current_user, storage)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 # for listing all users (admins only: it holds every user's email)
 

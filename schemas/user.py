@@ -60,3 +60,4 @@ class UserResponse(UserBase):
     id: str  # Auth0 user ID
     created_at: datetime
     updated_at: Optional[datetime] = None
+    photo_url: Optional[str] = Field(None, description="The uploaded photo, if any; never the Auth0 picture")
