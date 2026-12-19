@@ -18,6 +18,7 @@ from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSki
 from service import configurations, arena_challenges, arena_model_pool, arena_skills
 from service import platform_access as access
 from service import platform_catalogue as catalogue
+from service import platform_terms as terms
 from service.challenge_data import validate_challenge_data, InvalidChallengeData
 from service.challenge_dataset import build_dataset
 
@@ -31,6 +32,7 @@ def create(db, body, user, now, *, commit=True):
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
     configurations.validate(db, evaluation, user)
     db.add(evaluation)
+    _name_terms(db, evaluation, user, now)
     import os
     if os.getenv("STUDIO_FUNDING") == "studio":
         from models.funding import Allocation
@@ -64,6 +66,8 @@ def patch(db, evaluation, body, user, now):
         setattr(evaluation, name, value)
     if evaluation.status == "draft":
         configurations.validate(db, evaluation, user)
+    if "task" in changes or "tags" in changes:
+        _name_terms(db, evaluation, user, now)
     if evaluation.status == "draft" and evaluation.prompt and evaluation.skill_url:
         raise HTTPException(422, "Choose written instructions or an imported skill, not both.")
     if evaluation.arena_id:
@@ -81,6 +85,14 @@ def patch(db, evaluation, body, user, now):
     db.commit()
     db.refresh(evaluation)
     return evaluation
+
+
+def _name_terms(db, evaluation, user, now):
+    """A task or tag typed straight into an evaluation (an older client, an
+    import) gets a name row like one added through ``POST /platform/terms``."""
+    terms.ensure(db, user, "task", evaluation.task, now)
+    for tag in evaluation.tags or []:
+        terms.ensure(db, user, "tag", tag, now)
 
 
 def _add_arena_member(db, evaluation, user_id, actor_id, now):
@@ -196,6 +208,60 @@ def dataset(db, evaluation, version=None):
     return db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == (version or evaluation.dataset_version)).first()
 
 
+QUESTION_TYPES = ("definition", "explanation", "debate", "quotation", "comparison", "other")
+DIFFICULTIES = ("easy", "medium", "hard")
+QUESTION_DETAIL_KEYS = ("text_reference", "topic", "question_type", "difficulty", "marks")
+# What voters see under a question. Difficulty and marks stay with the
+# evaluation's managers, like reference answers; models get none of these.
+VOTER_DETAIL_KEYS = ("text_reference", "topic", "question_type")
+
+
+def _question_details(row, position):
+    """A case's optional details, from a "details" object or from flat
+    columns of the same names (as a CSV gives them). None when there are none."""
+    nested = row.get("details")
+    if nested is not None and not isinstance(nested, dict):
+        raise HTTPException(422, f"Case {position}'s details must be an object.")
+    source = {**{key: row[key] for key in QUESTION_DETAIL_KEYS if key in row}, **(nested or {})}
+    unknown = sorted(set(source) - set(QUESTION_DETAIL_KEYS))
+    if unknown:
+        raise HTTPException(422, f"Case {position}'s details have unknown fields: {', '.join(unknown)}. Use {', '.join(QUESTION_DETAIL_KEYS)}.")
+    details = {}
+    for key, value in source.items():
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if key == "marks":
+            try:
+                marks = float(value) if not isinstance(value, bool) else None
+            except (TypeError, ValueError):
+                marks = None
+            if marks is None or not 0 <= marks <= 1000:
+                raise HTTPException(422, f"Case {position}'s marks must be a number from 0 to 1,000.")
+            details[key] = int(marks) if marks.is_integer() else marks
+            continue
+        if not isinstance(value, str):
+            raise HTTPException(422, f"Case {position}'s {key} must be text.")
+        value = value.strip()
+        if key == "question_type" and value not in QUESTION_TYPES:
+            raise HTTPException(422, f"Case {position}'s question_type must be one of {', '.join(QUESTION_TYPES)}.")
+        if key == "difficulty" and value not in DIFFICULTIES:
+            raise HTTPException(422, f"Case {position}'s difficulty must be one of {', '.join(DIFFICULTIES)}.")
+        if len(value) > 200:
+            raise HTTPException(422, f"Case {position}'s {key} must be at most 200 characters.")
+        details[key] = value
+    return details or None
+
+
+def _without_details(case):
+    return {key: value for key, value in case.items() if key != "details"}
+
+
+def voter_details(case):
+    """The part of a case's details that voters see, or None."""
+    shown = {key: value for key, value in (case.get("details") or {}).items() if key in VOTER_DETAIL_KEYS}
+    return shown or None
+
+
 def parse_cases(content: bytes, filename: str | None, *, voting=False):
     if not content or len(content) > MAX_CONTRIBUTION_BYTES:
         raise HTTPException(422, "Upload a nonempty file of at most 2 MB.")
@@ -250,6 +316,9 @@ def parse_cases(content: bytes, filename: str | None, *, voting=False):
             if not valid:
                 raise HTTPException(422, f"Case {position}'s metadata must be a JSON object of at most 32 KB.")
             item["metadata"] = metadata
+        details = _question_details(row, position)
+        if details:
+            item["details"] = details
         if "tags" in row:
             tags = row["tags"]
             if not isinstance(tags, list) or len(tags) > 30 or any(not isinstance(tag, str) or not tag.strip() or len(tag) > 80 for tag in tags):
@@ -286,14 +355,24 @@ def _append_arena_questions(db, evaluation, cases, actor, now):
     if not evaluation.arena_id or "human" not in evaluation.methods:
         return
     existing = db.query(ArenaQuestion).filter(ArenaQuestion.arena_challenge_id == evaluation.arena_id).all()
-    texts = {q.text for q in existing}
+    by_text = {q.text: q for q in existing}
     number = max((q.number for q in existing), default=0)
     for case in cases:
-        if not isinstance(case["input"], str) or len(case["input"]) > 2000 or case["input"] in texts:
+        if not isinstance(case["input"], str) or len(case["input"]) > 2000:
+            continue
+        details = voter_details(case)
+        if case["input"] in by_text:
+            # A newer version of a question already there may add or change
+            # its details; the question itself, and its Battles, stay.
+            question = by_text[case["input"]]
+            if details and question.details != details:
+                question.details = details
             continue
         number += 1
-        texts.add(case["input"])
-        db.add(ArenaQuestion(arena_challenge_id=evaluation.arena_id, number=number, text=case["input"], added_by=actor.id, added_at=now))
+        question = ArenaQuestion(arena_challenge_id=evaluation.arena_id, number=number, text=case["input"],
+                                 details=details, added_by=actor.id, added_at=now)
+        by_text[case["input"]] = question
+        db.add(question)
 
 
 def _case_files(cases):
@@ -322,16 +401,26 @@ def review_contribution(db, contribution, review, actor, now, storage_factory=No
         storage = storage_factory() if benchmark and storage_factory else None
         cases = list(old.cases) if old else _benchmark_cases(storage, benchmark) if benchmark and storage else []
         by_id = {case["id"]: case for case in cases}
-        additions = []
+        additions, detailed = [], {}
         for case in contribution.cases:
             if case["id"] in by_id:
-                if by_id[case["id"]] != case:
+                existing = by_id[case["id"]]
+                if existing == case:
+                    continue
+                if _without_details(existing) != _without_details(case):
                     raise HTTPException(409, "A case id already has different content. Use a new id so earlier dataset versions remain reproducible.")
+                # Only its details differ. Details say where a question comes
+                # from and are never measured, so the new version gets them;
+                # earlier versions keep their own copy. A case without details
+                # leaves the existing ones alone.
+                if case.get("details"):
+                    detailed[case["id"]] = case
                 continue
             additions.append(case)
             by_id[case["id"]] = case
-        if not additions:
+        if not additions and not detailed:
             raise HTTPException(409, "All these cases are already in the current dataset.")
+        cases = [detailed.get(case["id"], case) for case in cases]
         if len(cases) + len(additions) > MAX_DATASET_CASES:
             raise HTTPException(422, "This evaluation has reached the 10,000-case limit.")
         if evaluation.reference_mode == "reference" and any(not isinstance(case.get("reference"), str) or not case["reference"].strip() for case in additions):
@@ -353,7 +442,7 @@ def review_contribution(db, contribution, review, actor, now, storage_factory=No
         # Locked script benchmarks remain byte-for-byte unchanged. These cases
         # are the reviewed source for the next benchmark version, not retroactive
         # changes to already ranked predictions.
-        _append_arena_questions(db, evaluation, additions, actor, now)
+        _append_arena_questions(db, evaluation, [*detailed.values(), *additions], actor, now)
         contribution.dataset_version = evaluation.dataset_version
     contribution.status, contribution.review_note = review.decision, review.note
     contribution.reviewed_by, contribution.reviewed_at = actor.id, now
@@ -373,7 +462,7 @@ def next_version(db, evaluation, user, now, storage_factory):
         return existing
     new = Evaluation(owner_id=user.id, parent_id=evaluation.id, source_dataset_version=current.version,
         revision=(evaluation.revision or 1) + 1, name=evaluation.name,
-        description=evaluation.description, task=evaluation.task, input_language=evaluation.input_language,
+        description=evaluation.description, source_details=evaluation.source_details, task=evaluation.task, input_language=evaluation.input_language,
         output_language=evaluation.output_language, tags=evaluation.tags, methods=evaluation.methods,
         participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
         status="draft", prompt=None if evaluation.skill_url else evaluation.prompt, skill_url=evaluation.skill_url,

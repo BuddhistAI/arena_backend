@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import datetime
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_validator
 
 from service import scorer_catalogue
 
@@ -55,11 +55,51 @@ class ScorerChoice(Fields):
         return self
 
 
+Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+Long = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+
+
+class SourceDetails(Fields):
+    """Where an evaluation's questions come from, in the evaluation's own
+    language: e.g. a Geluk college's year-three Madhyamaka exam. Every field
+    is optional. Voters see it; models are never given it."""
+
+    tradition: Optional[Short] = None
+    monastery: Optional[Short] = None
+    college: Optional[Short] = None
+    textbook_tradition: Optional[Short] = None
+    subject: Optional[Short] = None
+    class_level: Optional[Short] = None
+    texts_covered: Optional[Long] = None
+    exam_type: Optional[Short] = None
+    compiled_by: Optional[Short] = None
+    year: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)]] = None
+    permission: Optional[Long] = None
+    voter_notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]] = None
+
+    def stored(self):
+        """The filled-in fields, or None when there are none."""
+        values = {key: value for key, value in self.model_dump().items() if value}
+        return values or None
+
+
+class TermNames(Fields):
+    """A task's or tag's name in each UI language (en, bo, zh-Hans, zh-Hant)."""
+    names: dict[str, Optional[str]] = Field(max_length=10)
+
+
+class TermCreate(TermNames):
+    kind: Literal["task", "tag"]
+    # The language the person wrote in; their name there becomes a tag's key.
+    source_language: Optional[str] = Field(None, max_length=10)
+
+
 class EvaluationCreate(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     scorer: Optional[ScorerChoice] = None
     name: Name
     description: str = Field("", max_length=5000)
+    source_details: Optional[SourceDetails] = None
     task: Task
     input_language: Language
     output_language: Language
@@ -81,6 +121,10 @@ class EvaluationCreate(Fields):
     def distinct(cls, values):
         return list(dict.fromkeys(values))
 
+    @field_serializer("source_details")
+    def compact_source_details(self, value):
+        return value.stored() if value else None
+
     @field_validator("skill_url")
     @classmethod
     def validate_skill_url(cls, value):
@@ -98,6 +142,8 @@ class EvaluationPatch(Fields):
     scorer: Optional[ScorerChoice] = None
     name: Optional[Name] = None
     description: Optional[str] = Field(None, max_length=5000)
+    # Null clears it.
+    source_details: Optional[SourceDetails] = None
     task: Optional[Task] = None
     input_language: Optional[Language] = None
     output_language: Optional[Language] = None
@@ -117,6 +163,10 @@ class EvaluationPatch(Fields):
     @classmethod
     def validate_skill_url(cls, value):
         return safe_url(value)
+
+    @field_serializer("source_details")
+    def compact_source_details(self, value):
+        return value.stored() if value else None
 
 
 class MemberAdd(Fields):

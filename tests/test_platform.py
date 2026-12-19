@@ -77,16 +77,25 @@ def test_task_options_follow_visible_evaluations(client, user_headers, provider)
         assert response.status_code == 200
         return response.json()["tasks"]
 
-    assert tasks({}) == []
+    def used(headers):
+        return [item for item in tasks(headers) if item["in_use"]]
+
+    from service.platform_catalogue import TASKS
+    built_in = {item["id"] for item in TASKS}
+    # Every built-in task is offered even before any evaluation uses it.
+    assert {item["id"] for item in tasks({})} == built_in
+    assert all(item["built_in"] for item in tasks({})) and used({}) == []
     custom = "Align Pāli passages"
     draft(client, user_headers, task=custom)
     draft(client, user_headers, task=custom)
     draft(client, user_headers)
-    assert tasks({}) == []
-    assert tasks(user_headers) == [
-        {"id": custom, "label": custom},
-        {"id": "question_answer", "label": "Questions & answers"},
+    assert used({}) == []
+    assert used(user_headers) == [
+        {"id": custom, "label": custom, "built_in": False, "in_use": True, "names": {"en": custom}, "can_edit": True},
+        {"id": "question_answer", "label": "Questions & answers", "built_in": True, "in_use": True},
     ]
+    assert [item["id"] for item in tasks(user_headers)].count("question_answer") == 1
+    assert {item["id"] for item in tasks(user_headers)} == built_in | {custom}
 
 
 def test_language_options_are_the_one_list_every_picker_offers(client):

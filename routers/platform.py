@@ -23,11 +23,12 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
-from service import reviewer_photos
+from service import reviewer_photos, scholar
 from service import platform_evidence as evidence
+from service import platform_terms as terms
 from service import studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
@@ -82,6 +83,26 @@ def _translate_questions(background_tasks: BackgroundTasks, db, evaluation, gate
 @router.get("/options")
 def filter_options(db: DB, user: Viewer):
     return {**catalogue.options(db, user), "ai_limits": ai.limits()}
+
+
+@router.post("/terms")
+def term_create(body: TermCreate, db: DB, user: Actor, clock: Now):
+    """Add a task or context tag with its name in each UI language. A name
+    that an existing one already has returns that one (``existing``) instead."""
+    entries = catalogue.all_visible(db, user)
+    visible = {e.task for e in entries} if body.kind == "task" else {tag for e in entries for tag in e.tags}
+    return terms.create(db, user, body.kind, body.names, body.source_language, visible, clock())
+
+
+@router.patch("/terms/{kind}/{key:path}")
+def term_update(kind: str, key: str, body: TermNames, db: DB, user: Actor, clock: Now):
+    return terms.update(db, user, kind, key, body.names, clock())
+
+
+@router.get("/terms")
+def term_overview(db: DB, _admin: Admin):
+    """Every task and tag with the UI languages it has no name in yet."""
+    return terms.overview(db)
 
 
 def filters(q: Optional[str] = Query(None, max_length=300), input_language: Optional[str] = Query(None, max_length=40),
@@ -264,17 +285,26 @@ def skill_download_link(evaluation_id: str, db: DB, user: Viewer, storage: Objec
     return {"url": storage.presigned_download_url(key, expires_in_seconds=300, file_name="evaluated-skill.zip")}
 
 
+def _with_backgrounds(db, items):
+    """Add ``background`` to each member row: the scholarly background they
+    chose to share, or None."""
+    shared = scholar.shared(db, [item["user_id"] for item in items])
+    for item in items:
+        item["background"] = shared.get(item["user_id"])
+    return items
+
+
 @router.get("/evaluations/{evaluation_id}/members")
 def list_members(evaluation_id: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
-    return {"items": reviewer_photos.with_photos(db, evaluations.members(db, row), storage, user)}
+    return {"items": _with_backgrounds(db, reviewer_photos.with_photos(db, evaluations.members(db, row), storage, user))}
 
 
 @router.post("/evaluations/{evaluation_id}/members", status_code=201)
 def add_member(evaluation_id: str, body: MemberAdd, db: DB, user: Actor, clock: Now,
                storage: ObjectStorage = Depends(get_object_storage)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
-    return {"items": reviewer_photos.with_photos(db, evaluations.add_member(db, row, body, user, clock()), storage, user)}
+    return {"items": _with_backgrounds(db, reviewer_photos.with_photos(db, evaluations.add_member(db, row, body, user, clock()), storage, user))}
 
 
 # Declared before the member DELETE below, whose ``:path`` would otherwise

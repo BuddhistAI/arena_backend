@@ -32,6 +32,9 @@ class Evaluation(Base):
     revision = Column(Integer, nullable=False, default=1, server_default="1")
     name = Column(String(180), nullable=False)
     description = Column(Text, nullable=False, default="")
+    # Where the questions come from (``schemas.platform.SourceDetails``): only
+    # the filled-in fields, or null.
+    source_details = Column(JSON, nullable=True)
     task = Column(String(80), nullable=False)
     input_language = Column(String(40), nullable=False)
     output_language = Column(String(40), nullable=False)
@@ -240,4 +243,25 @@ class FundingSnapshot(Base):
     reset_at = Column(DateTime, nullable=True)
     source = Column(Text, nullable=False)
     updated_by = Column(String, ForeignKey("user.id"), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class Term(Base):
+    """Names of a task or context tag in each UI language.
+
+    ``key`` is what evaluations store (``platform_evaluation.task`` or an entry
+    of ``tags``); it never changes, so renaming or translating a term leaves
+    every evaluation that uses it alone. ``names`` maps a UI language code
+    (``service.platform_terms.LANGUAGES``) to the name in that language.
+    Built-in tasks are not stored here: the frontend has their names.
+    """
+    __tablename__ = "platform_term"
+    __table_args__ = (CheckConstraint("kind IN ('task','tag')", name="ck_platform_term_kind"),)
+    kind = Column(String(10), primary_key=True)
+    key = Column(String(80), primary_key=True)
+    names = Column(JSON, nullable=False, default=dict)
+    # The language the creator wrote the first name in.
+    source_language = Column(String(10), nullable=True)
+    created_by = Column(String, ForeignKey("user.id"), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now)

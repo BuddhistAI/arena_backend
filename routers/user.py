@@ -10,7 +10,8 @@ from fastapi import Body
 from auth import get_current_active_user, require_signed_in_admin
 from ports.clock import Clock, get_clock
 from ports.object_storage import ObjectStorage, get_object_storage
-from service import reviewer_photos
+from service import reviewer_photos, scholar, user_activity
+from schemas.scholar import ScholarBackground
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -44,6 +45,25 @@ def remove_my_photo(db: db_dependency, current_user: User = Depends(get_current_
                     storage: ObjectStorage = Depends(get_object_storage)):
     reviewer_photos.delete(db, current_user.id, current_user, storage)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+@router.get("/me/activity")
+def read_my_activity(db: db_dependency, current_user: User = Depends(get_current_active_user)):
+    """Counts of your own votes, questions and evaluations, for your profile."""
+    return user_activity.summary(db, current_user.id)
+
+
+@router.get("/me/background", response_model=ScholarBackground)
+def read_my_background(db: db_dependency, current_user: User = Depends(get_current_active_user)):
+    """Your scholarly background: empty until you add it."""
+    return scholar.read(db, current_user.id)
+
+
+@router.put("/me/background", response_model=ScholarBackground)
+def save_my_background(body: ScholarBackground, db: db_dependency,
+                       current_user: User = Depends(get_current_active_user), clock: Clock = Depends(get_clock)):
+    """Replace your scholarly background. Private unless ``public``."""
+    return scholar.save(db, current_user.id, body, clock())
+
 
 # for listing all users (admins only: it holds every user's email)
 

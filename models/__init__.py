@@ -12,8 +12,9 @@ from .arena_question import ArenaQuestion
 from .battle import Battle
 from .battle_response_note import BattleResponseNote
 from .reviewer_photo import ReviewerPhoto
+from .scholar import ScholarProfile, ScholarEducation
 from .rating import Rating
-from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot
+from .platform import Evaluation, EvaluationMember, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot, Term
 
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "BattleResponseNote", "ReviewerPhoto", "Rating"]
 from .configuration import Configuration, PackageVersion
