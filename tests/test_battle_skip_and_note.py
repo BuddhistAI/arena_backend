@@ -7,8 +7,8 @@ OpenRouter is the in-memory ``model_gateway``.
 
 import pytest
 
-from test_arena_challenges import arena_challenge, openrouter  # noqa: F401  (fixtures)
-from test_arena_questions import add_questions, start_preset_battle
+from arena_setup import arena_challenge, openrouter  # noqa: F401
+from arena_setup import add_questions, start_preset_battle  # noqa: F401
 from test_battle_start import read_battle, start_battle
 
 
@@ -59,7 +59,7 @@ def test_skipping_moves_no_rating(client, arena_challenge, user_headers, battle_
     skip(client, user_headers, battle_id)
 
     assert ratings(client, arena_challenge["id"]) == before
-    from test_arena_challenges import listed
+    from arena_setup import listed
 
     assert listed(client)[arena_challenge["id"]]["battle_count"] == 0
 

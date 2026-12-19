@@ -8,8 +8,8 @@ import uuid
 
 import pytest
 
-from test_arena_challenges import arena_challenge, openrouter  # noqa: F401  (fixtures)
-from test_arena_questions import add_questions, start_preset_battle
+from arena_setup import arena_challenge, openrouter  # noqa: F401
+from arena_setup import add_questions, start_preset_battle  # noqa: F401
 from test_battle_skip_and_note import skip, vote
 from test_battle_start import read_battle, start_battle
 

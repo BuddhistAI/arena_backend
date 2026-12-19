@@ -4,7 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import inspect, text
 
-from test_create_challenge import category
+from challenge_setup import category  # noqa: F401
 from test_model_submission import challenge, participant, submit
 
 ROOT = Path(__file__).resolve().parents[1]

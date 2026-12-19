@@ -4,11 +4,14 @@ import pytest
 
 
 @pytest.mark.parametrize("run", [1, 2])
-def test_admin_creates_a_category_and_sees_it_listed(client, admin_headers, run):
+def test_a_stored_category_is_listed(client, db, make_user, run):
     # Running twice with the same name proves rows are cleaned between tests:
-    # the API rejects a duplicate category name with 400.
-    created = client.post("/categories/create", json={"name": "OCR"}, headers=admin_headers)
-    assert created.status_code == 201, created.text
+    # category names are unique.
+    from models import Category
+
+    owner = make_user("admin")
+    db.add(Category(name="OCR", created_by=owner.id, updated_by=owner.id))
+    db.commit()
 
     listed = client.get("/categories")
     assert listed.status_code == 200
@@ -16,5 +19,5 @@ def test_admin_creates_a_category_and_sees_it_listed(client, admin_headers, run)
 
 
 def test_request_without_a_token_is_rejected(client):
-    response = client.post("/categories/create", json={"name": "OCR"})
+    response = client.get("/challenges/admin/list")
     assert response.status_code in (401, 403)

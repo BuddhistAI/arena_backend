@@ -3,8 +3,7 @@ File for a Model, it is checked at once, stored, Locks the Challenge, and is
 scored in the background by the Challenge's locked Scorer."""
 
 import pytest
-
-from test_create_challenge import category, create_challenge, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge, jsonl  # noqa: F401
 
 
 @pytest.fixture
@@ -291,15 +290,6 @@ def test_an_anonymous_visitor_cannot_submit(client, challenge, storage):
 
     assert response.status_code == 403, response.text
     assert storage.objects == stored_before
-
-
-def test_submitting_to_a_deleted_challenge_is_not_found(client, admin_headers, headers_for, participant, challenge):
-    """A deleted Challenge takes no Submissions."""
-    client.delete(f"/challenges/remove/{challenge['id']}", headers=admin_headers)
-
-    response = submit(client, headers_for(participant), challenge)
-
-    assert response.status_code == 404, response.text
 
 
 def test_the_predictions_file_is_stored_privately_byte_for_byte(

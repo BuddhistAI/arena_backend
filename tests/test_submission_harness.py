@@ -3,7 +3,7 @@ submission worker scores queued Submissions only when a test drains it."""
 
 import pytest
 
-from test_create_challenge import category  # noqa: F401  (a fixture)
+from challenge_setup import category  # noqa: F401
 from test_model_submission import challenge, read, submit  # noqa: F401  (challenge is a fixture)
 
 

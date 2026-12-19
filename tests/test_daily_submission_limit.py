@@ -4,7 +4,7 @@ time the limit resets (the next 00:00 UTC). Admins are never limited."""
 
 import datetime
 
-from test_create_challenge import category, create_challenge, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge, jsonl  # noqa: F401
 from test_model_submission import (  # noqa: F401  (challenge, participant, span_challenge are fixtures)
     UNSCORABLE_SPANS,
     challenge,

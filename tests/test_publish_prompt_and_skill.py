@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from test_create_challenge import category, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, jsonl  # noqa: F401
 from test_model_submission import challenge, read  # noqa: F401  (challenge is a fixture)
 from test_prompt_submission import PROMPT, submit_prompt
 from test_skill_submission import make_zip, submit_skill

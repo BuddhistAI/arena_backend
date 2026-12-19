@@ -15,10 +15,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List
 
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus
 from models.arena_model import ArenaModel
 from models.arena_model_pool import ArenaModelPoolEntry
 from models.user import User
@@ -41,22 +39,6 @@ class ModelsWithoutTools(Exception):
     def __init__(self, model_ids: List[str]):
         super().__init__(", ".join(model_ids))
         self.model_ids = model_ids
-
-
-class AlreadyInPool(Exception):
-    """The model is already in this Arena Challenge's pool."""
-
-
-class NotInPool(Exception):
-    """The model is not in this Arena Challenge's pool."""
-
-
-class PoolOfClosedArenaChallenge(Exception):
-    """The Arena Challenge is Closed, so its pool cannot change."""
-
-
-class ArenaModelNotFound(Exception):
-    """No Arena Model has this id."""
 
 
 @dataclass(frozen=True)
@@ -156,28 +138,6 @@ def pool_model_ids(db: Session, arena_challenge_id: uuid.UUID) -> List[str]:
     return [row.arena_model_id for row in rows]
 
 
-def openrouter_listing(
-    db: Session, gateway: ModelGateway, arena_challenge: ArenaChallenge
-) -> PoolAgainstOpenRouter:
-    """The listed text models that are not ``:free`` variants, newest
-    first, each marked in the Arena Challenge's pool or not, and the pool's
-    members no configured inference provider lists any more. Where models
-    run the skill's scripts, those that cannot are left out. Raises
-    ``ModelGatewayError``."""
-    listed = gateway.list_models()
-    members = pool(db, arena_challenge.id)
-    member_ids = {member.id for member in members}
-    listed_ids = {model.id for model in listed}
-    return PoolAgainstOpenRouter(
-        models=[
-            OpenRouterListing(model=model, in_pool=model.id in member_ids)
-            for model in _newest_first(model for model in listed if _can_join_a_pool(model))
-            if model.supports_tools or not arena_challenge.scripts_enabled
-        ],
-        removed_by_openrouter=[member for member in members if member.id not in listed_ids],
-    )
-
-
 def put_in_pool(
     db: Session,
     arena_challenge_id: uuid.UUID,
@@ -201,99 +161,6 @@ def put_in_pool(
             )
         )
     db.flush()
-
-
-def add_model(
-    db: Session,
-    gateway: ModelGateway,
-    arena_challenge: ArenaChallenge,
-    model_id: str,
-    admin: User,
-    now: datetime.datetime,
-) -> PoolMember:
-    """Add the listed model ``model_id`` to the Arena Challenge's pool,
-    so its new Battles can draw it.
-
-    Raises:
-        PoolOfClosedArenaChallenge: the Arena Challenge is Closed.
-        AlreadyInPool: it is in this pool already.
-        ModelNotOffered: no inference provider lists it as a text model that
-            is not a ``:free`` variant.
-        ModelsWithoutTools: it cannot run the skill's scripts, which this
-            Arena Challenge's Battles let models do.
-        ModelGatewayError: An inference provider could not be asked.
-    """
-    try:
-        _lock_live(db, arena_challenge)
-        if _entry(db, arena_challenge.id, model_id) is not None:
-            raise AlreadyInPool(model_id)
-        offered = offered_by_id(gateway, [model_id], needs_tools=arena_challenge.scripts_enabled)
-        put_in_pool(db, arena_challenge.id, offered.values(), admin, now)
-        db.commit()
-    except IntegrityError:  # another admin added it a moment ago
-        db.rollback()
-        raise AlreadyInPool(model_id) from None
-    except Exception:
-        db.rollback()
-        raise
-    return _member(_entry(db, arena_challenge.id, model_id), db.get(ArenaModel, model_id))
-
-
-def remove_model(db: Session, arena_challenge: ArenaChallenge, model_id: str) -> None:
-    """Take an Arena Model out of the Arena Challenge's pool, so its new
-    Battles no longer draw it. The Arena Model, its Rating there and its
-    Battles stay, and Votes on its ready Battles still count.
-
-    Raises:
-        PoolOfClosedArenaChallenge: the Arena Challenge is Closed.
-        NotInPool: it is not in this pool.
-    """
-    try:
-        _lock_live(db, arena_challenge)
-        entry = _entry(db, arena_challenge.id, model_id)
-        if entry is None:
-            raise NotInPool(model_id)
-        db.delete(entry)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-
-
-def rename_model(db: Session, model_id: str, display_name: str) -> ArenaModel:
-    """Change an Arena Model's display name, in every pool and on every
-    Arena Leaderboard.
-
-    Raises:
-        ArenaModelNotFound: no Arena Model has the id.
-    """
-    arena_model = db.get(ArenaModel, model_id)
-    from models.configuration import Configuration
-    if db.query(Configuration).filter(Configuration.id == model_id, Configuration.settings.isnot(None)).first():
-        from fastapi import HTTPException
-        raise HTTPException(409, "Configuration names are frozen.")
-    if arena_model is None:
-        raise ArenaModelNotFound(model_id)
-    arena_model.display_name = display_name
-    db.commit()
-    db.refresh(arena_model)
-    return arena_model
-
-
-def _lock_live(db: Session, arena_challenge: ArenaChallenge) -> None:
-    # Shared lock, as a Battle start takes: a Close waits for this change to
-    # finish, and a change waits for a Close.
-    db.refresh(arena_challenge, with_for_update={"read": True})
-    from models.configuration import Configuration
-    from fastapi import HTTPException
-    if db.query(Configuration).filter(Configuration.arena_id == arena_challenge.id, Configuration.settings.isnot(None)).first():
-        raise HTTPException(409, "Create a revision to change the published configurations.")
-    if arena_challenge.status is ArenaChallengeStatus.CLOSED:
-        raise PoolOfClosedArenaChallenge()
-
-
-def _entry(db: Session, arena_challenge_id: uuid.UUID, model_id: str):
-    return db.get(ArenaModelPoolEntry, (arena_challenge_id, model_id))
 
 
 def _member(entry: ArenaModelPoolEntry, arena_model: ArenaModel) -> PoolMember:

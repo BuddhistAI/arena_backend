@@ -7,7 +7,7 @@ Every endpoint that returns Submission scores belongs in ``ENDPOINTS``."""
 
 import pytest
 
-from test_create_challenge import category, create_challenge, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge, jsonl  # noqa: F401
 from test_model_submission import participant, submit  # noqa: F401  (participant is a fixture)
 
 # Input ids no response has any reason to contain: per-item scores are keyed by them.

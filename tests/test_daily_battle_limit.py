@@ -13,7 +13,7 @@ import pytest
 from models.battle import Battle
 from models.user import User
 
-from test_arena_challenges import arena_challenge  # noqa: F401
+from arena_setup import arena_challenge  # noqa: F401
 from test_battle_start import pool, start_battle  # noqa: F401
 from test_battle_vote import GPT, _wait_until_waiting_on_a_lock, ready_battle, vote
 
@@ -146,7 +146,7 @@ def test_the_count_resets_at_midnight_utc(
 def test_the_limit_applies_across_arena_challenges(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker, daily_limit
 ):
-    from test_arena_challenges import create_arena_challenge
+    from arena_setup import create_arena_challenge
 
     daily_limit(1)
     voted_battles(client, user_headers, arena_challenge["id"], battle_worker, 1)

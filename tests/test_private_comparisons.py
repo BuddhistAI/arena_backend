@@ -1,5 +1,5 @@
 from cryptography.fernet import Fernet
-from test_arena_challenges import openrouter_lists
+from arena_setup import openrouter_lists  # noqa: F401
 
 ROOT = "/platform/personal"
 MODEL = "anthropic/claude-sonnet-4.5"

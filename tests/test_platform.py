@@ -10,8 +10,8 @@ from decimal import Decimal
 
 import pytest
 
-from test_arena_challenges import create_arena_challenge, openrouter, openrouter_lists  # noqa: F401
-from test_create_challenge import category, jsonl
+from arena_setup import create_arena_challenge, openrouter, openrouter_lists  # noqa: F401
+from challenge_setup import category, jsonl  # noqa: F401
 
 MODELS = ["openai/gpt-5", "anthropic/claude-sonnet-4.5"]
 JUDGE = "judge/independent"

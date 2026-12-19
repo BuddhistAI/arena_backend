@@ -24,7 +24,7 @@ import random
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError

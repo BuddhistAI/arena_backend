@@ -4,10 +4,8 @@ writes its metadata to the Challenge Repo as
 recording the outcome on the Submission."""
 
 import json
-
 import pytest
-
-from test_create_challenge import category, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, jsonl  # noqa: F401
 from test_model_submission import UNSCORABLE_SPANS, challenge, read, span_challenge, submit  # noqa: F401
 
 REPO = "challenge-tibetan-ocr"
@@ -188,24 +186,6 @@ def test_a_submission_that_failed_scoring_is_never_published(
     repo = next(iter(repo_host.repos))
     assert submission_folders(repo_host, repo) == []
     assert read(client, response.json()["id"], headers_for(participant))["repo_path"] is None
-
-
-def test_a_later_challenge_sync_keeps_the_published_submissions(
-    client, admin_headers, challenge, scored, repo_host, sync_worker
-):
-    """Every sync rebuilds the whole tree, so editing the Challenge afterwards
-    leaves the Submission folders in place."""
-    submission_id = scored(name="Google Vision OCR")
-    sync_worker.drain()
-
-    edit = client.patch(
-        f"/challenges/update/{challenge['id']}", data={"description": "New words."}, headers=admin_headers
-    )
-    assert edit.status_code == 200, edit.text
-    sync_worker.drain()
-
-    assert len(repo_host.repos[REPO].commits) == 2
-    assert submission_folders(repo_host) == [f"models/google-vision-ocr-{submission_id[:8]}"]
 
 
 def test_when_github_is_down_the_submission_stays_scored_and_its_sync_fails_after_5_attempts(

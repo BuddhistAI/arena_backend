@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from ports.model_gateway import Usage
 from ports.openrouter_model_gateway import price_capped_routing
 from service.platform_ai import _answer_configuration, answer_fingerprint
-from test_arena_challenges import openrouter_lists
+from arena_setup import openrouter_lists  # noqa: F401
 from test_openrouter_model_gateway import FakeOpenRouter, FakeResponse, SERVED, gateway
 from test_platform import provider, draft, publish, cases, queue_run, drain_ai, MODELS, JUDGE
 from test_platform_ai_concurrency import worker

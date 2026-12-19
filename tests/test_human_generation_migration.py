@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
-from test_arena_challenges import arena_challenge
+from arena_setup import arena_challenge  # noqa: F401
 from test_battle_start import start_battle
 from test_platform import provider, draft, publish, cases
 

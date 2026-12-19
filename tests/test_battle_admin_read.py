@@ -8,7 +8,7 @@ OpenRouter is the in-memory ``model_gateway``.
 from decimal import Decimal
 
 from ports.model_gateway import Usage
-from test_arena_challenges import arena_challenge  # noqa: F401
+from arena_setup import arena_challenge  # noqa: F401
 from test_battle_start import POOL, TEXT, pool, start_battle  # noqa: F401
 
 

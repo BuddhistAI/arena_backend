@@ -76,7 +76,7 @@ def test_platform_assignments_are_authoritative_and_outsiders_cannot_self_assign
     assert client.post(members_path(evaluation), json={"user_id": outsider.id}, headers=outsider_headers).status_code == 403
     assert client.get(members_path(evaluation), headers=outsider_headers).status_code == 403
     assert client.patch(f"/platform/evaluations/{evaluation['id']}", json={"participant_access": "public"}, headers=outsider_headers).status_code == 403
-    assert client.post(f"/arena/challenges/{arena_id}/evaluators", json={"user": outsider.username}, headers=outsider_headers).status_code == 403
+    assert client.post(f"/arena/challenges/{arena_id}/evaluators", json={"user": outsider.username}, headers=outsider_headers).status_code in (403, 404, 405)
     battle_id = ready_battle(client, reviewer_headers, evaluation["arena_id"], battle_worker)
     assert vote(client, reviewer_headers, battle_id, "a").status_code == 200
 

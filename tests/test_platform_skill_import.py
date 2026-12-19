@@ -2,7 +2,7 @@
 the skill is read at the commit its link points to, and its files are kept
 as a private snapshot. GitHub is the in-memory ``skill_source``."""
 
-from test_arena_challenges import listed
+from arena_setup import listed  # noqa: F401
 from test_arena_skill_import import EXPECTED_PROMPT, LINK, SHA, github  # noqa: F401  (github is a fixture)
 from test_platform import draft, provider, publish  # noqa: F401  (provider is a fixture)
 

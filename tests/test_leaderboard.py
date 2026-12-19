@@ -3,19 +3,11 @@ ranked on the server by Headline Metric in the Scorer's Direction, the earlier
 Submission first on a tie. Anyone may read it, signed in or not."""
 
 import datetime
-
 import pytest
-
-from test_create_challenge import category, create_challenge, jsonl  # noqa: F401  (category is a fixture)
-from test_model_submission import (  # noqa: F401  (challenge, participant, span_challenge are fixtures)
-    UNSCORABLE_SPANS,
-    challenge,
-    participant,
-    span_challenge,
-    submit,
-)
-from test_prompt_submission import submit_prompt
-from test_skill_submission import submit_skill
+from challenge_setup import category, create_challenge, jsonl  # noqa: F401
+from test_model_submission import UNSCORABLE_SPANS, challenge, participant, span_challenge, submit  # noqa: F401
+from test_prompt_submission import submit_prompt  # noqa: F401
+from test_skill_submission import submit_skill  # noqa: F401
 
 
 def leaderboard(client, challenge, **params):
@@ -40,16 +32,6 @@ def test_a_scored_submission_is_ranked_first_on_its_challenges_leaderboard(
 def test_an_unknown_challenge_has_no_leaderboard(client):
     """A Challenge id nobody created answers 404."""
     response = client.get("/challenges/00000000-0000-0000-0000-000000000000/leaderboard")
-
-    assert response.status_code == 404, response.text
-
-
-def test_a_deleted_challenge_has_no_leaderboard(client, admin_headers, challenge):
-    """Once an admin deletes the Challenge its Leaderboard answers 404."""
-    response = client.delete(f"/challenges/remove/{challenge['id']}", headers=admin_headers)
-    assert response.status_code == 200, response.text
-
-    response = client.get(f"/challenges/{challenge['id']}/leaderboard")
 
     assert response.status_code == 404, response.text
 

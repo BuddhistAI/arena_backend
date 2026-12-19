@@ -43,9 +43,6 @@ SCORER_NAME_FIELD = "scorer_name"
 SCORER_PARAMS_FIELD = "scorer_params"
 MEDIA_ARCHIVE_FIELD = "media_archive_file"
 
-# The form fields that make up a Challenge's data and Scorer.
-DATA_FIELDS = (SCORER_NAME_FIELD, SCORER_PARAMS_FIELD, INPUTS_FIELD, GROUND_TRUTH_FIELD, MEDIA_ARCHIVE_FIELD)
-
 MAX_MEDIA_ARCHIVE_BYTES = 2 * 1024**3
 
 # Stop listing per-row problems after this many; the admin fixes and retries.

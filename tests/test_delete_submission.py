@@ -5,7 +5,7 @@ daily limit and never undoes the Lock."""
 
 import pytest
 
-from test_create_challenge import admin_read, category  # noqa: F401  (category is a fixture)
+from challenge_setup import admin_read, category  # noqa: F401
 from test_model_submission import (  # noqa: F401  (challenge, participant, span_challenge are fixtures)
     UNSCORABLE_SPANS,
     challenge,

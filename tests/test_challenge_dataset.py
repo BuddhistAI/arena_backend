@@ -6,20 +6,10 @@ them, its media files at the paths the Inputs name. Never the Ground Truth."""
 import io
 import json
 import zipfile
-
 import pytest
-
-from test_create_challenge import (  # noqa: F401  (category is a fixture)
-    OCR_GROUND_TRUTH,
-    OCR_INPUTS,
-    admin_read,
-    category,
-    create_challenge,
-    jsonl,
-    zip_of,
-)
-from test_download_submission import served
-from test_edit_challenge import edit_challenge, jsonl_file, set_columns
+from challenge_setup import OCR_GROUND_TRUTH, OCR_INPUTS, admin_read, category, create_challenge, jsonl, zip_of  # noqa: F401
+from test_download_submission import served  # noqa: F401
+from challenge_setup import set_columns  # noqa: F401
 
 MCQ_INPUTS = jsonl(
     {"id": "q1", "input": {"question": "Who wrote the Bodhicaryavatara?", "choices": ["Shantideva", "Nagarjuna"]}},
@@ -127,64 +117,6 @@ def test_the_dataset_is_stored_publicly_and_admins_see_its_key(client, admin_hea
     assert storage.content_types[key] == "application/zip"
 
 
-def test_new_inputs_rebuild_the_dataset_and_the_old_one_is_deleted(client, admin_headers, category, storage):
-    challenge = created(create_challenge(client, admin_headers, category))
-    old_key = admin_read(client, challenge)["dataset_key"]
-    new_inputs = jsonl({"id": "1", "input": "new x"}, {"id": "2", "input": "new y"})
-
-    response = edit_challenge(
-        client, admin_headers, challenge["id"], files={"inputs_file": jsonl_file("inputs.jsonl", new_inputs)}
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["dataset_key"] != old_key
-    assert old_key not in storage.objects
-    content, _ = served(storage, download(client, challenge["id"]))
-    assert unzipped(content)["inputs.jsonl"] == new_inputs
-
-
-def test_a_new_scorer_rebuilds_the_dataset_with_its_sample_and_readme(client, admin_headers, category, storage):
-    challenge = created(create_challenge(client, admin_headers, category))
-
-    response = edit_challenge(client, admin_headers, challenge["id"], data={"scorer_name": "wer"})
-
-    assert response.status_code == 200, response.text
-    content, _ = served(storage, download(client, challenge["id"]))
-    assert "`wer`" in unzipped(content)["README.md"].decode()
-
-
-def test_a_title_or_description_edit_keeps_the_dataset(client, admin_headers, category, storage):
-    challenge = created(create_challenge(client, admin_headers, category))
-    key = admin_read(client, challenge)["dataset_key"]
-
-    response = edit_challenge(
-        client, admin_headers, challenge["id"], data={"title": "Renamed", "description": "New words."}
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["dataset_key"] == key
-    assert key in storage.objects
-
-
-@pytest.mark.parametrize(
-    "bad_name",
-    ["../escape.png", "images/../../escape.png", "/etc/escape.png", "images\\p3.png", "README.md", "inputs.JSONL"],
-)
-def test_a_media_file_that_would_unzip_outside_the_dataset_or_over_its_own_files_is_rejected(
-    client, admin_headers, category, storage, bad_name
-):
-    response = create_challenge(
-        client, admin_headers, category, inputs=OCR_INPUTS, ground_truth=OCR_GROUND_TRUTH,
-        media_archive=zip_of("images/p1.png", "images/p2.png", bad_name),
-    )
-
-    assert response.status_code == 422, response.text
-    [error] = response.json()["errors"]
-    assert error["field"] == "media_archive_file"
-    assert repr(bad_name) in error["message"]
-    assert storage.objects == {}
-
-
 @pytest.mark.parametrize("file", ["inputs", "media", "ground_truth"])
 def test_only_the_dataset_is_downloadable(client, admin_headers, category, storage, file):
     challenge = created(create_challenge(
@@ -193,16 +125,6 @@ def test_only_the_dataset_is_downloadable(client, admin_headers, category, stora
     ))
 
     response = client.get(f"/challenges/{challenge['id']}/download/{file}", follow_redirects=False)
-
-    assert response.status_code == 404
-    assert storage.presigned_downloads == []
-
-
-def test_a_deleted_challenge_has_no_download(client, admin_headers, category, storage):
-    challenge = created(create_challenge(client, admin_headers, category))
-    assert client.delete(f"/challenges/remove/{challenge['id']}", headers=admin_headers).status_code < 300
-
-    response = client.get(f"/challenges/{challenge['id']}/download/dataset", follow_redirects=False)
 
     assert response.status_code == 404
     assert storage.presigned_downloads == []

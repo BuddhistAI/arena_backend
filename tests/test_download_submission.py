@@ -4,7 +4,7 @@ the download path, so a pending or failed sync does not block it."""
 
 import pytest
 
-from test_create_challenge import category  # noqa: F401  (category is a fixture)
+from challenge_setup import category  # noqa: F401
 from test_leaderboard import submit_scored
 from test_model_submission import challenge, participant  # noqa: F401  (fixtures)
 from test_prompt_submission import PROMPT, submit_prompt

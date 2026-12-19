@@ -3,8 +3,9 @@ each with its display name, Rating and Vote count. Anyone may read it, signed
 in or not.
 """
 
-from test_arena_challenges import arena_challenge, create_arena_challenge  # noqa: F401
-from test_battle_start import POOL, add_to_pool, pool, remove_from_pool  # noqa: F401
+from arena_setup import arena_challenge, create_arena_challenge  # noqa: F401
+from arena_setup import add_to_pool, close_arena_challenge, remove_from_pool
+from test_battle_start import POOL, pool  # noqa: F401
 from test_battle_vote import CLAUDE, GPT, ready_battle, set_rating, vote_for
 
 
@@ -106,7 +107,7 @@ def test_a_closed_arena_challenge_keeps_its_leaderboard(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker
 ):
     voted_battle(client, arena_challenge["id"], user_headers, admin_headers, battle_worker, "gpt")
-    closed = client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)
+    closed = close_arena_challenge(client, admin_headers, arena_challenge["id"])
     assert closed.status_code == 200, closed.text
 
     assert [e["arena_model_id"] for e in leaderboard(client, arena_challenge["id"])] == [GPT, CLAUDE]

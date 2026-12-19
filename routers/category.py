@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from models.category import Category
 from models.user import User
 from database import get_db
-from schemas.category import CategoryCreate, CategoryRead, CategoryUpdate
+from schemas.category import CategoryRead, CategoryUpdate
 from auth import get_current_active_user
 from uuid import UUID
 
@@ -32,42 +32,6 @@ async def get_category(db: db_dependency, category_id: UUID = Path(..., descript
     if not category:
         raise HTTPException(status_code=404, detail=CATEGORY_NOT_FOUND_MESSAGE)
     return category
-
-# for creating new category
-
-@router.post("/create", response_model=CategoryRead, status_code=status.HTTP_201_CREATED)
-async def create_new_category(
-    db: db_dependency, 
-    current_user: User = Depends(get_current_active_user),
-    category: CategoryCreate = Body(..., description="The category details for creating a new category.", example={
-        "name": "OCR"
-    })
-):
-    try:
-        # Check if category name already exists
-        existing_category = db.query(Category).filter(Category.name == category.name).first()
-        if existing_category:
-            raise HTTPException(
-                status_code=400, 
-                detail=f"Category with name '{category.name}' already exists. Please choose a different name."
-            )
-        
-        # Add user info from token to the category data
-        category_data = category.model_dump()
-        category_data['created_by'] = current_user.id
-        category_data['updated_by'] = current_user.id
-        
-        category_instance = Category(**category_data)
-        db.add(category_instance)
-        db.commit()
-        db.refresh(category_instance)
-        return category_instance
-    except HTTPException:
-        # Re-raise HTTP exceptions as-is (like the duplicate name check)
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(e))
 
 # for deleting category
 

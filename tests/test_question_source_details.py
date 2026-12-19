@@ -8,7 +8,7 @@ OpenRouter is the in-memory ``model_gateway``.
 """
 import uuid
 
-from test_arena_challenges import openrouter, openrouter_lists  # noqa: F401
+from arena_setup import openrouter, openrouter_lists  # noqa: F401
 from test_platform import accept, contribute, draft, provider, publish  # noqa: F401
 
 GOMANG = {

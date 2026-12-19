@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from models.user import User
 from models.arena_challenge import ArenaChallengeStatus, ArenaChallenge
-from ports.model_gateway import GENERATION_SETTINGS, Completion, ModelGateway
+from ports.model_gateway import ModelGateway
 from ports.object_storage import ObjectStorage, private_key
 from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
 from service import arena_model_pool, script_tool
@@ -255,13 +255,3 @@ def delete(
             storage().delete(key)
 
 
-def try_prompt(gateway: ModelGateway, model_id: str, prompt: str, text: str) -> Completion:
-    """Run a draft Arena Prompt once on ``model_id`` with sample ``text``,
-    exactly as a Battle side would run it. Stores nothing, counts toward no
-    limit and moves no Rating.
-
-    Raises:
-        ModelGatewayTimeout: The model did not answer in time.
-        ModelGatewayError: The call failed.
-    """
-    return gateway.complete(model_id, system=prompt, user=text, settings=GENERATION_SETTINGS)

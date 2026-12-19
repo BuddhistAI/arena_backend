@@ -120,7 +120,7 @@ AUTH0_AUDIENCE=your-api-audience
 # CORS Origins (Required for frontend connection)
 ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173
 
-# OpenRouter (Required for the Arena's Battles and Try prompt)
+# OpenRouter (Required for the Arena's Battles)
 OPENROUTER_API_KEY=your-openrouter-api-key
 
 # AWS S3 Configuration (Required for file uploads)
@@ -212,9 +212,7 @@ backend/
 │   ├── user.py                # User endpoints
 │   ├── challenge.py           # Challenge endpoints
 │   ├── submission.py          # Submission endpoints
-│   ├── arena_challenges.py    # Arena Challenge endpoints (+ Try prompt)
-│   ├── arena_models.py        # OpenRouter's model list, Arena Model rename
-│   ├── arena_model_pool.py    # An Arena Challenge's Arena Model Pool endpoints
+│   ├── arena_challenges.py    # The public list of Arena Challenges
 │   ├── battles.py             # Battle start, read, vote, quota
 │   ├── arena_leaderboard.py   # Arena Leaderboard
 │   ├── tools.py               # Utility tools
@@ -223,14 +221,14 @@ backend/
 │   ├── user.py                # User schemas
 │   ├── challenge.py           # Challenge schemas
 │   ├── submission.py          # Submission schemas
-│   ├── arena_challenges.py    # Arena Challenge and Try prompt schemas
+│   ├── arena_challenges.py    # Arena Challenge schemas
 │   ├── arena_model.py         # Arena Model and Arena Model Pool schemas
 │   ├── battles.py             # Battle schemas (starter and admin views)
 │   ├── model_usage.py         # A model call's tokens, cost and provider
 │   ├── arena_leaderboard.py   # Arena Leaderboard schema
 │   └── ...                    # Other schemas
 ├── service/                    # Business logic services
-│   ├── arena_challenges.py    # Arena Challenges and Try prompt
+│   ├── arena_challenges.py    # Arena Challenges
 │   ├── arena_model_pool.py    # Arena Model Pools (one per Arena Challenge)
 │   ├── battles.py             # Battle start, read, vote, quota, oversight
 │   ├── arena_limits.py        # Daily Battle Limit setting
@@ -276,11 +274,11 @@ backend/
 
 ### Zero-shot Arena
 
-- **Arena Challenges:** A translation or question-answer task in one language pair with one fixed Arena Prompt, tested with Try prompt
-- **Arena Model Pool:** Each Arena Challenge has its own; admins hand-pick its OpenRouter models (at least two when creating it) and can add or remove them while it is Live
-- **Arena Evaluators:** An admin can restrict an Arena Challenge (access `evaluators`) to the signed-up users they add by username or email; only they and admins can start Battles there. Every Arena Challenge stays listed, with `can_battle` for the user asking, so its Arena Leaderboard stays public
+- **Arena Challenges:** A translation or question-answer task in one language pair with one fixed Arena Prompt
+- **Arena Model Pool:** Each Arena Challenge has its own, at least two models, picked when it is created in Studio
+- **Arena Evaluators:** An Arena Challenge can be restricted (access `evaluators`) to its Arena Evaluators; only they and admins can start Battles there. Every Arena Challenge stays listed, with `can_battle` for the user asking, so its Arena Leaderboard stays public
 - **Battles:** Two anonymous models translate a signed-in user's text, or answer their question; one Vote, then the reveal
-- **Skill scripts:** An admin can create an Arena Challenge from a skill uploaded as a zip (`SKILL.md`, reference files and scripts; `POST /arena/challenges/from-skill`). It can let its models run the skill's scripts (`scripts_enabled`, fixed at creation; tool-calling models only). Each model may call `run_script` up to 5 times per Battle. Scripts run in the [Arena script runner](https://github.com/BuddhistAI/arena-script-runner), never on this server, from the snapshot stored when the Arena Challenge was created. The zip itself is kept in S3 as it was uploaded, under `evalai/private/arena/challenges/<id>/`. A script that fails is reported to the model; a runner that fails makes a Failed Battle
+- **Skill scripts:** An Arena Challenge can be created in Studio from a skill (`SKILL.md`, reference files and scripts). It can let its models run the skill's scripts (`scripts_enabled`, fixed at creation; tool-calling models only). Each model may call `run_script` up to 5 times per Battle. Scripts run in the [Arena script runner](https://github.com/BuddhistAI/arena-script-runner), never on this server, from the snapshot stored when the Arena Challenge was created. The zip itself is kept in S3 as it was uploaded, under `evalai/private/arena/challenges/<id>/`. A script that fails is reported to the model; a runner that fails makes a Failed Battle
 - **Completed empty responses:** A provider-confirmed completion with no visible text remains votable, with its actual usage and charge retained. It is shown as “No visible answer”; evaluators can choose “Both are poor” when appropriate. Empty answers are not sent for translation.
 - **Limits:** One Open Battle per user and a Daily Battle Limit
 - **Failed Battles:** When one model fails, the other model's call is cancelled by closing its connection to OpenRouter, which stops the generation for providers that support it. Tokens generated before the cancel may still be billed, and a cancel that comes before OpenRouter starts its answer takes effect only once the answer starts.
@@ -402,14 +400,12 @@ Once the server is running, access the interactive API documentation:
 
 **Arena**
 
-- `GET /arena/challenges` - List Arena Challenges (admins create, rename, close and delete them)
-- `GET /arena/challenges/{id}/models` - An Arena Challenge's Arena Model Pool (admin; `POST` adds, `DELETE /{model_id}` removes, `GET /openrouter` lists OpenRouter's models against it)
+- `GET /arena/challenges` - List Arena Challenges (Studio creates and manages them)
 - `GET /arena/challenges/{id}/leaderboard` - Arena Leaderboard of an Arena Challenge
 - `POST /arena/battles` - Start a Battle (signed in)
 - `GET /arena/battles/{id}` - Read a Battle
 - `POST /arena/battles/{id}/vote` - Vote on a Battle
 - `POST /arena/battles/{id}/notes` - Add a note on words selected in a response, before the Vote (`PATCH /{note_id}` updates its comment, also after the Vote; `DELETE /{note_id}` removes it before the Vote)
-- `GET /arena/models/openrouter` - OpenRouter's text models, for Try prompt and a new Arena Challenge (admin; `PATCH /arena/models/{model_id}` renames an Arena Model)
 
 **Tools**
 
