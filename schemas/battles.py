@@ -8,7 +8,7 @@ everything, as in their Battle oversight list.
 
 import datetime
 import uuid
-from typing import Annotated, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -141,6 +141,11 @@ class BattleRead(BaseModel):
         None, description="The Arena Question the Battle was given; null where the user typed the input text"
     )
     question_number: Optional[int] = Field(None, description="That question's number in its Arena Challenge")
+    question_details: Optional[Dict[str, Any]] = Field(
+        None,
+        description="What voters see about that question, e.g. its text_reference, topic and question_type; "
+        "null when it has none. The models are never given it",
+    )
     input_text: str = Field(..., description="What both models were given")
     source_text: Optional[str] = Field(
         None,
@@ -243,6 +248,7 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool, show_scrip
         arena_challenge_id=battle.arena_challenge_id,
         question_id=battle.question_id,
         question_number=battle.question.number if battle.question is not None else None,
+        question_details=battle.question.details if battle.question is not None else None,
         input_text=battle.input_text,
         source_text=battle.source_text,
         status=battle.status,

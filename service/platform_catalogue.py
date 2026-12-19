@@ -457,7 +457,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                            higher_is_better=board["higher_is_better"], run_id=board["run_id"],
                            rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name", "configuration_id", "harness", "package_hash", "sample_count", "avg_latency_ms", "avg_tokens", "avg_cost_usd") if key in row and (key in ("rank", "model_id", "name", "score", "skill_name") or "configuration_id" in row)}
                                  for row in board["rows"][:3]])
-    result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description, task=evaluation.task,
+    result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description,
+                  source_details=getattr(evaluation, "source_details", None), task=evaluation.task,
                   # The public username only: never the owner's id, real name or email.
                   publisher=owner.username if owner else None,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,

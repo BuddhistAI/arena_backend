@@ -14,7 +14,7 @@ import datetime
 import uuid
 from typing import Optional, Tuple
 
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, PrimaryKeyConstraint, String, UniqueConstraint
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Index, Integer, PrimaryKeyConstraint, String, UniqueConstraint
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import column_property
@@ -64,6 +64,11 @@ class ArenaQuestion(Base):
     # When the translation under way was asked for (naive UTC); null when
     # none is. One this old was lost, see ``is_translating``.
     translation_started_at = Column(DateTime, nullable=True)
+    # What voters see under the question, from its Studio evaluation's case
+    # (``service.platform_evaluations.voter_details``): e.g. {"text_reference":
+    # "Madhyamakāvatāra 6.8", "topic": …, "question_type": "debate"}. Never
+    # given to the models. Null when it has none.
+    details = Column(JSON, nullable=True)
     added_by = Column(String, ForeignKey("user.id", name="fk_arena_question_added_by"), nullable=False)
     # Naive UTC from the clock port.
     added_at = Column(DateTime, nullable=False)

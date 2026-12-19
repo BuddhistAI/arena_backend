@@ -32,6 +32,9 @@ class Evaluation(Base):
     revision = Column(Integer, nullable=False, default=1, server_default="1")
     name = Column(String(180), nullable=False)
     description = Column(Text, nullable=False, default="")
+    # Where the questions come from (``schemas.platform.SourceDetails``): only
+    # the filled-in fields, or null.
+    source_details = Column(JSON, nullable=True)
     task = Column(String(80), nullable=False)
     input_language = Column(String(40), nullable=False)
     output_language = Column(String(40), nullable=False)
