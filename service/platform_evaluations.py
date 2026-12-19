@@ -18,6 +18,7 @@ from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSki
 from service import configurations, arena_challenges, arena_model_pool, arena_skills
 from service import platform_access as access
 from service import platform_catalogue as catalogue
+from service import platform_terms as terms
 from service.challenge_data import validate_challenge_data, InvalidChallengeData
 from service.challenge_dataset import build_dataset
 
@@ -31,6 +32,7 @@ def create(db, body, user, now, *, commit=True):
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
     configurations.validate(db, evaluation, user)
     db.add(evaluation)
+    _name_terms(db, evaluation, user, now)
     import os
     if os.getenv("STUDIO_FUNDING") == "studio":
         from models.funding import Allocation
@@ -64,6 +66,8 @@ def patch(db, evaluation, body, user, now):
         setattr(evaluation, name, value)
     if evaluation.status == "draft":
         configurations.validate(db, evaluation, user)
+    if "task" in changes or "tags" in changes:
+        _name_terms(db, evaluation, user, now)
     if evaluation.status == "draft" and evaluation.prompt and evaluation.skill_url:
         raise HTTPException(422, "Choose written instructions or an imported skill, not both.")
     if evaluation.arena_id:
@@ -81,6 +85,14 @@ def patch(db, evaluation, body, user, now):
     db.commit()
     db.refresh(evaluation)
     return evaluation
+
+
+def _name_terms(db, evaluation, user, now):
+    """A task or tag typed straight into an evaluation (an older client, an
+    import) gets a name row like one added through ``POST /platform/terms``."""
+    terms.ensure(db, user, "task", evaluation.task, now)
+    for tag in evaluation.tags or []:
+        terms.ensure(db, user, "tag", tag, now)
 
 
 def _add_arena_member(db, evaluation, user_id, actor_id, now):

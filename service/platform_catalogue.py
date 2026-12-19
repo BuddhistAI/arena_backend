@@ -19,6 +19,7 @@ from models.platform import AiComparison, AiRun, Evaluation, EvaluationMember, D
 from models.submission import SubmissionStatus
 from models.user import User
 from service import platform_access as access
+from service import platform_terms as terms
 from service.leaderboard import read_leaderboard
 from service.rating import new_ratings, k_factor
 
@@ -29,6 +30,7 @@ TASKS = [
     {"id": "transcription", "label": "Speech transcription"},
     {"id": "text_correction", "label": "Text correction"},
     {"id": "summarization", "label": "Summarization"},
+    {"id": "segmentation", "label": "Text segmentation"},
     {"id": "search", "label": "Search & retrieval"},
     {"id": "other", "label": "Other tasks"},
 ]
@@ -46,7 +48,7 @@ LANGUAGES = [
     ]
 ]
 METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
-DEFAULT_TAGS = ["Tibetan Buddhism", "Theravāda", "East Asian Buddhism", "Mahāyāna", "Vajrayāna", "Early Buddhism", "Madhyamaka", "Yogācāra", "Abhidharma", "Abhidhamma", "Vinaya", "Meditation", "Ethics", "Buddhist history", "Buddhist philosophy", "Prajñāpāramitā", "Lamrim", "Dzogchen", "Mahāmudrā", "Multiple traditions"]
+DEFAULT_TAGS = list(terms.DEFAULT_TAG_NAMES)
 MIN_HUMAN_VOTES = 10
 VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
 INCOMPLETE_COST_NOTE = "Average response costs and Best value are unavailable until billing for the run that generated these answers is confirmed complete."
@@ -459,6 +461,9 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                                  for row in board["rows"][:3]])
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description,
                   source_details=getattr(evaluation, "source_details", None), task=evaluation.task,
+                  # Names in each UI language, for a task or tags the app has no translation of.
+                  task_names=terms.names(db, "task", evaluation.task) or None,
+                  tag_names={tag: terms.names(db, "tag", tag) for tag in evaluation.tags if terms.names(db, "tag", tag)},
                   # The public username only: never the owner's id, real name or email.
                   publisher=owner.username if owner else None,
                   input_language=evaluation.input_language, output_language=evaluation.output_language, tags=evaluation.tags,
@@ -517,7 +522,9 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
             continue
         if not wanted_tags.issubset({fold(t) for t in evaluation.tags}):
             continue
-        haystack = fold(" ".join([evaluation.name, evaluation.description, evaluation.task, *evaluation.tags]))
+        named = [*terms.names(db, "task", evaluation.task).values(),
+                 *(name for tag in evaluation.tags for name in terms.names(db, "tag", tag).values())]
+        haystack = fold(" ".join([evaluation.name, evaluation.description, evaluation.task, *evaluation.tags, *named]))
         if q and not all(word in haystack for word in fold(q).split()):
             continue
         for choice in evaluation.methods if per_method and not method else [method]:
@@ -533,12 +540,22 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
 def options(db, user):
     entries = all_visible(db, user)
     tags = sorted(set(DEFAULT_TAGS).union(*(set(e.tags) for e in entries)), key=fold)
+    # Every built-in task, so Studio always offers them, then each other task
+    # an evaluation the viewer can see uses. ``in_use`` says which ones have an
+    # evaluation, for the filters; the frontend shows built-in tasks by their
+    # translated names and ``label`` for the rest.
     labels = {item["id"]: item["label"] for item in TASKS}
+    used = {entry.task for entry in entries if entry.task}
     tasks = [
-        {"id": task, "label": labels.get(task, task.replace("_", " "))}
-        for task in sorted({entry.task for entry in entries if entry.task})
+        {"id": task, "label": labels.get(task) or terms.names(db, "task", task).get("en") or task.replace("_", " "),
+         "built_in": task in labels, "in_use": task in used,
+         **({} if task in labels else {"names": terms.names(db, "task", task), "can_edit": terms.editable(db, user, "task", task)})}
+        for task in [*labels, *sorted(used - set(labels))]
     ]
     tasks.sort(key=lambda item: fold(item["label"]))
+    # Each tag's names in the UI languages, and whether this viewer may change them.
+    tag_terms = {tag: {"names": terms.names(db, "tag", tag), "can_edit": terms.editable(db, user, "tag", tag)} for tag in tags}
     known_languages = {language["code"] for language in LANGUAGES}
     extra = {language for entry in entries for language in (entry.input_language, entry.output_language) if language and language not in known_languages}
-    return {"tasks": tasks, "languages": LANGUAGES + [{"code": code, "label": code} for code in sorted(extra)], "tags": tags, "methods": METHODS}
+    return {"tasks": tasks, "languages": LANGUAGES + [{"code": code, "label": code} for code in sorted(extra)], "tags": tags,
+            "tag_terms": tag_terms, "methods": METHODS}

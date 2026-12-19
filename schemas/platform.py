@@ -83,6 +83,17 @@ class SourceDetails(Fields):
         return values or None
 
 
+class TermNames(Fields):
+    """A task's or tag's name in each UI language (en, bo, zh-Hans, zh-Hant)."""
+    names: dict[str, Optional[str]] = Field(max_length=10)
+
+
+class TermCreate(TermNames):
+    kind: Literal["task", "tag"]
+    # The language the person wrote in; their name there becomes a tag's key.
+    source_language: Optional[str] = Field(None, max_length=10)
+
+
 class EvaluationCreate(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     scorer: Optional[ScorerChoice] = None
