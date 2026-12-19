@@ -10,10 +10,10 @@ import threading
 
 import pytest
 
+from models.battle import Battle
 from models.user import User
 
 from test_arena_challenges import arena_challenge  # noqa: F401
-from test_battle_oversight import list_battles
 from test_battle_start import pool, start_battle  # noqa: F401
 from test_battle_vote import GPT, _wait_until_waiting_on_a_lock, ready_battle, vote
 
@@ -46,7 +46,7 @@ def voted_battles(client, headers, arena_challenge_id, battle_worker, times):
 
 
 def test_the_eleventh_start_in_a_day_answers_429_with_the_limit_and_the_reset_time(
-    client, pool, arena_challenge, user_headers, admin_headers, battle_worker, battle_queue, clock
+    client, pool, arena_challenge, user_headers, battle_worker, battle_queue, clock, db
 ):
     clock.set(datetime.datetime(2026, 11, 26, 9, 30))
     voted_battles(client, user_headers, arena_challenge["id"], battle_worker, 10)
@@ -61,7 +61,7 @@ def test_the_eleventh_start_in_a_day_answers_429_with_the_limit_and_the_reset_ti
     assert body["detail"]
     assert response.headers["Retry-After"] == str(14 * 3600 + 30 * 60)
     assert battle_queue.tasks.qsize() == 0
-    assert len(list_battles(client, admin_headers, arena_challenge["id"]).json()) == 10
+    assert db.query(Battle).filter(Battle.arena_challenge_id == arena_challenge["id"]).count() == 10
 
 
 def test_failed_battles_do_not_count(

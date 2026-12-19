@@ -216,7 +216,6 @@ backend/
 │   ├── arena_models.py        # OpenRouter's model list, Arena Model rename
 │   ├── arena_model_pool.py    # An Arena Challenge's Arena Model Pool endpoints
 │   ├── battles.py             # Battle start, read, vote, quota
-│   ├── battle_oversight.py    # Admin list of an Arena Challenge's Battles
 │   ├── arena_leaderboard.py   # Arena Leaderboard
 │   ├── tools.py               # Utility tools
 │   └── ...                    # Other routers

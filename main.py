@@ -38,7 +38,6 @@ from routers import arena_model_pool
 from routers import arena_evaluators
 from routers import arena_questions
 from routers import battles
-from routers import battle_oversight
 from routers import arena_leaderboard
 from routers import platform
 from ports.model_gateway import NOT_CONFIGURED, ModelGatewayNotConfigured
@@ -198,7 +197,6 @@ app.include_router(arena_model_pool.router)
 app.include_router(arena_evaluators.router)
 app.include_router(arena_questions.router)
 app.include_router(battles.router)
-app.include_router(battle_oversight.router)
 app.include_router(arena_leaderboard.router)
 app.include_router(platform.router)
 
