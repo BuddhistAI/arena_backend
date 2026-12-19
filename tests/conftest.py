@@ -120,6 +120,11 @@ def _clean_tables(app):
         else:
             tables = ", ".join(f'"{t.name}"' for t in database.Base.metadata.sorted_tables)
             conn.exec_driver_sql(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
+    # Production never deletes a dataset version, so counts are remembered;
+    # emptying the tables between tests is the one thing that does.
+    from service import platform_catalogue
+
+    platform_catalogue._dataset_sizes.clear()
 
 
 @pytest.fixture

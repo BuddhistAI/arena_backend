@@ -10,7 +10,12 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL is not set in your .env file!")
-engine = create_engine(DATABASE_URL, **({"connect_args": {"check_same_thread": False}} if DATABASE_URL.startswith("sqlite:") else {}))
+# A hosted database closes connections that sit idle. pool_pre_ping tests a
+# connection before handing it out and replaces a dead one, so the first
+# requests after a quiet spell do not hang on it; pool_recycle retires
+# connections before the server's idle limit reaches them.
+_POOL = {"pool_pre_ping": True, "pool_recycle": 300}
+engine = create_engine(DATABASE_URL, **({"connect_args": {"check_same_thread": False}} if DATABASE_URL.startswith("sqlite:") else _POOL))
 if DATABASE_URL.startswith("sqlite:"):
     @event.listens_for(engine, "connect")
     def _sqlite_constraints(connection, _record):
