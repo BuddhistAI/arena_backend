@@ -47,9 +47,6 @@ model thinks little, so the room goes to the translation."""
 PARALLEL_QUESTIONS = 8
 """How many questions are translated at once."""
 
-ADMIN = "admin"
-"""``translated_by`` once an admin edited the English version."""
-
 ANSWER_IN_ENGLISH = (
     "Answer in English. Where it helps, you may give a Tibetan or Sanskrit term in brackets after "
     "its English rendering."

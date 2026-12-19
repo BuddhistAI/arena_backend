@@ -2,13 +2,12 @@ import io
 import zipfile
 import importlib.util
 from pathlib import Path
-
 import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from test_battle_start import read_battle, start_battle
-from test_battle_vote import vote, ratings
+from test_battle_start import read_battle, start_battle  # noqa: F401
+from test_battle_vote import vote, ratings  # noqa: F401
 from test_platform import draft, publish, provider, MODELS  # noqa: F401
 
 
@@ -212,38 +211,6 @@ def test_native_job_policy(kind, monkeypatch):
     monkeypatch.delenv("ARENA_HARNESS_TOKEN")
     with pytest.raises(ModelGatewayError):
         native_harness.run(*args)
-
-
-def test_admin_pool_and_limits(client, admin_headers, provider):
-    fields = dict(
-        name="Admin study",
-        prompt="Translate",
-        source_language="bo",
-        target_language="en",
-    )
-    cards = [card(), {**card(), "temperature": 0.5}]
-    url = "/arena/challenges"
-    response = client.post(
-        url, headers=admin_headers, json={**fields, "configurations": cards}
-    )
-    assert response.status_code == 201, response.text
-    assert (
-        client.post(
-            url + "/" + response.json()["id"] + "/models",
-            headers=admin_headers,
-            json={"id": MODELS[1]},
-        ).status_code
-        == 409
-    )
-    large = upload(client, admin_headers, **{"book.md": "x" * 32000}).json()
-    assert (
-        client.post(
-            url,
-            headers=admin_headers,
-            json={**fields, "configurations": [card(), card(large["id"])]},
-        ).status_code
-        == 422
-    )
 
 
 def test_runner_command_has_no_host_keys_or_egress():

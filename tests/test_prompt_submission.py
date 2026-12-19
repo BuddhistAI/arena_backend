@@ -4,7 +4,7 @@ stored and scored exactly like a Model Submission."""
 
 import pytest
 
-from test_create_challenge import category, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, jsonl  # noqa: F401
 from test_model_submission import assert_rejected, challenge, own, participant, read, submit  # noqa: F401  (fixtures)
 
 PROMPT = "Transcribe the Tibetan text in the image. Answer with the text only.\n"

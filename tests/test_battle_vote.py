@@ -7,21 +7,11 @@ service/rating.py and test_rating.py for its K schedule).
 import threading
 import time
 import uuid
-
 import pytest
 from sqlalchemy import text
-
 from models.rating import Rating
-from test_arena_challenges import arena_challenge  # noqa: F401
-from test_battle_start import (  # noqa: F401  (pool is a fixture)
-    POOL,
-    TEXT,
-    add_to_pool,
-    pool,
-    read_battle,
-    remove_from_pool,
-    start_battle,
-)
+from test_battle_start import POOL, TEXT, pool, read_battle, start_battle  # noqa: F401
+from arena_setup import add_to_pool, arena_challenge, close_arena_challenge, remove_from_pool  # noqa: F401
 
 
 def ready_battle(client, headers, arena_challenge_id, battle_worker):
@@ -307,7 +297,7 @@ def test_a_vote_counts_when_the_arena_challenge_was_closed_meanwhile(
     client, pool, arena_challenge, user_headers, admin_headers, battle_worker, db
 ):
     battle_id = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
-    closed = client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)
+    closed = close_arena_challenge(client, admin_headers, arena_challenge["id"])
     assert closed.status_code == 200, closed.text
 
     response = vote_for(client, user_headers, admin_headers, battle_id, "claude")
@@ -316,15 +306,3 @@ def test_a_vote_counts_when_the_arena_challenge_was_closed_meanwhile(
     assert ratings(db, arena_challenge["id"]) == {GPT: (984.0, 1), CLAUDE: (1016.0, 1)}
 
 
-def test_an_arena_challenge_with_voted_battles_cannot_be_deleted(
-    client, pool, arena_challenge, user_headers, admin_headers, battle_worker, db
-):
-    battle_id = ready_battle(client, user_headers, arena_challenge["id"], battle_worker)
-    vote(client, user_headers, battle_id, "a")
-
-    response = client.delete(f"/arena/challenges/{arena_challenge['id']}", headers=admin_headers)
-
-    assert response.status_code == 409, response.text
-    assert [c["id"] for c in client.get("/arena/challenges").json()] == [arena_challenge["id"]]
-    assert read_battle(client, user_headers, battle_id)["status"] == "voted"
-    assert len(ratings(db, arena_challenge["id"])) == 2

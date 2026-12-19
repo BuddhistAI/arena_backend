@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from models.battle import Battle, BattleStatus
 from models.user import User
-from test_arena_challenges import arena_challenge, create_arena_challenge  # noqa: F401
+from arena_setup import arena_challenge, create_arena_challenge  # noqa: F401
 from test_battle_start import pool, start_battle  # noqa: F401
 from test_battle_vote import _wait_until_waiting_on_a_lock, ready_battle, vote
 

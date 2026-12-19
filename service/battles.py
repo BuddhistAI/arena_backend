@@ -24,11 +24,11 @@ import random
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session
 
 from models.battle import (
     INPUT_TEXT_MAX_CHARACTERS,
@@ -482,26 +482,6 @@ def skip(db: Session, user: User, battle_id: uuid.UUID, note: Optional[str] = No
         raise
     db.refresh(battle)
     return battle
-
-
-def list_for_arena_challenge(db: Session, arena_challenge_id: uuid.UUID) -> List[Battle]:
-    """Every Battle of the Arena Challenge, by any user and in any status,
-    newest first, each with its starter (``Battle.user``) loaded in the same
-    query. Admin oversight only: Battles are otherwise private to their
-    starter.
-
-    Raises:
-        ArenaChallengeNotFound.
-    """
-    if db.get(ArenaChallenge, arena_challenge_id) is None:
-        raise ArenaChallengeNotFound()
-    return (
-        db.query(Battle)
-        .options(joinedload(Battle.user), selectinload(Battle.response_notes))
-        .filter(Battle.arena_challenge_id == arena_challenge_id)
-        .order_by(Battle.created_at.desc(), Battle.id)
-        .all()
-    )
 
 
 def get(db: Session, battle_id: uuid.UUID) -> Optional[Battle]:

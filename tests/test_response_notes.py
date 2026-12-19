@@ -8,8 +8,8 @@ import uuid
 
 import pytest
 
-from test_arena_challenges import arena_challenge, openrouter  # noqa: F401  (fixtures)
-from test_arena_questions import add_questions, start_preset_battle
+from arena_setup import arena_challenge, openrouter  # noqa: F401
+from arena_setup import add_questions, start_preset_battle  # noqa: F401
 from test_battle_skip_and_note import skip, vote
 from test_battle_start import read_battle, start_battle
 
@@ -169,9 +169,9 @@ def test_a_note_is_only_found_on_its_own_battle(client, arena_challenge, user_he
     assert client.delete(notes_path(other, note_id), headers=user_headers).status_code == 404
 
 
-def test_the_admin_battle_list_has_the_notes(client, arena_challenge, user_headers, admin_headers, battle):
+def test_an_admin_reading_the_battle_sees_its_notes(client, arena_challenge, user_headers, admin_headers, battle):
     note_id = add(client, user_headers, battle["id"]).json()["id"]
 
-    listed = client.get(f"/arena/challenges/{arena_challenge['id']}/battles", headers=admin_headers).json()
+    read = client.get(f"/arena/battles/{battle['id']}", headers=admin_headers).json()
 
-    assert [note["id"] for note in listed[0]["response_notes"]] == [note_id]
+    assert [note["id"] for note in read["response_notes"]] == [note_id]

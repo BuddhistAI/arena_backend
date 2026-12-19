@@ -1,5 +1,5 @@
 """The counts on a person's own profile."""
-from test_arena_challenges import arena_challenge  # noqa: F401
+from arena_setup import arena_challenge  # noqa: F401
 from test_battle_start import pool  # noqa: F401  (a fixture)
 from test_battle_vote import ready_battle, vote
 from test_platform import accept, contribute, draft, provider  # noqa: F401  (provider is a fixture)

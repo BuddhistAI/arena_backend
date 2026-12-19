@@ -270,7 +270,6 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     from ports.clock import get_clock
     from ports.model_gateway import get_model_gateway, get_model_gateway_lazily
     from ports.object_storage import get_object_storage, get_object_storage_lazily
-    from ports.sandbox import get_sandbox_lazily
     from ports.skill_source import get_skill_source
     from ports.repo_host import get_repo_host
     from submission_worker import get_submission_queue
@@ -294,7 +293,6 @@ def client(app, storage, repo_host, model_gateway, submission_queue, battle_queu
     app.dependency_overrides[auth.get_optional_user] = optional_user_by_id
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_object_storage_lazily] = lambda: (lambda: storage)
-    app.dependency_overrides[get_sandbox_lazily] = lambda: (lambda: sandbox)
     app.dependency_overrides[get_skill_source] = lambda: skill_source
     app.dependency_overrides[get_repo_host] = lambda: repo_host
     app.dependency_overrides[get_model_gateway] = lambda: model_gateway

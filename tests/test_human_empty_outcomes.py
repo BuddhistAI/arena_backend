@@ -14,8 +14,8 @@ from ports.model_gateway import (
     Usage,
 )
 from service.translation import ANSWER_PROMPT, DEFAULT_TRANSLATION_MODEL
-from test_arena_challenges import arena_challenge  # noqa: F401
-from test_arena_questions import QUESTIONS, add_questions, start_preset_battle
+from arena_setup import arena_challenge  # noqa: F401
+from arena_setup import QUESTIONS, add_questions, start_preset_battle  # noqa: F401
 from test_battle_start import pool, read_battle, start_battle  # noqa: F401
 from test_battle_vote import vote
 

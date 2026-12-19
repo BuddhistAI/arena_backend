@@ -1,7 +1,7 @@
 """Preferred Model suggestions: the Preferred Model ids already used on the
 platform, which the submission form offers as autocomplete."""
 
-from test_create_challenge import category, create_challenge  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge  # noqa: F401
 from test_model_submission import challenge, participant, submit  # noqa: F401  (fixtures)
 from test_prompt_submission import submit_prompt
 

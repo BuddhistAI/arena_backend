@@ -1,8 +1,8 @@
 import datetime
 from decimal import Decimal
-from typing import Annotated, List, Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, Field
 
 TOKENS_PER_MILLION = Decimal(1_000_000)
 
@@ -58,59 +58,3 @@ class OpenRouterListRead(BaseModel):
     models: List[OpenRouterModelRead]
 
 
-class OpenRouterPoolModelRead(OpenRouterModelRead):
-    """A listed model, read against one Arena Challenge's pool."""
-
-    in_pool: bool = Field(..., description="Whether the model is already in this Arena Challenge's pool")
-
-
-class ArenaModelAdd(BaseModel):
-    id: str = Field(..., description="The model's Arena id, as the model list gives it, e.g. monlam/melong-2.8")
-
-
-class ArenaModelRename(BaseModel):
-    """What an admin can change about an Arena Model: its display name, shared
-    by every Arena Model Pool and Arena Leaderboard."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = Field(
-        ..., description="Name shown in the pools and on the Arena Leaderboards"
-    )
-
-
-class ArenaModelRead(BaseModel):
-    """An Arena Model."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
-    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
-    added_by: str = Field(..., description="Id of the admin who first added the model to a pool")
-    created_at: datetime.datetime
-    updated_at: datetime.datetime
-
-
-class PoolMemberRead(BaseModel):
-    """An Arena Model in one Arena Challenge's Arena Model Pool."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
-    display_name: str = Field(..., description="Name shown in the pools and on the Arena Leaderboards")
-    added_by: str = Field(..., description="Id of the admin who added it to this pool")
-    added_at: datetime.datetime = Field(..., description="When it joined this pool (UTC)")
-
-
-class OpenRouterPoolListRead(BaseModel):
-    """The text models OpenRouter and the configured inference providers
-    list that are not ``:free`` variants, newest first, each marked in one
-    Arena Challenge's pool or not, and, from the same fetch, that pool's
-    members no configured inference provider lists any more."""
-
-    models: List[OpenRouterPoolModelRead]
-    removed_by_openrouter: List[PoolMemberRead] = Field(
-        ...,
-        description="Pool members no configured inference provider lists any more (OpenRouter or another), by "
-        "display name; an admin decides what to do. The name predates the other inference providers.",
-    )

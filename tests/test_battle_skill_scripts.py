@@ -1,7 +1,7 @@
-"""Battles whose models run the skill's scripts: an admin creates an Arena
-Challenge from a skill with ``scripts_enabled``, and the Battle generation
-worker gives each model a ``run_script`` tool, runs what it calls in the
-sandbox and gives the output back until the model answers.
+"""Battles whose models run the skill's scripts: an Arena Challenge created
+from a skill with ``scripts_enabled`` has the Battle generation worker give
+each model a ``run_script`` tool, run what it calls in the sandbox and give
+the output back until the model answers.
 
 OpenRouter, the object storage and the script runner are the
 in-memory fakes.
@@ -10,9 +10,7 @@ in-memory fakes.
 import json
 import threading
 from decimal import Decimal
-
 import pytest
-
 from ports.model_gateway import (
     GENERATION_SETTINGS,
     Completion,
@@ -27,9 +25,8 @@ from ports.model_gateway import (
 )
 from ports.sandbox import InMemorySandbox, SandboxError, SandboxNotConfigured, ScriptRun
 from service import script_tool
-from test_arena_challenges import arena_challenge_fields, listed, openrouter_model
-from test_arena_skill_upload import EXPECTED_PROMPT, IMPORTED, SKILL, create_from, preview, zipped
-from test_battle_start import TEXT, read_battle, start_battle
+from test_battle_start import TEXT, read_battle, start_battle  # noqa: F401
+from arena_setup import EXPECTED_PROMPT, IMPORTED, SKILL, arena_challenge_fields, create_from, listed, openrouter_model, zipped  # noqa: F401
 
 GPT = "openai/gpt-5"
 CLAUDE = "anthropic/claude-sonnet-4.5"
@@ -104,87 +101,11 @@ def battle(client, headers, admin_headers, worker, arena_challenge):
 # Creating
 
 
-def test_the_preview_names_the_scripts_models_could_run(client, admin_headers):
-    assert preview(client, admin_headers).json()["runnable_scripts"] == [SCRIPT]
-
-
 def test_scripts_are_off_unless_asked_for(client, admin_headers, models):
     response = create(client, admin_headers, scripts_enabled=False)
 
     assert response.status_code == 201, response.text
     assert response.json()["scripts_enabled"] is False
-
-
-def test_creating_with_scripts_is_shown_to_everyone_and_cannot_be_changed(client, admin_headers, scripted):
-    assert scripted["scripts_enabled"] is True
-    assert listed(client)[scripted["id"]]["scripts_enabled"] is True
-
-    changed = client.patch(
-        f"/arena/challenges/{scripted['id']}", json={"name": "x", "scripts_enabled": False}, headers=admin_headers
-    )
-    assert changed.status_code == 422
-
-
-def test_a_written_prompt_has_no_scripts_to_run(client, admin_headers, models):
-    response = client.post(
-        "/arena/challenges", json=arena_challenge_fields(scripts_enabled=True), headers=admin_headers
-    )
-
-    assert response.status_code == 422
-    assert "scripts_enabled" in response.text
-
-
-@pytest.mark.parametrize("files", [{}, {"scripts/run.ts": "console.log(1)"}])
-def test_a_skill_without_a_script_that_can_run_is_refused(
-    client, admin_headers, models, storage, files
-):
-    response = create(client, admin_headers, data=zipped({"SKILL.md": "Translate.", **files}))
-
-    assert response.status_code == 400
-    assert "no script models can run" in response.json()["detail"]
-    assert listed(client) == {} and storage.objects == {}
-
-
-def test_a_starting_model_that_cannot_call_tools_is_refused(client, admin_headers, models, storage):
-    response = create(client, admin_headers, model_ids=[GPT, WITHOUT_TOOLS])
-
-    assert response.status_code == 400
-    assert WITHOUT_TOOLS in response.json()["detail"] and GPT not in response.json()["detail"]
-    assert listed(client) == {} and storage.objects == {}
-
-
-def test_without_a_script_runner_it_answers_503(app, client, admin_headers, models):
-    from ports.sandbox import get_sandbox_lazily
-
-    def not_configured():
-        raise SandboxNotConfigured("CLOUDFLARE_RUNNER_URL not set")
-
-    app.dependency_overrides[get_sandbox_lazily] = lambda: not_configured
-
-    response = create(client, admin_headers)
-
-    assert response.status_code == 503
-    assert "CLOUDFLARE_RUNNER_URL" in response.json()["detail"]
-    assert create(client, admin_headers, scripts_enabled=False).status_code == 201
-
-
-def test_only_models_that_can_call_tools_are_offered_to_and_join_its_pool(client, admin_headers, scripted):
-    url = f"/arena/challenges/{scripted['id']}/models"
-
-    offered = client.get(f"{url}/openrouter", headers=admin_headers).json()["models"]
-    added = client.post(url, json={"id": WITHOUT_TOOLS}, headers=admin_headers)
-
-    assert {model["id"] for model in offered} == {GPT, CLAUDE}
-    assert added.status_code == 400
-    assert "cannot call tools" in added.json()["detail"]
-
-
-def test_the_model_list_says_which_models_can_call_tools(client, admin_headers, models):
-    listing = client.get("/arena/models/openrouter", headers=admin_headers).json()["models"]
-
-    assert {model["id"]: model["supports_tools"] for model in listing} == {
-        GPT: True, CLAUDE: True, WITHOUT_TOOLS: False,
-    }
 
 
 # Battles

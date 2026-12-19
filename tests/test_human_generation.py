@@ -9,7 +9,7 @@ from models.battle import Battle
 from ports.model_gateway import GENERATION_SETTINGS
 from ports.openrouter_model_gateway import _chat_completion_request
 from service.human_generation import snapshot, from_snapshot
-from test_arena_challenges import create_arena_challenge, openrouter_lists, arena_challenge
+from arena_setup import create_arena_challenge, openrouter_lists, arena_challenge  # noqa: F401
 from test_battle_start import read_battle, start_battle
 
 HY4 = "tencent/hy4"

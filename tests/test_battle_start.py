@@ -8,37 +8,12 @@ OpenRouter is the in-memory ``model_gateway``.
 """
 
 from decimal import Decimal
-
 import pytest
-
 from ports.model_gateway import GENERATION_SETTINGS, Usage
-from test_arena_challenges import (  # noqa: F401  (arena_challenge is a fixture)
-    PROMPT,
-    STARTING_POOL,
-    arena_challenge,
-    create_arena_challenge,
-    openrouter_lists,
-)
-from test_arena_model_pool import no_inference_provider_configured  # noqa: F401
+from arena_setup import PROMPT, STARTING_POOL, add_to_pool, arena_challenge, battles_in, close_arena_challenge, create_arena_challenge, no_inference_provider_configured, openrouter_lists, remove_from_pool  # noqa: F401
 
 POOL = STARTING_POOL
 TEXT = "བྱང་ཆུབ་སེམས་དཔའ།"
-
-
-def add_to_pool(client, model_gateway, admin_headers, arena_challenge_id, models):
-    """Put ``models`` ({id: OpenRouter name}) in the Arena Challenge's Arena
-    Model Pool."""
-    openrouter_lists(model_gateway, models)
-    for model_id in models:
-        response = client.post(
-            f"/arena/challenges/{arena_challenge_id}/models", json={"id": model_id}, headers=admin_headers
-        )
-        assert response.status_code == 201, response.text
-
-
-def remove_from_pool(client, admin_headers, arena_challenge_id, model_id):
-    response = client.delete(f"/arena/challenges/{arena_challenge_id}/models/{model_id}", headers=admin_headers)
-    assert response.status_code == 204, response.text
 
 
 @pytest.fixture
@@ -168,23 +143,9 @@ def test_both_sides_get_exactly_the_arena_prompt_and_the_input_with_the_same_set
 
 
 def assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue):
-    """No Battle was queued, and none references the Arena Challenge: an
-    Arena Challenge with a Battle cannot be deleted."""
+    """No Battle was queued, and none references the Arena Challenge."""
     assert battle_queue.tasks.empty()
-    deleted = client.delete(f"/arena/challenges/{arena_challenge['id']}", headers=admin_headers)
-    assert deleted.status_code == 204, deleted.text
-
-
-def test_deleting_an_arena_challenge_with_a_battle_is_refused(
-    client, pool, arena_challenge, user_headers, admin_headers
-):
-    start_battle(client, user_headers, arena_challenge["id"])
-
-    response = client.delete(f"/arena/challenges/{arena_challenge['id']}", headers=admin_headers)
-
-    assert response.status_code == 409, response.text
-    listed = client.get("/arena/challenges").json()
-    assert [c["id"] for c in listed] == [arena_challenge["id"]]
+    assert battles_in(arena_challenge["id"]) == 0
 
 
 def test_starting_a_battle_signed_out_answers_401(client, pool, arena_challenge, admin_headers, battle_queue):
@@ -260,7 +221,7 @@ def test_an_unknown_arena_challenge_answers_404(client, pool, user_headers, batt
 def test_a_closed_arena_challenge_answers_409(
     client, pool, arena_challenge, user_headers, admin_headers, battle_queue
 ):
-    client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)
+    close_arena_challenge(client, admin_headers, arena_challenge["id"])
 
     response = start_battle(client, user_headers, arena_challenge["id"])
 
@@ -286,7 +247,7 @@ def test_without_the_openrouter_key_earlier_refusals_still_come_first(
     client, pool, arena_challenge, admin_headers, user_headers, no_inference_provider_configured, refusal, expected
 ):
     if refusal == "Closed Arena Challenge":
-        client.post(f"/arena/challenges/{arena_challenge['id']}/close", headers=admin_headers)
+        close_arena_challenge(client, admin_headers, arena_challenge["id"])
     arena_challenge_id = (
         "00000000-0000-0000-0000-000000000000" if refusal == "unknown Arena Challenge" else arena_challenge["id"]
     )

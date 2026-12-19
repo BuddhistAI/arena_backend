@@ -2,7 +2,7 @@
 submitter and repo folder, so participants only see their own (``/my``).
 An admin can narrow the list to one Challenge."""
 
-from test_create_challenge import category, create_challenge  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge  # noqa: F401
 from test_model_submission import challenge, participant, submit  # noqa: F401  (fixtures)
 
 

@@ -20,7 +20,7 @@ import os
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Union
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Union
 from urllib.parse import urlparse
 
 import requests
@@ -220,7 +220,3 @@ def sandbox_configured() -> bool:
     return True
 
 
-def get_sandbox_lazily() -> Callable[[], Sandbox]:
-    """FastAPI dependency for routes that need the sandbox only sometimes:
-    it returns ``get_sandbox`` uncalled."""
-    return get_sandbox

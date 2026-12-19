@@ -184,24 +184,6 @@ def remove(db: Session, arena_challenge: ArenaChallenge, user_id: str) -> None:
         raise
 
 
-def set_access(db: Session, arena_challenge: ArenaChallenge, access: ArenaChallengeAccess) -> ArenaChallenge:
-    """Open the Arena Challenge to anyone signed in, or restrict it to its
-    Arena Evaluators. The list of evaluators is kept either way.
-
-    Raises:
-        EvaluatorsOfClosedArenaChallenge.
-    """
-    try:
-        _lock_live(db, arena_challenge)
-        arena_challenge.access = access
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    db.refresh(arena_challenge)
-    return arena_challenge
-
-
 def _lock_live(db: Session, arena_challenge: ArenaChallenge) -> None:
     """Lock the Arena Challenge for the rest of the transaction, so a Close
     waits for this change, then refuse if it is Closed."""

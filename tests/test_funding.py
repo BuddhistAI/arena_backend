@@ -144,7 +144,7 @@ def test_team_pool(client, funded, user_headers, admin_headers):
     assert client.post(path, headers=user_headers, json=body).status_code == 402
 
 
-from test_create_challenge import category
+from challenge_setup import category  # noqa: F401
 
 
 def test_generate_and_score(client, funded, user_headers, category, provider, db, storage, submission_queue, submission_worker, clock):
@@ -227,7 +227,7 @@ def test_challenge_made_outside_studio(client, funded, user_headers, admin_heade
     """Studio names it ``arena:<uuid>``: reading its funding changes nothing,
     and saving a source adopts it."""
     from models import Evaluation
-    from test_arena_challenges import create_arena_challenge
+    from arena_setup import create_arena_challenge
     root = "/platform/funding"
     arena = create_arena_challenge(client, admin_headers, model_ids=MODELS[:2]).json()
     path = f"{root}/evaluation/arena:{arena['id']}"

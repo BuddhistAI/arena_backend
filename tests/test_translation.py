@@ -1,5 +1,5 @@
-"""Translation: preset questions are translated into English right after
-upload, and the models are given the English version; their answers are
+"""Translation: preset questions are translated into English when they are
+added, and the models are given the English version; their answers are
 translated back for the evaluators.
 
 The in-memory ``model_gateway`` translates by answering
@@ -7,11 +7,9 @@ The in-memory ``model_gateway`` translates by answering
 """
 
 import pytest
-
 from service.translation import ANSWER_IN_ENGLISH, ANSWER_PROMPT, DEFAULT_TRANSLATION_MODEL, QUESTION_PROMPT
-from test_arena_challenges import arena_challenge, openrouter  # noqa: F401  (fixtures)
-from test_arena_questions import QUESTIONS, add_questions, questions_of, questions_path, start_preset_battle
-from test_battle_start import read_battle
+from test_battle_start import read_battle  # noqa: F401
+from arena_setup import QUESTIONS, add_questions, arena_challenge, openrouter, questions_of, start_preset_battle  # noqa: F401
 
 TRANSLATOR = DEFAULT_TRANSLATION_MODEL
 
@@ -23,16 +21,6 @@ def default_translator(monkeypatch):
 
 def english(text):
     return f"{TRANSLATOR} translation of: {text}"
-
-
-def translate_missing(client, headers, arena_challenge_id):
-    return client.post(f"{questions_path(arena_challenge_id)}/translate", headers=headers)
-
-
-def set_english(client, headers, arena_challenge_id, question_id, text_en):
-    return client.patch(
-        f"{questions_path(arena_challenge_id)}/{question_id}", json={"text_en": text_en}, headers=headers
-    )
 
 
 def test_uploaded_questions_are_translated_into_english(client, arena_challenge, admin_headers, model_gateway):
@@ -55,53 +43,6 @@ def test_the_translation_model_is_a_setting(client, arena_challenge, admin_heade
 
     question = questions_of(client, admin_headers, arena_challenge["id"])[0]
     assert question["translated_by"] == "anthropic/claude-opus-5.5"
-
-
-def test_a_failed_translation_is_kept_and_translate_missing_retries_it(
-    client, arena_challenge, admin_headers, model_gateway
-):
-    model_gateway.script(TRANSLATOR, fail="overloaded")
-    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS[:2])
-    failed = questions_of(client, admin_headers, arena_challenge["id"])
-    assert [q["text_en"] for q in failed] == [None, None]
-    assert all("overloaded" in q["translation_error"] for q in failed)
-
-    model_gateway.script(TRANSLATOR, output="What is emptiness?")
-    response = translate_missing(client, admin_headers, arena_challenge["id"])
-
-    assert response.status_code == 202, response.text
-    assert response.json() == {"translating": 2}
-    retried = questions_of(client, admin_headers, arena_challenge["id"])
-    assert [q["text_en"] for q in retried] == ["What is emptiness?"] * 2
-    assert [q["translation_error"] for q in retried] == [None, None]
-
-
-def test_translate_missing_leaves_translated_questions_alone(client, arena_challenge, admin_headers):
-    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS[:1])
-
-    assert translate_missing(client, admin_headers, arena_challenge["id"]).json() == {"translating": 0}
-
-
-def test_an_admin_corrects_the_english(client, arena_challenge, admin_headers, user_headers):
-    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS[:1])
-    question = questions_of(client, admin_headers, arena_challenge["id"])[0]
-
-    response = set_english(client, admin_headers, arena_challenge["id"], question["id"], "  What is emptiness?  ")
-
-    assert response.status_code == 200, response.text
-    assert response.json()["text_en"] == "What is emptiness?"
-    assert response.json()["translated_by"] == "admin"
-    battle_id = start_preset_battle(client, user_headers, arena_challenge["id"]).json()["id"]
-    assert read_battle(client, user_headers, battle_id)["input_text"] == "What is emptiness?"
-
-
-def test_only_admins_correct_the_english_and_never_to_nothing(client, arena_challenge, admin_headers, user_headers):
-    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS[:1])
-    question_id = questions_of(client, admin_headers, arena_challenge["id"])[0]["id"]
-
-    assert set_english(client, user_headers, arena_challenge["id"], question_id, "x").status_code == 403
-    assert set_english(client, admin_headers, arena_challenge["id"], question_id, "   ").status_code == 400
-    assert set_english(client, admin_headers, arena_challenge["id"], question_id, "x" * 2001).status_code == 400
 
 
 def test_models_get_the_english_question_and_are_told_to_answer_in_english(

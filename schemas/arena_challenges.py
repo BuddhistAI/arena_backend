@@ -7,8 +7,6 @@ from typing import Annotated, List, Literal, Optional
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus, ArenaChallengeType
-from ports.model_gateway import Completion
-from schemas.model_usage import UsageRead
 from schemas.platform import HumanConfiguration
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -38,23 +36,6 @@ class SkillFileRead(BaseModel):
         "(kept, for models to run if the Arena Challenge lets them) or 'skipped' (see note)",
     )
     note: Optional[str] = None
-
-
-class SkillPreviewRead(BaseModel):
-    """What creating an Arena Challenge from this zip would use. Nothing is
-    stored."""
-
-    file_name: str = Field(..., description="The uploaded zip's name")
-    sha256: str = Field(..., description="The SHA-256 of the uploaded zip")
-    name: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
-    description: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
-    license: Optional[str] = Field(None, description="From SKILL.md's frontmatter")
-    prompt: str = Field(..., description="The Arena Prompt it makes: SKILL.md, then its reference files")
-    files: List[SkillFileRead]
-    runnable_scripts: List[str] = Field(
-        ...,
-        description="The scripts models could run (.py, .sh, .js). Empty: ``scripts_enabled`` would be refused",
-    )
 
 
 class ArenaChallengeSkillRead(BaseModel):
@@ -152,25 +133,6 @@ class ArenaChallengeFromSkill(ArenaChallengeFields):
     )
 
 
-class ArenaChallengeRename(BaseModel):
-    """The changes an Arena Challenge accepts: its name and its description,
-    one or both. Any other field, such as the type, the prompt or a
-    language, is refused with 422."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: Optional[NonEmpty] = Field(None, description="The new display name")
-    description: Optional[Description] = Field(
-        None, description="The new card description; an empty string removes it"
-    )
-
-    @model_validator(mode="after")
-    def _something_to_change(self) -> "ArenaChallengeRename":
-        if self.name is None and self.description is None:
-            raise ValueError("Send a new name or description.")
-        return self
-
-
 class ArenaChallengeRead(BaseModel):
     """An Arena Challenge as anyone may read it."""
 
@@ -207,32 +169,3 @@ class ArenaChallengeRead(BaseModel):
     )
 
 
-class ArenaChallengeAccessChange(BaseModel):
-    """Open an Arena Challenge to anyone signed in, or restrict it to its
-    Arena Evaluators."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    access: ArenaChallengeAccess
-
-
-class TryPrompt(BaseModel):
-    """A draft Arena Prompt to run once on one Arena Model with sample text."""
-
-    model_config = ConfigDict(extra="forbid", protected_namespaces=())
-
-    model_id: NonEmpty = Field(..., description="The Arena Model's id, e.g. openai/gpt-5 or monlam/melong-2.8")
-    # Neither is stripped: the model gets them exactly as a Battle would.
-    prompt: str = Field(..., min_length=1, description="The draft Arena Prompt (the system message)")
-    text: str = Field(..., min_length=1, description="Sample input text (the user message)")
-
-
-class TryPromptRead(BaseModel):
-    """The model's output for the sample text, and what the call used."""
-
-    output: str
-    usage: UsageRead
-
-    @classmethod
-    def from_completion(cls, completion: Completion) -> "TryPromptRead":
-        return cls(output=completion.output, usage=UsageRead.from_usage(completion.usage))

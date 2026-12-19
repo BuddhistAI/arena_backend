@@ -4,7 +4,7 @@ and admins; a deleted one answers 410 so a shared link can say so."""
 
 import pytest
 
-from test_create_challenge import category, create_challenge, jsonl  # noqa: F401  (category is a fixture)
+from challenge_setup import category, create_challenge, jsonl  # noqa: F401
 from test_leaderboard import leaderboard, submit_scored
 from test_model_submission import (  # noqa: F401  (challenge, participant, span_challenge are fixtures)
     UNSCORABLE_SPANS,
