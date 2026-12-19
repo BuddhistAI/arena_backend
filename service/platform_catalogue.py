@@ -141,13 +141,45 @@ def stored(db, evaluation):
     return evaluation
 
 
+# Case counts of saved dataset versions, by (evaluation id, version). A saved
+# version never changes (an edit adds the next version), so a count, once
+# read, holds until the process restarts.
+_dataset_sizes: dict[tuple[str, int], int] = {}
+
+
+def dataset_size(db, evaluation_id, version):
+    """How many cases a dataset version holds, or None when there is none.
+
+    The database counts them, so the cases (thousands, for some datasets)
+    are never loaded just to be counted, and each version is counted once.
+    Lists call this for every evaluation on every request.
+    """
+    if not version:
+        return None
+    key = (str(evaluation_id), version)
+    if key not in _dataset_sizes:
+        size = (db.query(func.json_array_length(DatasetVersion.cases))
+                .filter(DatasetVersion.evaluation_id == evaluation_id, DatasetVersion.version == version)
+                .scalar())
+        if size is None:
+            return None  # not saved yet; it may be soon
+        _dataset_sizes[key] = size
+    return _dataset_sizes[key]
+
+
 def _human_rows(db, evaluation):
     if evaluation.arena_id is None:
         return [], 0, None
     arena = db.get(ArenaChallenge, evaluation.arena_id)
     skill = (arena.skill_source or {}) if arena else {}
     ratings = db.query(Rating, ArenaModel.display_name).join(ArenaModel, ArenaModel.id == Rating.arena_model_id).filter(Rating.arena_challenge_id == evaluation.arena_id).order_by(Rating.rating.desc(), Rating.vote_count.desc(), ArenaModel.display_name).all()
-    battles = db.query(Battle).filter(Battle.arena_challenge_id == evaluation.arena_id, Battle.status == BattleStatus.VOTED).all()
+    # Only what the ranking reads: never the questions or the answers, which
+    # are most of a vote's size.
+    battles = db.query(
+        Battle.model_a, Battle.model_b, Battle.result, Battle.execution, Battle.voted_at,
+        Battle.prompt_tokens_a, Battle.completion_tokens_a, Battle.cost_usd_a,
+        Battle.prompt_tokens_b, Battle.completion_tokens_b, Battle.cost_usd_b,
+    ).filter(Battle.arena_challenge_id == evaluation.arena_id, Battle.status == BattleStatus.VOTED).all()
     costs, credits, counts = defaultdict(list), defaultdict(float), defaultdict(int)
     metrics = defaultdict(list)
     configurations = {}
@@ -247,9 +279,9 @@ def _case_count(db, evaluation, method, run=None):
     if run is not None:
         return len(run.inputs)
     number = evaluation.benchmark_dataset_version if method == "script" else evaluation.dataset_version
-    version = db.query(DatasetVersion).filter_by(evaluation_id=evaluation.id, version=number).first() if number else None
-    if version is not None:
-        return len(version.cases)
+    size = dataset_size(db, evaluation.id, number)
+    if size is not None:
+        return size
     arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
     return arena.question_count if arena and method == "human" else None
 
@@ -369,9 +401,9 @@ def ranking(db, evaluation, user, method, *, run_id=None):
             description = f"Ranked by {label}; {'higher' if higher else 'lower'} is better. Each row uses this benchmark's locked dataset and scorer. Cost evidence is not recorded for uploaded predictions."
             total = board.total
             updated = benchmark.updated_at
-            tested_version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.benchmark_dataset_version).first() if evaluation.benchmark_dataset_version else None
+            tested_cases = dataset_size(db, evaluation.id, evaluation.benchmark_dataset_version)
             rows = [dict(rank=row.rank, model_id=row.preferred_model or str(row.submission_id), name=row.name,
-                score=row.headline_metric, sample_count=len(tested_version.cases) if tested_version else None, win_rate=None, avg_cost_usd=None, cost_sample_count=0,
+                score=row.headline_metric, sample_count=tested_cases, win_rate=None, avg_cost_usd=None, cost_sample_count=0,
                 skill_name=row.name if row.type == "skill" else None, download_url=row.download_url, submission_id=str(row.submission_id),
                 setup_url=None, skill_download_available=False,
                 submission_type=row.type.value, submitter=row.submitter) for row in board.rows]
@@ -438,7 +470,7 @@ def describe(db, evaluation, user, *, method=None, detail=False):
     can_participate = access.participates(db, evaluation, user)
     arena = db.get(ArenaChallenge, evaluation.arena_id) if evaluation.arena_id else None
     owner = db.get(User, evaluation.owner_id)
-    version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.dataset_version).first() if evaluation.dataset_version else None
+    case_count = dataset_size(db, evaluation.id, evaluation.dataset_version)
     if getattr(evaluation, "_legacy_id", None) and arena:
         from service.arena_evaluators import may_battle
         can_participate = evaluation.status == "published" and may_battle(db, arena, user)
@@ -477,13 +509,14 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   dataset_version=evaluation.dataset_version,
                   benchmark_dataset_version=evaluation.benchmark_dataset_version,
                   revision=evaluation.revision or 1, parent_id=str(evaluation.parent_id) if evaluation.parent_id else None,
-                  dataset_case_count=len(version.cases) if version else None,
+                  dataset_case_count=case_count,
                   created_at=evaluation.created_at, updated_at=evaluation.updated_at,
                   top_performing=top, best_value=value, cost_note=cost_note, result_summary=result_summary,
                   ranking_preview=preview,
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
-        if version and 'script' not in evaluation.methods and evaluation.status == 'draft':
+        if case_count is not None and 'script' not in evaluation.methods and evaluation.status == 'draft':
+            version = db.query(DatasetVersion).filter(DatasetVersion.evaluation_id == evaluation.id, DatasetVersion.version == evaluation.dataset_version).first()
             result['question_preview'] = question_stats(version.cases)
         result.update(configurations=evaluation.configurations, prompt=evaluation.prompt, skill_url=evaluation.skill_url, model_ids=evaluation.model_ids,
                       judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric, owner_id=evaluation.owner_id,

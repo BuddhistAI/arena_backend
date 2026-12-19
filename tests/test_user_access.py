@@ -56,3 +56,39 @@ def test_budget_access(client, funded, user_headers, admin_headers):
     assert change(client, admin_headers, uid, "grant").status_code == 409
     assert change(client, admin_headers, uid, "unblock").is_success
     assert client.get(path, headers=user_headers).json()["teams"] == []
+
+
+def test_a_second_login_with_a_registered_email_is_refused_clearly_and_leaves_the_session_usable(db, make_user, monkeypatch):
+    existing = make_user(name="clash")
+    claims = {"sub": "google-oauth2|another-login", "https://pecha-tool/email": existing.email,
+              "https://pecha-tool/picture": "https://example.org/p.png"}
+    monkeypatch.setattr(auth, "auth0_verify_token", lambda token: claims)
+    token = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test")
+    with pytest.raises(HTTPException) as exc:
+        auth.authenticate(token, db)
+    assert exc.value.status_code == 401
+    assert "another way" in exc.value.detail
+    # The failed insert was undone, so the same session still answers.
+    assert db.get(type(existing), existing.id).email == existing.email
+    assert db.get(type(existing), claims["sub"]) is None
+
+
+def test_two_first_requests_from_a_new_login_both_sign_in(db, monkeypatch):
+    from models.user import User
+    claims = {"sub": "auth0|brand-new", "https://pecha-tool/email": "brand-new@example.org",
+              "https://pecha-tool/picture": "https://example.org/p.png"}
+    monkeypatch.setattr(auth, "auth0_verify_token", lambda token: claims)
+    token = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test")
+    # Another request creates the account between this one's lookup and insert.
+    real_add = db.add
+    def add_after_other_request(row):
+        if isinstance(row, User):
+            from database import SessionLocal
+            other = SessionLocal()
+            other.add(User(id=claims["sub"], username="brand-new", first_name="", last_name="",
+                           email=claims["https://pecha-tool/email"], role="user", picture="p"))
+            other.commit()
+            other.close()
+        real_add(row)
+    monkeypatch.setattr(db, "add", add_after_other_request)
+    assert auth.authenticate(token, db).id == claims["sub"]

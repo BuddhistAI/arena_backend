@@ -9,6 +9,7 @@ from database import get_db
 from models.user import ADMIN_ROLE, User
 import os
 from functools import lru_cache
+from sqlalchemy.exc import IntegrityError
 
 # Auth0 configuration
 AUTH0_DOMAIN = os.getenv("AUTH0_DOMAIN")
@@ -145,10 +146,28 @@ def get_or_create_user_from_token(db: Session, token_payload: Dict[str, Any]) ->
         )
         
         db.add(user)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Undo the failed insert so this request's session stays usable.
+            db.rollback()
+            # Two first requests from a new login race to create the account:
+            # the other one won, so use its row.
+            existing = db.query(User).filter(User.id == user_id).first()
+            if existing:
+                return existing
+            # The email belongs to an account that signs in with another
+            # login method (a password, say, and now Google). Linking the two
+            # is a staff decision, not something a token may do.
+            print(f"❌ Sign-in refused: {user_id} uses an email registered to another login")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This email already has an account that signs in another way. "
+                       "Sign in the way you did before, or ask staff to link the two.",
+            ) from None
         db.refresh(user)
-        
-        print(f"✅ Created new user: {username} ({user_email})")
+
+        print(f"✅ Created new user: {username}")
     
     return user
 
