@@ -263,3 +263,21 @@ def test_human_vote_floor_counts_each_configuration_and_unseen_participants(vote
     assert summary["entry_count"] == 2 and summary["least_votes"] == votes
     top, _ = recommendations(dict(method="human", rows=rows, result_summary=summary, metric_label="Elo"))
     assert (top is not None) is eligible
+
+
+def test_voted_lists_only_the_evaluations_this_person_has_voted_in(
+    client, user_headers, make_user, headers_for, battle_worker, provider,
+):
+    voted_in = publish(client, user_headers, draft(client, user_headers, name="Voted in", methods=["human"]))
+    untouched = publish(client, user_headers, draft(client, user_headers, name="Not voted in", methods=["human"]))
+    for evaluation in (voted_in, untouched):
+        cases(client, user_headers, evaluation)
+    battle_id = ready_battle(client, user_headers, voted_in["arena_id"], battle_worker)
+    assert vote(client, user_headers, battle_id, "a").status_code == 200
+    # A Battle shown but not voted on does not count.
+    ready_battle(client, user_headers, untouched["arena_id"], battle_worker)
+    mine = client.get("/platform/evaluations", params={"method": "human", "voted": True}, headers=user_headers).json()
+    assert [item["name"] for item in mine["items"]] == ["Voted in"] and mine["total"] == 1
+    other = headers_for(make_user("user", "someone-else"))
+    assert client.get("/platform/evaluations", params={"voted": True}, headers=other).json()["total"] == 0
+    assert client.get("/platform/evaluations", params={"voted": True}).status_code == 401

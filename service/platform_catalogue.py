@@ -534,16 +534,27 @@ def all_visible(db, user):
     return result
 
 
-def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, exclude=None, ranked_only=False,
-                     unranked_only=False, per_method=False, limit=100, offset=0):
+def voted_arenas(db, user):
+    """The arenas this person has cast at least one vote in."""
+    rows = db.query(Battle.arena_challenge_id).filter(Battle.user_id == user.id, Battle.voted_at.isnot(None)).distinct()
+    return {arena_id for arena_id, in rows}
+
+
+def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, voted=False,
+                     exclude=None, ranked_only=False, unranked_only=False, per_method=False, limit=100, offset=0):
     if mine and user is None:
         raise HTTPException(401, "Sign in to see your evaluations.")
+    if voted and user is None:
+        raise HTTPException(401, "Sign in to see the evaluations you voted in.")
+    arenas = voted_arenas(db, user) if voted else None
     wanted_tags = {fold(tag.strip()) for tag in (tags if isinstance(tags, list) else (tags or "").split(",")) if tag.strip()}
     result = []
     for evaluation in all_visible(db, user):
         if exclude and public_id(evaluation) == exclude:
             continue
         if mine and not access.manages(evaluation, user):
+            continue
+        if arenas is not None and evaluation.arena_id not in arenas:
             continue
         if not mine and evaluation.status == "draft":
             continue
