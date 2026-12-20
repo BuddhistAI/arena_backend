@@ -65,6 +65,9 @@ class GatewayModel:
         provider: The inference provider that serves it: ``OpenRouter``, or
             a configured provider's name, e.g. ``Monlam``.
         supports_tools: Whether the model can call tools (``complete_turn``).
+        specialist_languages: Language codes a configured provider's model
+            is built for, e.g. ``("bo",)`` for Monlam Melong; model
+            suggestions offer it as a specialist for them.
     """
 
     id: str
@@ -77,6 +80,7 @@ class GatewayModel:
     provider: str = OPENROUTER
     supports_tools: bool = False
     context_length: Optional[int] = None
+    specialist_languages: Tuple[str, ...] = ()
 
     @property
     def is_free_variant(self) -> bool:

@@ -462,7 +462,7 @@ def next_version(db, evaluation, user, now, storage_factory):
         return existing
     new = Evaluation(owner_id=user.id, parent_id=evaluation.id, source_dataset_version=current.version,
         revision=(evaluation.revision or 1) + 1, name=evaluation.name,
-        description=evaluation.description, source_details=evaluation.source_details, task=evaluation.task, input_language=evaluation.input_language,
+        description=evaluation.description, source_details=evaluation.source_details, source_keys=evaluation.source_keys, task=evaluation.task, input_language=evaluation.input_language,
         output_language=evaluation.output_language, tags=evaluation.tags, methods=evaluation.methods,
         participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
         status="draft", prompt=None if evaluation.skill_url else evaluation.prompt, skill_url=evaluation.skill_url,

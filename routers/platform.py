@@ -23,10 +23,11 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
+from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
 from service import studio_translation
@@ -141,6 +142,34 @@ def models(_user: Actor, db: DB, gateway: ModelGateway = Depends(get_model_gatew
     return OpenRouterListRead(models=[OpenRouterModelRead.from_model(model) for model in offered])
 
 
+def _draft(db, user, gateway, context) -> "advisor.Draft":
+    details = context.source_details.stored() if context.source_details else None
+    return advisor.Draft(task=context.task, input_language=context.input_language, output_language=context.output_language,
+                         methods=tuple(context.methods), needs_tools=context.needs_tools,
+                         source_keys=source_keys.for_draft(db, user, gateway, details))
+
+
+@router.post("/model-suggestions")
+def model_suggestions(body: ModelSuggestionRequest, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    """Models to compare and, for AI grading, judges, each with its reason.
+    Comes from the live model list and results this user may see; no LLM."""
+    try:
+        offered = provider_catalogue(db, user, gateway)
+        result = advisor.suggest(db, user, offered, _draft(db, user, gateway, body.context), now=clock(), goal=body.goal,
+                                 budget_usd=body.budget_usd, include_ids=body.include_ids, exclude_ids=body.exclude_ids,
+                                 count=body.count, usage=advisor.public_usage(db))
+    except ModelGatewayError as exc:
+        raise _provider_error(exc) from None
+    return result.as_dict()
+
+
+@router.post("/model-assistant")
+def model_assistant(body: ModelAssistantRequest, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    """One reply of the step-3 model assistant. Every model it shows comes
+    from ``model_suggestions``' engine; the platform pays, within a daily cap."""
+    return assistant.reply(db, user, gateway, body, now=clock())
+
+
 @router.get("/models/public-usage")
 def public_usage(db: DB, user: Actor):
     """Count public evaluation selections, not private activity or provider traffic."""
@@ -206,9 +235,19 @@ def create_with_inputs(db: DB, user: Actor, clock: Now, setup: str = Form(...),
     return catalogue.describe(db, row, user, detail=True)
 
 
+def _refresh_source_keys(background_tasks: BackgroundTasks, row, gateway_factory) -> None:
+    """Write the evaluation's source keys (for model suggestions) after the response."""
+    import database
+
+    if row.source_details or row.source_keys:
+        background_tasks.add_task(source_keys.refresh, database.SessionLocal, gateway_factory, row.id)
+
+
 @router.post("/evaluations", status_code=201)
-def create_evaluation(body: EvaluationCreate, db: DB, user: Actor, clock: Now):
+def create_evaluation(body: EvaluationCreate, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
+                      gateway_factory=Depends(get_model_gateway_lazily)):
     row = evaluations.create(db, body, user, clock())
+    _refresh_source_keys(background_tasks, row, gateway_factory)
     return catalogue.describe(db, row, user, detail=True)
 
 
@@ -218,9 +257,13 @@ def read_evaluation(evaluation_id: str, db: DB, user: Viewer, method: Optional[s
 
 
 @router.patch("/evaluations/{evaluation_id}")
-def update_evaluation(evaluation_id: str, body: EvaluationPatch, db: DB, user: Actor, clock: Now):
+def update_evaluation(evaluation_id: str, body: EvaluationPatch, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
+                      gateway_factory=Depends(get_model_gateway_lazily)):
     row = catalogue.lookup(db, evaluation_id, user, manage=True)
+    before = row.source_details
     row = evaluations.patch(db, row, body, user, clock())
+    if row.source_details != before:
+        _refresh_source_keys(background_tasks, row, gateway_factory)
     return catalogue.describe(db, row, user, detail=True)
 
 
