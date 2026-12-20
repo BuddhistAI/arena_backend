@@ -45,7 +45,10 @@ def test_a_name_that_exists_in_any_language_gives_back_that_term(client, user_he
     again = add(client, user_headers, "task", {"bo": " པཱ་ལིའི་ཚིག་ཚན་སྒྲིག་པ། "}, "bo")
     assert again["existing"] and again["key"] == first["key"]
     # A built-in task, by its id or English name, whatever the case.
-    assert add(client, user_headers, "task", {"en": "questions & ANSWERS"})["key"] == "question_answer"
+    draft(client, user_headers)
+    term = add(client, user_headers, "task", {"en": "questions & ANSWERS"})
+    assert term["key"] == "question_answer" and term["names"] == {"en": "Buddhist Knowledge"}
+    assert add(client, user_headers, "task", {"en": "Buddhist Knowledge"})["key"] == "question_answer"
     assert add(client, user_headers, "task", {"en": "translation"})["existing"]
     # A default tag by its Tibetan name.
     tag = add(client, user_headers, "tag", {"bo": "དབུ་མ།"}, "bo")
