@@ -3,8 +3,8 @@
 The `/platform` API adds discovery, contributor-owned evaluations, resources and
 support information around the existing Arena and scorer engines. Existing
 human battles, Elo updates, submissions, skill imports and Auth0 authentication
-remain authoritative. No demonstration scores or model recommendations are
-seeded.
+remain authoritative. No demonstration scores are seeded; model suggestions
+come only from real results (see *Model suggestions and the model assistant*).
 
 ## Discovery and permissions
 
@@ -110,6 +110,52 @@ answers before acceptance. Existing locked script benchmarks are never changed.
 `POST /{id}/next-version` creates an idempotent draft using the reviewed cases
 and, for rule-based grading, a new benchmark with the same scorer. Old files and
 scores stay attached to the old version.
+
+## Model suggestions and the model assistant
+
+Step 3 of the Studio form offers a chat, the **model assistant**, that asks
+where the questions come from, then suggests models to compare and, for AI
+grading only, judges. Rule-based grading has no model step and no assistant.
+The user ticks what to keep and adds it to their list; the form's own search
+("Find them yourself") stays beside it.
+
+- `POST /platform/model-suggestions` is the deterministic engine
+  (`service/model_advisor.py`); no LLM decides. Candidates are the user's
+  offered text models (with tools when the skill runs scripts). Evidence is each
+  model's place in the rankings of published evaluations **whose results the
+  user may see** — never drafts or team-only results — as a percentile,
+  weighted by similarity and by `min(1, votes / 30)`. Similarity tiers, closest
+  first: `source` (same task, languages, subject and tradition or textbook
+  tradition), `tradition` (same task and languages, tradition or subject),
+  `languages` (same task and languages), `input_language` (any task). The
+  closest tier with evidence is returned as `evidence_tier`.
+- Contestants (default 6): top-ranked models, at most two per model family
+  (the id's prefix), one **specialist** for the draft's languages (a configured
+  model's `specialist_languages`), the **cheapest** model as a baseline, and a
+  **newcomer** released in the last 60 days with little evidence. `goal`
+  `best | field | cheap` and `budget_usd` change the choice.
+- Judges (AI grading only): three OpenRouter models from families **no
+  contestant belongs to**, each from a different family.
+- Every item carries a `tag` and a `reason` `{code, params}` built from real
+  numbers (rank, evaluations, votes); with no evidence the reason says so.
+- Source details stay free text. `platform_evaluation.source_keys` holds
+  lower-case English keys of tradition, subject, textbook tradition and class
+  (e.g. དགེ་ལུགས་ → `geluk`), written in the background after a save. Latin
+  text is folded without a model; other scripts go to the assistant model,
+  falling back to the folded text. `python -m service.source_keys` backfills.
+- `POST /platform/model-assistant` (`service/model_assistant.py`) is
+  stateless: the request carries the draft, the UI `locale` and at most 20
+  messages (16,000 characters), and gets `{reply, choices, suggestion,
+  source_details}`. The LLM reaches the engine only through tools
+  (`suggest_models`, `explain`, `save_source_details`, `respond`; at most four
+  calls a reply), and `suggestion` is always the engine's last result, so the
+  chat cannot add a model. The platform pays: `ARENA_ASSISTANT_MODEL`,
+  `ARENA_ASSISTANT_DAILY_MESSAGES` per user (admins exempt) and
+  `ARENA_ASSISTANT_MONTHLY_USD` for everyone, counted in
+  `model_assistant_usage`; past either cap it answers 429, and a provider
+  failure answers 502, with the pickers still usable.
+- Not yet: a pilot run before the full run, and ranking judges by agreement
+  with human votes (no evaluation has both kinds of verdict yet).
 
 ## Human battle generation settings
 
