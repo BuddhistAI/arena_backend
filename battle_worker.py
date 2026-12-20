@@ -254,7 +254,10 @@ class BattleWorker:
             models={side: info["model_id"] for side, info in battle.execution.items()} if battle.execution else {"a": battle.model_a, "b": battle.model_b},
             execution=battle.execution or {},
             files={side: configurations.resources(db, self.storage, info) for side, info in (battle.execution or {}).items()},
-            settings={side: replace(human_generation.from_snapshot(battle.generation_settings, side), **caps) for side in SIDES},
+            # A funded Battle's price caps allow no per-request charges, so its
+            # models do not search the web whatever its starter chose.
+            settings={side: replace(human_generation.from_snapshot(battle.generation_settings, side), **caps,
+                                    **({"web_search": False} if caps else {})) for side in SIDES},
             snapshot_key=arena_challenge.skill_source["snapshot_key"] if arena_challenge.scripts_enabled else None,
         )
 
@@ -357,7 +360,8 @@ class BattleWorker:
                 status="failed" if outcome.error else "completed") for side, outcome in sides.items()}
         for side, outcome in sides.items():
             if outcome.completion is not None:
-                battle.record_side(side, outcome.completion.output, outcome.completion.usage)
+                battle.record_side(side, outcome.completion.output, outcome.completion.usage,
+                                   outcome.completion.citations)
         if request.snapshot_key is not None or any(
             info["harness"] == configurations.SCRIPTS for info in request.execution.values()
         ):

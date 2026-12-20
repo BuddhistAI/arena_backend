@@ -7,6 +7,7 @@ checks what survived and that the result matches the models.
 
 import os
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -31,15 +32,24 @@ def legacy_database(app, db, alembic_cfg):
     from alembic import command
 
     import database
-    from models import Category, Model, User
+    from models import Category, Model
 
     command.stamp(alembic_cfg, "head")
     command.downgrade(alembic_cfg, PREVIOUS_REVISION)
     try:
-        user = User(id="auth0|legacy", username="legacy", email="legacy@example.org", role="admin")
+        # SQL, not the model: the model has columns that later migrations add
+        # (web_search), which the table at this revision does not have yet.
+        db.execute(
+            text(
+                "INSERT INTO \"user\" (id, username, email, role, created_at, updated_at) "
+                "VALUES (:id, :username, :email, 'admin', now(), now())"
+            ),
+            {"id": "auth0|legacy", "username": "legacy", "email": "legacy@example.org"},
+        )
+        user = SimpleNamespace(id="auth0|legacy")
         category = Category(name="OCR", created_by=user.id, updated_by=user.id)
         model = Model(name="legacy-ocr-model", created_by=user.id, updated_by=user.id)
-        db.add_all([user, category, model])
+        db.add_all([category, model])
         db.commit()
 
         challenge_id, submission_id = uuid.uuid4(), uuid.uuid4()

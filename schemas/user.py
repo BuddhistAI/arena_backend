@@ -38,6 +38,16 @@ class UserUpdate(BaseModel):
     first_name: Optional[str] = Field(None, description="First name of the user")
     last_name: Optional[str] = Field(None, description="Last name of the user")
     picture: Optional[str] = Field(None, description="Profile picture url (optional)")
+    web_search: Optional[bool] = Field(
+        None, description="Whether the models in the user's Battles may search the web first"
+    )
+
+    @field_validator("web_search")
+    @classmethod
+    def _web_search_given(cls, web_search: Optional[bool]) -> bool:
+        if web_search is None:
+            raise ValueError("Give true or false.")
+        return web_search
 
     @field_validator("username")
     @classmethod
@@ -48,6 +58,7 @@ class UserUpdate(BaseModel):
 
 class UserRead(UserBase):
     id: str = Field(..., description="Auth0 user ID")
+    web_search: bool = Field(True, description="Whether the models in the user's Battles may search the web first")
     created_at: datetime = Field(..., description="Creation timestamp of the user")
     updated_at: datetime = Field(..., description="Last update timestamp of the user")
 
@@ -61,3 +72,4 @@ class UserResponse(UserBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
     photo_url: Optional[str] = Field(None, description="The uploaded photo, if any; never the Auth0 picture")
+    web_search: bool = Field(True, description="Whether the models in the user's Battles may search the web first")

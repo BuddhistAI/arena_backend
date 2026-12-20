@@ -32,6 +32,7 @@ import requests
 from ports.model_gateway import (
     COMPLETION_TIMEOUT_SECONDS,
     OPENROUTER,
+    Citation,
     Completion,
     GatewayModel,
     GenerationSettings,
@@ -57,6 +58,15 @@ KEY_VARIABLE = "OPENROUTER_API_KEY"
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_APP_TITLE = "BuddhistAI Arena"
 LIST_MODELS_TIMEOUT_SECONDS = 30
+
+WEB_SEARCH_TOOL: Dict[str, Any] = {
+    "type": "openrouter:web_search",
+    # Exa for every model, never a provider's own search, so both sides of
+    # a Battle search alike; results capped so one answer's searches stay cheap.
+    "parameters": {"engine": "exa", "max_results": 5, "max_total_results": 10},
+}
+"""OpenRouter's beta web search server tool, sent where ``settings.web_search``
+is on. OpenRouter runs the searches; the model decides whether to search."""
 
 Answer = TypeVar("Answer", Completion, Turn)
 
@@ -198,6 +208,8 @@ def _chat_completion_request(model_id: str, system: str, user: str, settings: Ge
     routing = price_capped_routing(settings)
     if routing is not None:
         payload["provider"] = routing
+    if settings.web_search:
+        payload["tools"] = [WEB_SEARCH_TOOL]
     return payload
 
 
@@ -216,7 +228,7 @@ def _turn_request(
     payload = _chat_completion_request(model_id, "", "", settings)
     payload["messages"] = [dict(message) for message in messages]
     payload["reasoning"]["exclude"] = False
-    payload["tools"] = [
+    payload["tools"] = payload.get("tools", []) + [
         {
             "type": "function",
             "function": {"name": tool.name, "description": tool.description, "parameters": dict(tool.parameters)},
@@ -264,7 +276,8 @@ def _turn(model_id: str, body: Dict[str, Any], *, require_billing: bool = False)
     reason = error_message(choice)
     if not calls or reason:
         completion = _completion(model_id, body, require_billing=require_billing)
-        return Turn(completion.output, (), completion.usage, {"role": "assistant", "content": completion.output})
+        return Turn(completion.output, (), completion.usage, {"role": "assistant", "content": completion.output},
+                    completion.citations)
     if not body.get("_stream_complete", True):
         raise ModelGatewayError(f"{model_id}'s answer was cut off")
     sent_back: Dict[str, Any] = {
@@ -278,7 +291,22 @@ def _turn(model_id: str, body: Dict[str, Any], *, require_billing: bool = False)
     if message.get("reasoning_details"):
         sent_back["reasoning_details"] = message["reasoning_details"]
     cost = _billed_cost(body.get("usage") or {}) if require_billing else price(body.get("usage") or {}, "cost")
-    return Turn(message.get("content") or "", calls, _usage(model_id, body, choice, cost), sent_back)
+    return Turn(message.get("content") or "", calls, _usage(model_id, body, choice, cost), sent_back,
+                _citations(message))
+
+
+def _citations(message: Any) -> Tuple[Citation, ...]:
+    """The web pages a message's ``url_citation`` annotations cite, each
+    once, in the order first cited."""
+    found: Dict[str, Citation] = {}
+    annotations = message.get("annotations") if isinstance(message, dict) else None
+    for annotation in annotations if isinstance(annotations, list) else ():
+        cited = annotation.get("url_citation") if isinstance(annotation, dict) else None
+        url = cited.get("url") if isinstance(cited, dict) else None
+        if isinstance(url, str) and url and url not in found:
+            title = cited.get("title")
+            found[url] = Citation(url=url, title=title if isinstance(title, str) else "")
+    return tuple(found.values())
 
 
 def _tool_calls(message: Mapping[str, Any]) -> Tuple[ToolCall, ...]:
@@ -306,7 +334,7 @@ def _completion(model_id: str, body: Dict[str, Any], *, require_billing: bool = 
         cost = _billed_cost(usage)
     else:
         cost = price(usage, "cost")
-    completion = Completion(output=output, usage=_usage(model_id, body, choice, cost))
+    completion = Completion(output=output, usage=_usage(model_id, body, choice, cost), citations=_citations(message))
     if empty_completed:
         raise ModelGatewayNoVisibleAnswer(completion)
     return completion

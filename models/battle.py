@@ -11,7 +11,7 @@ States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
 
 import enum
 import uuid
-from typing import Literal, Optional, Tuple
+from typing import Literal, Optional, Sequence, Tuple
 
 from sqlalchemy import (
     CheckConstraint,
@@ -33,7 +33,7 @@ from sqlalchemy.orm import column_property, relationship
 from database import Base
 from models.arena_challenge import ArenaChallenge
 from models.columns import EnumString, one_of
-from ports.model_gateway import Usage
+from ports.model_gateway import Citation, Usage
 
 INPUT_TEXT_MAX_CHARACTERS = 2000
 
@@ -126,6 +126,10 @@ class Battle(Base):
     script_runs = Column(JSON, nullable=True)
     output_a = Column(String, nullable=True)
     output_b = Column(String, nullable=True)
+    # The web pages each side's answer cites, where its model searched the
+    # web: {"a": [{"url", "title"}, ...], "b": [...]}. Null until generated,
+    # and where neither side cited a page. Admins only, like the settings.
+    citations = Column(JSON, nullable=True)
     # Each output translated into the source text's language (one translation
     # model, both sides alike), once the Battle is ready; null until then,
     # and always where ``source_text`` is null.
@@ -173,9 +177,13 @@ class Battle(Base):
             provider=getattr(self, f"provider_{side}"),
         )
 
-    def record_side(self, side: Side, output: str, usage: Usage) -> None:
-        """Store ``side``'s output and what its call used."""
+    def record_side(self, side: Side, output: str, usage: Usage, citations: Sequence[Citation] = ()) -> None:
+        """Store ``side``'s output, what its call used, and the web pages it
+        cites, if any."""
         setattr(self, f"output_{side}", output)
+        if citations:
+            self.citations = {**(self.citations or {}),
+                              side: [{"url": cited.url, "title": cited.title} for cited in citations]}
         setattr(self, f"prompt_tokens_{side}", usage.prompt_tokens)
         setattr(self, f"completion_tokens_{side}", usage.completion_tokens)
         setattr(self, f"cost_usd_{side}", usage.cost_usd)

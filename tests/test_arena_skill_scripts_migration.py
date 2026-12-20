@@ -30,20 +30,27 @@ def before_the_migration(app):
     command.upgrade(cfg, "head")
 
 
-def test_existing_arena_challenges_run_no_scripts(before_the_migration, make_user):
+def test_existing_arena_challenges_run_no_scripts(before_the_migration):
     import database
     from alembic import command
 
     assert not _has("arena_challenge", "scripts_enabled") and not _has("battle", "script_runs")
-    admin = make_user("admin")
     with database.engine.begin() as conn:
+        # SQL, not the model: the user model has columns that later
+        # migrations add (web_search).
+        conn.execute(
+            text(
+                "INSERT INTO \"user\" (id, username, email, role, created_at, updated_at) "
+                "VALUES ('auth0|admin', 'admin', 'admin@example.org', 'admin', now(), now())"
+            )
+        )
         conn.execute(
             text(
                 "INSERT INTO arena_challenge (id, name, source_language, target_language, prompt, status, "
                 "created_by, created_at) VALUES (gen_random_uuid(), 'Old', 'bo', 'en', 'Translate.', 'live', "
                 ":admin, now())"
             ),
-            {"admin": admin.id},
+            {"admin": "auth0|admin"},
         )
 
     command.upgrade(before_the_migration, REVISION)

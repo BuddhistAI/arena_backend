@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime
+from sqlalchemy import Boolean, Column, String, DateTime, true
 from database import Base
 import datetime
 
@@ -15,5 +15,9 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     picture = Column(String, nullable=True)
     role = Column(String, nullable=False, default='user')  # User role
+    # Whether the models in this user's Battles may search the web first
+    # (a Settings choice, on unless they turn it off). Each Battle copies it
+    # when it starts.
+    web_search = Column(Boolean, nullable=False, default=True, server_default=true())
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.datetime.now(datetime.timezone.utc))
     updated_at = Column(DateTime, nullable=False, default=lambda: datetime.datetime.now(datetime.timezone.utc), onupdate=lambda: datetime.datetime.now(datetime.timezone.utc))
