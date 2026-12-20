@@ -271,14 +271,15 @@ def _next_question(
 ) -> ArenaQuestion:
     """The question to give ``user``'s next Battle: the one given to this user
     least, then the one battled least by anyone, Failed Battles aside; ties
-    at random. Once any question is in both languages, only those that are
+    at random. A Battle decided without this user (``auto_result``) does not
+    count as given to them: they get that question again, with another pair. Once any question is in both languages, only those that are
     are given, so every Battle tests the models in English. Locked for share, so it cannot be deleted before the Battle
     that uses it is stored."""
     counted = and_(Battle.question_id == ArenaQuestion.id, Battle.status != BattleStatus.FAILED)
     rows = (
         db.query(
             ArenaQuestion.id,
-            func.count(Battle.id).filter(Battle.user_id == user.id),
+            func.count(Battle.id).filter(Battle.user_id == user.id, Battle.auto_result.is_(None)),
             func.count(Battle.id),
             or_(ArenaQuestion.text_en.isnot(None), ArenaQuestion.text_bo.isnot(None)),
         )
@@ -360,8 +361,9 @@ class BattleQuota:
 
 def quota(db: Session, user: User, now: datetime.datetime, daily_battle_limit: int) -> BattleQuota:
     """How many Battles ``user`` has started on ``now``'s UTC day, Failed
-    Battles aside, and when the count resets (the next 00:00 UTC). A Battle
-    counts on the day it was started, whenever it is voted on."""
+    Battles and those decided without them (``auto_result``) aside, and when
+    the count resets (the next 00:00 UTC). A Battle counts on the day it was
+    started, whenever it is voted on."""
     day_start = datetime.datetime.combine(now.date(), datetime.time())
     resets_at = day_start + datetime.timedelta(days=1)
     used = (
@@ -371,6 +373,7 @@ def quota(db: Session, user: User, now: datetime.datetime, daily_battle_limit: i
             Battle.created_at >= day_start,
             Battle.created_at < resets_at,
             Battle.status != BattleStatus.FAILED,
+            Battle.auto_result.is_(None),
         )
         .scalar()
     )

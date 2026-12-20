@@ -43,8 +43,8 @@ class QuestionUsed(Exception):
 def done_by(db: Session, user: Optional[User]) -> Dict[uuid.UUID, int]:
     """For each Arena Challenge, how many of its questions ``user`` has
     finished: voted on or skipped at least once. A question finished twice
-    counts once; an Open or Failed Battle does not count. Empty for an
-    anonymous visitor."""
+    counts once; an Open or Failed Battle does not count, nor one decided
+    without them (``auto_result``). Empty for an anonymous visitor."""
     if user is None:
         return {}
     rows = (
@@ -53,6 +53,7 @@ def done_by(db: Session, user: Optional[User]) -> Dict[uuid.UUID, int]:
         .filter(
             Battle.user_id == user.id,
             Battle.status.in_((BattleStatus.VOTED, BattleStatus.SKIPPED)),
+            Battle.auto_result.is_(None),
         )
         .group_by(ArenaQuestion.arena_challenge_id)
         .all()

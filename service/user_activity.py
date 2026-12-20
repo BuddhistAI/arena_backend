@@ -9,7 +9,9 @@ def summary(db, user_id):
     """Counts of ``user_id``'s own activity: votes cast, the challenges they
     voted in, questions of theirs accepted into others' evaluations, and the
     evaluations they set up (archived ones left out)."""
-    voted = db.query(Battle).filter(Battle.user_id == user_id, Battle.status == BattleStatus.VOTED)
+    # A Battle decided without its starter (``auto_result``) is not their Vote.
+    voted = db.query(Battle).filter(Battle.user_id == user_id, Battle.status == BattleStatus.VOTED,
+                                    Battle.auto_result.is_(None))
     votes = voted.count()
     challenges = voted.with_entities(func.count(func.distinct(Battle.arena_challenge_id))).scalar() or 0
     accepted = (db.query(CaseContribution.cases)
