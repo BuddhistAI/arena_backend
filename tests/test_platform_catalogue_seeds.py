@@ -42,3 +42,11 @@ def test_primary_tasks_and_grading_labels(client):
     assert [(item["id"], item["label"]) for item in options["methods"]] == [
         ("human", "Human grading"), ("ai", "AI grading"), ("script", "Rule-based grading"),
     ]
+
+
+def test_buddhistai_reference_links_use_main_docs():
+    by_id = {row["id"]: row for row in INITIAL}
+    assert by_id["buddhistai-learn"]["url"] == "https://buddhistai.org/docs?article=learn%2FREADME.md#reference"
+    assert by_id["buddhistai-directory"]["url"] == "https://buddhistai.org/docs?article=directory%2FREADME.md#reference"
+    assert by_id["buddhistai-gepa"]["url"] == "https://buddhistai.org/docs?article=learn%2Fimprove-your-skill-with-gepa.md#reference"
+    assert all("buddhistai.github.io/knowledge-base" not in (row.get("url") or "") for row in INITIAL)
