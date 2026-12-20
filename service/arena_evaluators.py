@@ -98,7 +98,8 @@ def list_evaluators(db: Session, arena_challenge_id: uuid.UUID) -> List[Evaluato
     by username), each with their Votes there."""
     votes = (
         db.query(Battle.user_id, func.count(Battle.id).label("votes"))
-        .filter(Battle.arena_challenge_id == arena_challenge_id, Battle.status == BattleStatus.VOTED)
+        .filter(Battle.arena_challenge_id == arena_challenge_id, Battle.status == BattleStatus.VOTED,
+                Battle.auto_result.is_(None))
         .group_by(Battle.user_id)
         .subquery()
     )

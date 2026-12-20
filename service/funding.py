@@ -85,8 +85,10 @@ def sponsored(db):
 
 def _side_maximum(settings, caps, scripts):
     """The most one answer can cost, in millionths of a USD. One that runs
-    scripts takes several model calls, held to this by ``InputBudget``."""
-    inputs, outputs = (script_tool.INPUT_CALLS, script_tool.MAX_CALLS + 1) if scripts else (1, 1)
+    scripts takes several model calls, held to this by ``InputBudget``; a
+    direct one may be asked twice, when its first answer has no visible text
+    (``battle_worker``)."""
+    inputs, outputs = (script_tool.INPUT_CALLS, script_tool.MAX_CALLS + 1) if scripts else (2, 2)
     return (inputs * INPUT_LIMIT * Decimal(str(caps["input_price"])) +
             outputs * settings["max_tokens"] * Decimal(str(caps["output_price"])))
 

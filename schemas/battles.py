@@ -178,6 +178,11 @@ class BattleRead(BaseModel):
     )
     created_at: datetime.datetime
     voted_at: Optional[datetime.datetime] = None
+    auto_result: Optional[str] = Field(
+        None,
+        description="Why the result was set without the starter's Vote: no_visible_answer where a model still "
+        "gave no visible answer after one retry (it loses; both are poor if neither answered); null for a Vote",
+    )
 
 
 class BattleAdminRead(BattleRead):
@@ -196,6 +201,8 @@ class BattleAdminRead(BattleRead):
     usage_a: Optional[UsageRead] = None
     usage_b: Optional[UsageRead] = None
     generation_settings: Optional[dict] = Field(None, description="Saved per-side generation settings; null for legacy battles")
+    finish_reasons: Optional[dict] = Field(
+        None, description="Each side's finish reason per model call, retry included, e.g. {\"a\": [\"length\", \"stop\"]}")
     citations: Optional[dict] = Field(None, description="Web pages each side's answer cites, where its model searched the web")
 
 
@@ -216,6 +223,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         usage_a=_usage(battle, "a"),
         usage_b=_usage(battle, "b"),
         generation_settings=battle.generation_settings,
+        finish_reasons=battle.finish_reasons,
         citations=battle.citations,
     )
 
@@ -267,11 +275,13 @@ def _fields(battle: Battle, *, show_models: bool, show_outputs: bool, show_scrip
         note=battle.note,
         created_at=battle.created_at,
         voted_at=battle.voted_at,
+        auto_result=battle.auto_result,
     )
 
 
 def _output_translation(battle: Battle) -> Optional[str]:
-    if battle.source_text is None or battle.output_a is None or battle.output_b is None:
+    # A Battle decided without a voter is not translated.
+    if battle.source_text is None or battle.output_a is None or battle.output_b is None or battle.auto_result:
         return None
     if battle.output_translation_error is not None:
         return "failed"
