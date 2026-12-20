@@ -17,7 +17,8 @@ OpenAI-style chat endpoint and the models it offers::
                   "display_name": "Monlam Melong 2.8",
                   "prompt_price_per_million": "0.80",
                   "completion_price_per_million": "2.16",
-                  "released_at": "2026-12-01"}]}]
+                  "released_at": "2026-12-01",
+                  "specialist_languages": ["bo"]}]}]
 
 (Melong's ``released_at`` is a placeholder until the release check with a
 real Monlam key confirms it.) ``key_prefix`` (default empty) goes before
@@ -62,6 +63,8 @@ class ConfiguredModel:
         prompt_price: USD per prompt token.
         completion_price: USD per completion token.
         released_at: Its release date, for list order (naive UTC).
+        specialist_languages: Optional language codes it is built for,
+            e.g. ``["bo"]``; model suggestions offer it as a specialist.
     """
 
     id: str
@@ -70,6 +73,7 @@ class ConfiguredModel:
     prompt_price: Decimal
     completion_price: Decimal
     released_at: datetime
+    specialist_languages: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ class ProviderConfig:
                 completion_price=model.completion_price,
                 released_at=model.released_at,
                 provider=self.name,
+                specialist_languages=model.specialist_languages,
             )
             for model in self.models
         ]
@@ -245,7 +250,15 @@ def _model(entry: _Entry) -> ConfiguredModel:
         prompt_price=_price(entry, "prompt_price_per_million"),
         completion_price=_price(entry, "completion_price_per_million"),
         released_at=_date(entry, "released_at"),
+        specialist_languages=_languages(entry, "specialist_languages"),
     )
+
+
+def _languages(entry: _Entry, key: str) -> Tuple[str, ...]:
+    value = entry.value.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(code, str) and code for code in value):
+        raise entry.invalid(key)
+    return tuple(value)
 
 
 def _price(entry: _Entry, key: str) -> Decimal:
