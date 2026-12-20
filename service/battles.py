@@ -145,6 +145,9 @@ def start(
             model_a, model_b = random.sample(pool, 2)
         from service.configurations import snapshot
         settings, execution = snapshot(db, arena_challenge.id, {"a": model_a, "b": model_b})
+        # Both sides search the web, or neither, as the starter chose in Settings.
+        settings = {side: {**side_settings, "web_search": bool(user.web_search)}
+                    for side, side_settings in settings.items()}
         battle = Battle(
             arena_challenge_id=arena_challenge.id,
             user_id=user.id,

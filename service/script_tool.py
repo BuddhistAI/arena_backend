@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ports.model_gateway import (
+    Citation,
     Completion,
     GenerationSettings,
     ModelGateway,
@@ -115,6 +116,8 @@ def answer(
         {"role": "user", "content": user},
     ]
     used: List[Usage] = []
+    # Each turn's web search sources, kept for the answer: every page once.
+    cited: Dict[str, Citation] = {}
     framing = FRAMING_BYTES + _size([tools[0].name, tools[0].description, tools[0].parameters])
     deadline = now() + TIME_LIMIT_SECONDS
     while True:
@@ -138,8 +141,10 @@ def answer(
             used.append(exc.completion.usage)
             raise ModelGatewayNoVisibleAnswer(Completion(exc.completion.output, _total(used))) from None
         used.append(turn.usage)
+        for citation in turn.citations:
+            cited.setdefault(citation.url, citation)
         if not turn.tool_calls:
-            return Completion(turn.output, _total(used))
+            return Completion(turn.output, _total(used), tuple(cited.values()))
         if not may_call:
             raise ModelGatewayError(f"{model_id} went on calling scripts when it had to answer")
         messages.append(turn.message)

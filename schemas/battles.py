@@ -196,6 +196,7 @@ class BattleAdminRead(BattleRead):
     usage_a: Optional[UsageRead] = None
     usage_b: Optional[UsageRead] = None
     generation_settings: Optional[dict] = Field(None, description="Saved per-side generation settings; null for legacy battles")
+    citations: Optional[dict] = Field(None, description="Web pages each side's answer cites, where its model searched the web")
 
 
 _SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED, BattleStatus.SKIPPED)
@@ -215,6 +216,7 @@ def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRe
         usage_a=_usage(battle, "a"),
         usage_b=_usage(battle, "b"),
         generation_settings=battle.generation_settings,
+        citations=battle.citations,
     )
 
 

@@ -105,6 +105,9 @@ class GenerationSettings:
     reasoning_enabled: Optional[bool] = None
     max_prompt_price: Optional[Decimal] = None
     max_completion_price: Optional[Decimal] = None
+    # Let the model search the web first (OpenRouter's beta
+    # ``openrouter:web_search`` server tool). Other providers ignore it.
+    web_search: bool = False
 
 
 GENERATION_SETTINGS = GenerationSettings(temperature=0, max_tokens=4096, exclude_reasoning=True)
@@ -143,11 +146,21 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class Citation:
+    """A web page a model's answer cites, from its web search."""
+
+    url: str
+    title: str = ""
+
+
+@dataclass(frozen=True)
 class Completion:
-    """A model's answer: the output text and its usage."""
+    """A model's answer: the output text, its usage, and the web pages it
+    cites where it searched the web."""
 
     output: str
     usage: Usage
+    citations: Tuple[Citation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,12 +195,14 @@ class Turn:
         usage: What this one call used.
         message: The model's message as the provider must get it back in
             the next turn, before the tools' results.
+        citations: The web pages this call's web search found and cited.
     """
 
     output: str
     tool_calls: Tuple[ToolCall, ...]
     usage: Usage
     message: Mapping[str, Any] = field(repr=False)
+    citations: Tuple["Citation", ...] = ()
 
 
 def tool_result(call: ToolCall, content: str) -> Dict[str, Any]:
@@ -350,6 +365,7 @@ class InMemoryModelGateway:
         *,
         output: Optional[str] = None,
         usage: Optional[Usage] = None,
+        citations: Tuple[Citation, ...] = (),
         fail: Optional[str] = None,
         timeout: bool = False,
         hang: bool = False,
@@ -357,7 +373,8 @@ class InMemoryModelGateway:
         """Say how ``model_id`` answers ``complete`` from now on; exactly one of:
 
         Args:
-            output: Answer with this text, and ``usage`` (or a default usage).
+            output: Answer with this text, and ``usage`` (or a default usage)
+                and ``citations``.
             fail: Raise ``ModelGatewayError(fail)``.
             timeout: Raise ``ModelGatewayTimeout`` at once.
             hang: Answer nothing until the call's ``cancel`` is set, then raise
@@ -374,7 +391,8 @@ class InMemoryModelGateway:
         elif fail is not None:
             scripted = ModelGatewayError(fail)
         else:
-            scripted = Completion(output=output, usage=usage or _default_completion(model_id, "").usage)
+            scripted = Completion(output=output, usage=usage or _default_completion(model_id, "").usage,
+                                  citations=citations)
         with self._lock:
             self._scripts[model_id] = scripted
 

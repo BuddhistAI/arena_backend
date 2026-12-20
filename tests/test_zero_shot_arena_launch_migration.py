@@ -10,6 +10,7 @@ upgrades, and checks what is left.
 import datetime
 import os
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import inspect, text
@@ -166,14 +167,21 @@ def before_launch(app, db, alembic_cfg):
     from alembic import command
 
     import database
-    from models import Category, Model, User
+    from models import Category, Model
 
     command.stamp(alembic_cfg, "head")
     command.downgrade(alembic_cfg, _previous_revision(alembic_cfg))
     try:
-        user = User(id="auth0|admin", username="admin", email="admin@example.org", role="admin")
-        db.add(user)
-        db.flush()
+        # SQL, not the model: the model has columns that later migrations add
+        # (web_search), which the table at this revision does not have yet.
+        db.execute(
+            text(
+                "INSERT INTO \"user\" (id, username, email, role, created_at, updated_at) "
+                "VALUES (:id, :username, :email, 'admin', now(), now())"
+            ),
+            {"id": "auth0|admin", "username": "admin", "email": "admin@example.org"},
+        )
+        user = SimpleNamespace(id="auth0|admin")
         category = Category(name="OCR", created_by=user.id, updated_by=user.id)
         model = Model(name="ocr-model", created_by=user.id, updated_by=user.id)
         db.add_all([category, model])

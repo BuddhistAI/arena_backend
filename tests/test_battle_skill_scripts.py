@@ -9,6 +9,7 @@ in-memory fakes.
 
 import json
 import threading
+from dataclasses import replace
 from decimal import Decimal
 import pytest
 from ports.model_gateway import (
@@ -137,7 +138,7 @@ def test_a_model_runs_a_script_and_answers_with_what_it_printed(
 
     first, second = [call for call in models.turn_calls if call.model_id == GPT]
     assert [message["content"] for message in first.messages] == [EXPECTED_PROMPT, TEXT]
-    assert first.settings == GENERATION_SETTINGS
+    assert first.settings == replace(GENERATION_SETTINGS, web_search=True)  # on unless the starter turns it off
     [tool] = first.tools
     assert tool.name == "run_script"
     assert tool.parameters["properties"]["path"]["enum"] == [SCRIPT]

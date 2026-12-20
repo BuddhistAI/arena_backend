@@ -8,6 +8,8 @@ OpenRouter is the in-memory ``model_gateway``.
 """
 
 from decimal import Decimal
+from dataclasses import replace
+
 import pytest
 from ports.model_gateway import GENERATION_SETTINGS, Usage
 from arena_setup import PROMPT, STARTING_POOL, add_to_pool, arena_challenge, battles_in, close_arena_challenge, create_arena_challenge, no_inference_provider_configured, openrouter_lists, remove_from_pool  # noqa: F401
@@ -139,7 +141,7 @@ def test_both_sides_get_exactly_the_arena_prompt_and_the_input_with_the_same_set
     for call in model_gateway.calls:
         assert call.system == PROMPT
         assert call.user == text
-        assert call.settings == GENERATION_SETTINGS
+        assert call.settings == replace(GENERATION_SETTINGS, web_search=True)  # on unless the starter turns it off
 
 
 def assert_nothing_stored(client, admin_headers, arena_challenge, battle_queue):

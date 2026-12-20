@@ -205,6 +205,8 @@ def streamed_answer(provider: str, lines: Iterable[bytes], path: str) -> Dict[st
             _add_tool_calls(choice["message"].setdefault("tool_calls", []), delta["tool_calls"])
         if isinstance(delta.get("reasoning_details"), list):
             _add_reasoning(choice["message"].setdefault("reasoning_details", []), delta["reasoning_details"])
+        if isinstance(delta.get("annotations"), list):  # web search's url_citation sources
+            choice["message"].setdefault("annotations", []).extend(delta["annotations"])
         for key in ("finish_reason", "error"):
             if delta_choice.get(key):
                 choice[key] = delta_choice[key]
