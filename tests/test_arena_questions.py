@@ -6,7 +6,8 @@ OpenRouter is the in-memory ``model_gateway``.
 """
 
 from test_battle_start import start_battle  # noqa: F401
-from arena_setup import QUESTIONS, add_evaluator, add_questions, arena_challenge, listed, openrouter, set_access, start_preset_battle  # noqa: F401
+from arena_setup import QUESTIONS, add_evaluator, add_questions, arena_challenge, listed, listed_for, openrouter, set_access, start_preset_battle  # noqa: F401
+
 
 def vote(client, headers, battle_id):
     response = client.post(f"/arena/battles/{battle_id}/vote", json={"result": "a"}, headers=headers)
@@ -52,3 +53,32 @@ def test_preset_questions_work_in_an_evaluators_only_arena_challenge(
 
     assert start_preset_battle(client, headers_for(outsider), arena_challenge["id"]).status_code == 403
     assert start_preset_battle(client, headers_for(evaluator), arena_challenge["id"]).status_code == 202
+
+
+def test_each_user_sees_how_many_questions_they_have_finished(
+    client, arena_challenge, admin_headers, user_headers, battle_worker
+):
+    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS)
+    voted = start_preset_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    battle_worker.drain()
+    vote(client, user_headers, voted)
+    skipped = start_preset_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+    client.post(f"/arena/battles/{skipped}/skip", headers=user_headers)
+    # Open, so not finished yet.
+    start_preset_battle(client, user_headers, arena_challenge["id"])
+
+    assert listed_for(client, user_headers)[arena_challenge["id"]]["questions_done"] == 2
+    assert listed_for(client, admin_headers)[arena_challenge["id"]]["questions_done"] == 0
+    assert listed(client)[arena_challenge["id"]]["questions_done"] == 0
+
+
+def test_a_question_finished_twice_counts_once(
+    client, arena_challenge, admin_headers, user_headers, battle_worker
+):
+    add_questions(client, admin_headers, arena_challenge["id"], QUESTIONS[:1])
+    for _ in range(2):
+        battle_id = start_preset_battle(client, user_headers, arena_challenge["id"]).json()["id"]
+        battle_worker.drain()
+        vote(client, user_headers, battle_id)
+
+    assert listed_for(client, user_headers)[arena_challenge["id"]]["questions_done"] == 1

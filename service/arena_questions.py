@@ -8,14 +8,14 @@ input text is refused (``service.battles``).
 
 import datetime
 import uuid
-from typing import List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models.arena_challenge import ArenaChallenge, ArenaChallengeStatus
 from models.arena_question import ArenaQuestion
-from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle
+from models.battle import INPUT_TEXT_MAX_CHARACTERS, Battle, BattleStatus
 from models.user import User
 
 MAX_QUESTIONS_PER_ADD = 1000
@@ -38,6 +38,26 @@ class QuestionNotFound(Exception):
 class QuestionUsed(Exception):
     """A Battle was given this question, so deleting it would orphan its
     Vote."""
+
+
+def done_by(db: Session, user: Optional[User]) -> Dict[uuid.UUID, int]:
+    """For each Arena Challenge, how many of its questions ``user`` has
+    finished: voted on or skipped at least once. A question finished twice
+    counts once; an Open or Failed Battle does not count. Empty for an
+    anonymous visitor."""
+    if user is None:
+        return {}
+    rows = (
+        db.query(ArenaQuestion.arena_challenge_id, func.count(func.distinct(ArenaQuestion.id)))
+        .join(Battle, Battle.question_id == ArenaQuestion.id)
+        .filter(
+            Battle.user_id == user.id,
+            Battle.status.in_((BattleStatus.VOTED, BattleStatus.SKIPPED)),
+        )
+        .group_by(ArenaQuestion.arena_challenge_id)
+        .all()
+    )
+    return dict(rows)
 
 
 def add(

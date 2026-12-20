@@ -167,5 +167,10 @@ class ArenaChallengeRead(BaseModel):
         description="How many Arena Questions it has. 0: users type the input text; more: the server gives "
         "each Battle one of these questions",
     )
+    questions_done: int = Field(
+        0,
+        description="How many of its questions the user asking has voted on or skipped; 0 for anonymous "
+        "visitors. A question finished twice counts once",
+    )
 
 
