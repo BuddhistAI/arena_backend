@@ -36,9 +36,11 @@ from service.submission_download import DownloadNotFound, presigned_download_url
 from service.funding import catalogue as provider_catalogue
 from routers.funding import router as funding_router
 from routers.private_comparisons import router as private_router
+from routers.platform_forms import router as forms_router
 router = APIRouter(prefix="/platform", tags=["platform"])
 router.include_router(funding_router)
 router.include_router(private_router)
+router.include_router(forms_router)
 DB = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]
@@ -108,13 +110,16 @@ def term_overview(db: DB, _admin: Admin):
 
 def filters(q: Optional[str] = Query(None, max_length=300), input_language: Optional[str] = Query(None, max_length=40),
             output_language: Optional[str] = Query(None, max_length=40), tags: Optional[str] = Query(None, max_length=3000),
-            tag: Optional[list[str]] = Query(None), task: Optional[str] = Query(None, max_length=80),
+            tag: Optional[list[str]] = Query(None),
+            task: Optional[list[str]] = Query(None, description="A task id; repeat it to choose several tasks."),
             method: Optional[str] = Query(None, pattern="^(human|ai|script)$"), mine: bool = False,
             voted: bool = Query(False, description="Only evaluations the signed-in person has voted in."),
             exclude: Optional[str] = Query(None, max_length=100, description="Leave out this evaluation id, and do not count it."),
             limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
     if tag and (len(tag) > 30 or any(len(value) > 80 for value in tag)):
         raise HTTPException(422, "Choose at most 30 context tags of 80 characters each.")
+    if task and (len(task) > 20 or any(len(value) > 80 for value in task)):
+        raise HTTPException(422, "Choose at most 20 tasks of 80 characters each.")
     return dict(q=q, input_language=input_language, output_language=output_language, tags=tag if tag is not None else tags,
                 task=task, method=method, mine=mine, voted=voted, exclude=exclude, limit=limit, offset=offset)
 
@@ -130,6 +135,14 @@ def evaluation_list(db: DB, user: Viewer, selection: dict = Depends(filters), ra
 @router.get("/discovery")
 def discovery(db: DB, user: Viewer, selection: dict = Depends(filters), ranked_only: bool = True):
     return catalogue.list_evaluations(db, user, **selection, ranked_only=ranked_only)
+
+
+@router.get("/discovery/tasks")
+def discovery_tasks(db: DB, clock: Now):
+    """The tasks that have at least one result everyone may see, with how
+    many such evaluations each has. Built for every visitor alike and kept
+    for a few minutes."""
+    return catalogue.ranked_tasks(db, clock())
 
 
 @router.get("/models", response_model=OpenRouterListRead)
@@ -587,7 +600,8 @@ def review_resource(suggestion_id: uuid.UUID, body: Review, db: DB, admin: Admin
 
 @router.get("/support")
 def support(db: DB, clock: Now):
-    return community.support(db, clock())
+    from service import platform_forms as forms
+    return {**community.support(db, clock()), "donation_url": forms.donation_url(), "supporters": forms.supporters(db)}
 
 
 @router.post("/support/pledges", status_code=201)

@@ -280,3 +280,87 @@ class Term(Base):
     created_by = Column(String, ForeignKey("user.id"), nullable=True)
     created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class MistakeReport(Base):
+    """An AI mistake that a visitor reported, with or without an account.
+
+    Only administrators read reports; nothing here is public. ``reference``
+    is the short code the visitor sees. No network address is stored.
+    """
+    __tablename__ = "platform_mistake_report"
+    __table_args__ = (
+        CheckConstraint("status IN ('new','read','kept','not_usable')", name="ck_platform_report_status"),
+        CheckConstraint("task IN ('knowledge','translation','transcription','other')", name="ck_platform_report_task"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference = Column(String(16), nullable=False, unique=True)
+    task = Column(String(20), nullable=False)
+    ai_name = Column(String(200), nullable=True)
+    language = Column(String(200), nullable=True)
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=False)
+    problem = Column(Text, nullable=False)
+    source = Column(Text, nullable=True)
+    conversation_url = Column(String(2000), nullable=True)
+    email = Column(String(320), nullable=True)
+    ui_language = Column(String(10), nullable=True)
+    user_id = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(16), nullable=False, default="new", server_default="new")
+    created_at = Column(DateTime, nullable=False, default=now, index=True)
+    updated_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, nullable=True)
+
+
+class HelpRequest(Base):
+    """A signed-in person's request for help with an evaluation: their answers
+    on the Get help page and the plan the page showed them."""
+    __tablename__ = "platform_help_request"
+    __table_args__ = (
+        CheckConstraint("status IN ('new','in_contact','plan_agreed','closed')", name="ck_platform_help_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference = Column(String(16), nullable=False, unique=True)
+    user_id = Column(String, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    answers = Column(JSON, nullable=False)
+    plan = Column(Text, nullable=False, default="")
+    ui_language = Column(String(10), nullable=True)
+    status = Column(String(16), nullable=False, default="new", server_default="new")
+    # A short note from the team that the requester sees, and the evaluation
+    # the request led to, when there is one.
+    team_note = Column(String(500), nullable=True)
+    evaluation_id = Column(String(100), nullable=True)
+    withdrawn = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    created_at = Column(DateTime, nullable=False, default=now, index=True)
+    updated_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, nullable=True)
+
+
+class Gift(Base):
+    """A card gift that a visitor started: their wish for its use and how to
+    name them. The payment happens on an outside payment page; an
+    administrator marks it received by hand. A name is public only when the
+    gift is received, the donor asked to be named and an administrator
+    approved the name. The amount is never public."""
+    __tablename__ = "platform_gift"
+    __table_args__ = (
+        CheckConstraint("status IN ('started','received','not_received')", name="ck_platform_gift_status"),
+        CheckConstraint("purpose IN ('general','testing','graders')", name="ck_platform_gift_purpose"),
+        CheckConstraint("amount_received IS NULL OR amount_received > 0", name="ck_platform_gift_amount"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference = Column(String(16), nullable=False, unique=True)
+    purpose = Column(String(16), nullable=False)
+    show_name = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    display_name = Column(String(120), nullable=True)
+    name_approved = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    email = Column(String(320), nullable=True)
+    ui_language = Column(String(10), nullable=True)
+    user_id = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(16), nullable=False, default="started", server_default="started")
+    # Entered by an administrator from the payment provider's records.
+    amount_received = Column(Numeric(16, 2), nullable=True)
+    currency = Column(String(3), nullable=False, default="CAD", server_default="CAD")
+    created_at = Column(DateTime, nullable=False, default=now, index=True)
+    updated_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, nullable=True)

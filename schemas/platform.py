@@ -328,3 +328,129 @@ class BudgetUpdate(Fields):
     spent_usd: Optional[Decimal] = Field(None, ge=0, le=10000000, max_digits=12, decimal_places=2)
     reset_at: Optional[datetime.datetime] = None
     source: str = Field(..., min_length=5, max_length=2000)
+
+
+# Forms that anyone can send (Report an AI mistake, Give) and the Get help
+# request. Every field has a maximum length, and ``Fields`` refuses unknown
+# fields. ``leave_empty`` is a field people never see: a request that fills
+# it is refused.
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+UiLanguage = Annotated[str, StringConstraints(strip_whitespace=True, max_length=10)]
+
+
+def _email(value):
+    if value is None:
+        return value
+    value = value.strip()
+    if not value:
+        return None
+    if len(value) > 320 or value.count("@") != 1 or " " in value or "." not in value.split("@")[1]:
+        raise ValueError("Write a full email address, or leave the field empty.")
+    return value
+
+
+def _blank_to_none(value):
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+class MistakeReportCreate(Fields):
+    task: Literal["knowledge", "translation", "transcription", "other"]
+    ai_name: Optional[ShortText] = None
+    language: Optional[ShortText] = None
+    question: str = Field(..., min_length=1, max_length=5000)
+    answer: str = Field(..., min_length=1, max_length=10000)
+    problem: str = Field(..., min_length=1, max_length=5000)
+    source: Optional[str] = Field(None, max_length=2000)
+    conversation_url: Optional[str] = Field(None, max_length=2000)
+    email: Optional[str] = Field(None, max_length=320)
+    may_share: bool
+    ui_language: Optional[UiLanguage] = None
+    leave_empty: Optional[str] = Field(None, max_length=200)
+
+    _blank = field_validator("ai_name", "language", "source", "conversation_url", "ui_language", mode="before")(_blank_to_none)
+    _mail = field_validator("email")(_email)
+
+    @field_validator("question", "answer", "problem")
+    @classmethod
+    def _filled(cls, value):
+        if not value.strip():
+            raise ValueError("This field is required.")
+        return value.strip()
+
+    @field_validator("conversation_url")
+    @classmethod
+    def _url(cls, value):
+        return safe_url(value.strip()) if value else value
+
+    @field_validator("may_share")
+    @classmethod
+    def _consent(cls, value):
+        if value is not True:
+            raise ValueError("Confirm that you may share this text.")
+        return value
+
+
+class HelpRequestCreate(Fields):
+    goal: str = Field(..., min_length=1, max_length=2000)
+    task: Task
+    input_language: Optional[Language] = None
+    output_language: Optional[Language] = None
+    material_kind: Literal["own", "benchmark", "none"]
+    material: Optional[str] = Field(None, max_length=3000)
+    has_answers: Literal["yes", "some", "no"]
+    graders: Literal["own", "need_help", "unsure"]
+    limit_usd: Optional[Decimal] = Field(None, ge=0, le=1000000, max_digits=12, decimal_places=2)
+    requirements: Optional[str] = Field(None, max_length=3000)
+    plan: str = Field("", max_length=20000)
+    ui_language: Optional[UiLanguage] = None
+
+    _blank = field_validator("input_language", "output_language", "material", "requirements", "ui_language", mode="before")(_blank_to_none)
+
+    @field_validator("goal")
+    @classmethod
+    def _goal(cls, value):
+        if not value.strip():
+            raise ValueError("Say what you want to find out.")
+        return value.strip()
+
+
+class GiftCreate(Fields):
+    purpose: Literal["general", "testing", "graders"]
+    show_name: bool = False
+    display_name: Optional[str] = Field(None, max_length=120)
+    email: Optional[str] = Field(None, max_length=320)
+    ui_language: Optional[UiLanguage] = None
+    leave_empty: Optional[str] = Field(None, max_length=200)
+
+    _blank = field_validator("display_name", "ui_language", mode="before")(_blank_to_none)
+    _mail = field_validator("email")(_email)
+
+    @model_validator(mode="after")
+    def _name(self):
+        if self.display_name:
+            self.display_name = self.display_name.strip()
+        if self.show_name and not self.display_name:
+            raise ValueError("Write the name to show, or choose not to show a name.")
+        if not self.show_name:
+            self.display_name = None
+        return self
+
+
+class MistakeReportUpdate(Fields):
+    status: Literal["new", "read", "kept", "not_usable"]
+
+
+class HelpRequestUpdate(Fields):
+    status: Optional[Literal["new", "in_contact", "plan_agreed", "closed"]] = None
+    team_note: Optional[str] = Field(None, max_length=500)
+    evaluation_id: Optional[str] = Field(None, max_length=100)
+
+
+class GiftUpdate(Fields):
+    status: Optional[Literal["started", "received", "not_received"]] = None
+    amount_received: Optional[Decimal] = Field(None, gt=0, le=10000000, max_digits=12, decimal_places=2)
+    display_name: Optional[str] = Field(None, max_length=120)
+    name_approved: Optional[bool] = None
+    show_name: Optional[bool] = None

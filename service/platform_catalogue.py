@@ -6,7 +6,7 @@ a disclosed eligibility rule, not division by Elo's arbitrary starting value.
 import datetime
 import uuid
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -547,6 +547,7 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
     if voted and user is None:
         raise HTTPException(401, "Sign in to see the evaluations you voted in.")
     arenas = voted_arenas(db, user) if voted else None
+    tasks = set(task) if isinstance(task, (list, tuple, set)) else {task} if task else set()
     wanted_tags = {fold(tag.strip()) for tag in (tags if isinstance(tags, list) else (tags or "").split(",")) if tag.strip()}
     result = []
     for evaluation in all_visible(db, user):
@@ -558,7 +559,7 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
             continue
         if not mine and evaluation.status == "draft":
             continue
-        if task and evaluation.task != task or method and method not in evaluation.methods:
+        if tasks and evaluation.task not in tasks or method and method not in evaluation.methods:
             continue
         if input_language and fold(evaluation.input_language) != fold(input_language):
             continue
@@ -579,6 +580,24 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
             result.append((choice or "", item))
     result.sort(key=lambda entry: (*result_summary_sort_key(entry[1]["result_summary"], entry[1]["id"]), entry[0]))
     return {"items": [item for _, item in result[offset:offset + limit]], "total": len(result)}
+
+
+_ranked_tasks = {}
+RANKED_TASKS_SECONDS = 300
+
+
+def ranked_tasks(db, now):
+    """Each task with at least one evaluation whose results a visitor
+    without an account may see (the Find AI list), and how many. The same for every
+    viewer, so one copy is kept for ``RANKED_TASKS_SECONDS``."""
+    cached = _ranked_tasks.get("value")
+    if cached and (now - cached[0]).total_seconds() < RANKED_TASKS_SECONDS:
+        return cached[1]
+    items = list_evaluations(db, None, ranked_only=True, limit=100000)["items"]
+    counts = Counter(item["task"] for item in items if item["task"])
+    value = {"items": [{"task": task, "count": count} for task, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]}
+    _ranked_tasks["value"] = (now, value)
+    return value
 
 
 def options(db, user):
