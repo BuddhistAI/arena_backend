@@ -377,7 +377,7 @@
     "name": "BuddhistAI tutorials",
     "category": "guides",
     "description": "Practical guides to running an evaluation, writing a skill, and adding a benchmark.",
-    "url": "https://buddhistai.github.io/knowledge-base/learn/",
+    "url": "https://buddhistai.org/docs?article=learn%2FREADME.md#reference",
     "languages": [
       "English"
     ],
@@ -407,7 +407,7 @@
     "name": "BuddhistAI project & dataset directory",
     "category": "guides",
     "description": "A broader community-maintained collection of Buddhist projects, datasets, and related tools.",
-    "url": "https://buddhistai.github.io/knowledge-base/directory/",
+    "url": "https://buddhistai.org/docs?article=directory%2FREADME.md#reference",
     "languages": [
       "Multiple languages"
     ],
@@ -441,7 +441,7 @@
     "name": "Improve your Buddhist AI skill with GEPA",
     "category": "guides",
     "description": "BuddhistAI’s practical tutorial on refining a skill with evaluation feedback.",
-    "url": "https://buddhistai.github.io/knowledge-base/learn/improve-your-skill-with-gepa.html",
+    "url": "https://buddhistai.org/docs?article=learn%2Fimprove-your-skill-with-gepa.md#reference",
     "languages": [
       "English"
     ],
