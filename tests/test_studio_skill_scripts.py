@@ -157,7 +157,8 @@ def test_every_call_of_a_funded_answer_is_reserved_and_settled(
 ):
     started = start_battle(client, admin_headers, paid["arena_id"])
     assert started.status_code == 202, started.text
-    one_call = (funding.INPUT_LIMIT * 1 + 4096 * 5) / Decimal(1000000)
+    # A direct answer is reserved twice: it is asked again after no visible answer.
+    one_call = 2 * (funding.INPUT_LIMIT * 1 + 4096 * 5) / Decimal(1000000)
     with_scripts = (2 * funding.INPUT_LIMIT * 1 + 6 * 4096 * 5) / Decimal(1000000)
     assert db.query(Charge).one().reserved == one_call + with_scripts
     tools.script_turns(MODELS[0], calls({"path": SCRIPT, "input": "draft"}), says("Checked"))

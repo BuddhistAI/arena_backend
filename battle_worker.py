@@ -11,9 +11,14 @@ the skill's scripts to run where the Arena Challenge lets them, see
 Battle ``ready`` with both outputs and usages, or ``failed`` with an error.
 Nothing here depends on the HTTP request that started the Battle.
 
-Provider-confirmed completed responses with no visible text are retained with
-their actual usage and can be voted on. If one side fails or times out, the
-other side's call is cancelled and the Battle fails.
+A side whose provider-confirmed, completed response has no visible text (most
+often a thinking model that spent every token on its hidden reasoning) is
+asked once more with lighter reasoning, where it calls the model directly. If
+a side still has no visible answer, nobody is asked to vote on it: the Battle
+goes straight to ``voted``, the model with no answer loses (both are poor if
+neither answered) and ``auto_result`` records why. Both calls' usage is kept,
+and each call's finish reason is saved for admins. If one side fails or times
+out, the other side's call is cancelled and the Battle fails.
 ``BattleWorker.sweep_stuck_battles`` fails Battles still generating more than
 10 minutes (by the clock port) after they started, e.g. because a restart lost
 their task.
@@ -41,10 +46,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models.battle import SIDES, Battle, BattleStatus, Side
+from models.battle import AUTO_NO_VISIBLE_ANSWER, SIDES, Battle, BattleStatus, Side, VoteResult
 from models.arena_challenge import ArenaChallenge
 from ports.clock import Clock, utc_now
-from service import arena_skills, human_generation, script_tool, translation
+from service import arena_skills, human_generation, rating, script_tool, translation
 from ports.model_gateway import (
     Completion,
     GenerationSettings,
@@ -101,6 +106,43 @@ class _Side:
     cancelled: bool = False
     # The scripts it ran, as ``service.script_tool`` records them.
     script_runs: List[Dict[str, Any]] = field(default_factory=list)
+    # The finish reason of each model call that answered, retry included.
+    finish_reasons: List[Optional[str]] = field(default_factory=list)
+    # Its retry failed after an empty answer: the completion is that empty
+    # answer, but what the retry cost is not known.
+    cost_unknown: bool = False
+
+
+# The lighter reasoning a side is retried with after no visible answer.
+_LIGHTER_REASONING = {None: "low", "max": "low", "xhigh": "low", "high": "low", "medium": "low",
+                      "low": "minimal", "minimal": "none"}
+
+
+def _retry_settings(settings: GenerationSettings) -> Optional[GenerationSettings]:
+    """``settings`` with lighter reasoning, so the model keeps tokens for its
+    answer; None where its reasoning is already off."""
+    if settings.reasoning_enabled is False or settings.reasoning_effort not in _LIGHTER_REASONING:
+        return None
+    return replace(settings, reasoning_effort=_LIGHTER_REASONING[settings.reasoning_effort])
+
+
+def _both_calls(first: Completion, second: Completion) -> Completion:
+    """``second``'s answer with what both calls used: the first was billed too."""
+    a, b = first.usage, second.usage
+    reasoning = None if a.reasoning_tokens is None or b.reasoning_tokens is None else a.reasoning_tokens + b.reasoning_tokens
+    usage = replace(b, prompt_tokens=a.prompt_tokens + b.prompt_tokens,
+                    completion_tokens=a.completion_tokens + b.completion_tokens,
+                    cost_usd=a.cost_usd + b.cost_usd, reasoning_tokens=reasoning)
+    return replace(second, usage=usage)
+
+
+def _auto_result(battle: Battle) -> Optional[VoteResult]:
+    """The result of a Battle where a side has no visible answer: that side
+    loses, or both are poor; None where both sides answered."""
+    empty = [side for side in SIDES if not (getattr(battle, f"output_{side}") or "").strip()]
+    if not empty:
+        return None
+    return VoteResult.BOTH_WORST if len(empty) == len(SIDES) else VoteResult("b" if empty == ["a"] else "a")
 
 
 @dataclass(frozen=True)
@@ -284,68 +326,107 @@ class BattleWorker:
             }
             return {side: future.result() for side, future in futures.items()}
 
+    def _call(
+        self, request: _Request, side: Side, settings: GenerationSettings, cancel: threading.Event,
+        scripts: Optional[_Scripts], runs: List[Dict[str, Any]],
+    ) -> Completion:
+        """One answer from ``side``'s model with ``settings``."""
+        model_id = request.models[side]
+        info = request.execution.get(side, {})
+        own_scripts = info.get("harness") == configurations.SCRIPTS
+        if info and not own_scripts and info["harness"] != configurations.DIRECT:
+            from service.native_harness import run
+            return run(info, request.files[side], request.prompt + request.instructions.get(side, ""), request.input_text, settings, cancel)
+        if scripts is None:
+            system = request.prompt + request.instructions.get(side, "")
+            message = configurations.user_message(request.files.get(side), request.input_text)
+            if request.gateway and len(system.encode()) + len(message.encode()) + 1024 > funding.INPUT_LIMIT:
+                raise ModelGatewayError("Funded context limit exceeded.")
+            if own_scripts:
+                return script_tool.answer(
+                    request.gateway or self.gateway,
+                    self.sandbox(),
+                    request.files[side],
+                    model_id,
+                    system=system,
+                    user=message,
+                    settings=settings,
+                    cancel=cancel,
+                    runs=runs,
+                    budget=script_tool.InputBudget(funding.INPUT_LIMIT) if request.gateway else None,
+                )
+            return (request.gateway or self.gateway).complete(
+                model_id,
+                system=system,
+                user=message,
+                settings=settings,
+                cancel=cancel,
+            )
+        return script_tool.answer(
+            self.gateway,
+            scripts.sandbox,
+            scripts.files,
+            model_id,
+            system=request.prompt + request.instructions.get(side, ""),
+            user=request.input_text,
+            settings=settings,
+            cancel=cancel,
+            runs=runs,
+        )
+
+    @staticmethod
+    def _retryable(request: _Request, side: Side, scripts: Optional[_Scripts]) -> bool:
+        """Whether ``side`` calls its model once, directly, so one more call
+        is cheap and its funding allows it (``funding._side_maximum``)."""
+        info = request.execution.get(side, {})
+        return scripts is None and (not info or info["harness"] == configurations.DIRECT)
+
     def _run_side(
         self, request: _Request, side: Side, cancel: threading.Event, scripts: Optional[_Scripts]
     ) -> _Side:
         model_id = request.models[side]
         runs: List[Dict[str, Any]] = []
+        finishes: List[Optional[str]] = []
+        settings = request.settings[side]
         try:
             started = time.monotonic()
-            info = request.execution.get(side, {})
-            own_scripts = info.get("harness") == configurations.SCRIPTS
-            if info and not own_scripts and info["harness"] != configurations.DIRECT:
-                from service.native_harness import run
-                completion = run(info, request.files[side], request.prompt + request.instructions.get(side, ""), request.input_text, request.settings[side], cancel)
-            elif scripts is None:
-                system = request.prompt + request.instructions.get(side, "")
-                message = configurations.user_message(request.files.get(side), request.input_text)
-                if request.gateway and len(system.encode()) + len(message.encode()) + 1024 > funding.INPUT_LIMIT:
-                    raise ModelGatewayError("Funded context limit exceeded.")
-                if own_scripts:
-                    completion = script_tool.answer(
-                        request.gateway or self.gateway,
-                        self.sandbox(),
-                        request.files[side],
-                        model_id,
-                        system=system,
-                        user=message,
-                        settings=request.settings[side],
-                        cancel=cancel,
-                        runs=runs,
-                        budget=script_tool.InputBudget(funding.INPUT_LIMIT) if request.gateway else None,
-                    )
-                else:
-                    completion = (request.gateway or self.gateway).complete(
-                        model_id,
-                        system=system,
-                        user=message,
-                        settings=request.settings[side],
-                        cancel=cancel,
-                    )
-            else:
-                completion = script_tool.answer(
-                    self.gateway,
-                    scripts.sandbox,
-                    scripts.files,
-                    model_id,
-                    system=request.prompt + request.instructions.get(side, ""),
-                    user=request.input_text,
-                    settings=request.settings[side],
-                    cancel=cancel,
-                    runs=runs,
-                )
+            try:
+                completion = self._call(request, side, settings, cancel, scripts, runs)
+            except ModelGatewayNoVisibleAnswer as empty:
+                retry = _retry_settings(settings) if self._retryable(request, side, scripts) else None
+                if retry is None or cancel.is_set():
+                    raise
+                finishes.append(empty.completion.usage.finish_reason)
+                # Most often a thinking model spent every token on its hidden
+                # reasoning: ask once more, with lighter reasoning.
+                logger.info("Battle worker %s: %s gave no visible answer; retrying with reasoning %s",
+                            self.worker_id, model_id, retry.reasoning_effort)
+                try:
+                    completion = _both_calls(empty.completion, self._call(request, side, retry, cancel, scripts, runs))
+                except ModelGatewayNoVisibleAnswer as again:
+                    raise ModelGatewayNoVisibleAnswer(_both_calls(empty.completion, again.completion)) from again
+                except (ModelGatewayError, SandboxError) as exc:
+                    # Keep the billed empty answer; the retry's cost is unknown.
+                    cancelled = isinstance(exc, ModelGatewayCancelled)
+                    if not cancelled:
+                        cancel.set()
+                    return _Side(completion=empty.completion, error=f"{model_id}: {exc}", cancelled=cancelled,
+                                 script_runs=runs, finish_reasons=finishes, cost_unknown=True)
+            finishes.append(completion.usage.finish_reason)
         except ModelGatewayNoVisibleAnswer as exc:
             # A provider-confirmed, billed empty response is a completed
-            # outcome for human evaluation. Keep its exact text and usage;
-            # do not cancel the other model or manufacture an answer.
+            # outcome: keep its exact text and usage, and do not cancel the
+            # other model. ``_finish`` decides the Battle without a voter.
             completion = exc.completion
+            finishes.append(completion.usage.finish_reason)
         except ModelGatewayCancelled as exc:
-            return _Side(error=f"{model_id}: {exc}", cancelled=True, script_runs=runs)
+            return _Side(error=f"{model_id}: {exc}", cancelled=True, script_runs=runs, finish_reasons=finishes)
         except (ModelGatewayError, SandboxError) as exc:
             # Nobody can vote on this Battle now: stop paying for the other side.
             cancel.set()
-            return _Side(error=f"{model_id}: {exc}", script_runs=runs)
-        return _Side(completion=completion, script_runs=runs, latency_ms=round(1000 * (time.monotonic() - started)))
+            return _Side(error=f"{model_id}: {exc}", script_runs=runs, finish_reasons=finishes)
+        return _Side(completion=completion, script_runs=runs, finish_reasons=finishes,
+                     latency_ms=round(1000 * (time.monotonic() - started)))
 
     def _finish(self, db: Session, battle_id: uuid.UUID, request: _Request, sides: Dict[Side, _Side]) -> bool:
         """Record both sides; returns whether the Battle is now ready."""
@@ -362,6 +443,12 @@ class BattleWorker:
             if outcome.completion is not None:
                 battle.record_side(side, outcome.completion.output, outcome.completion.usage,
                                    outcome.completion.citations)
+                if outcome.cost_unknown:
+                    # The failed retry may have been billed: settle it as
+                    # uncertain, like any failed call.
+                    setattr(battle, f"cost_usd_{side}", None)
+        if any(outcome.finish_reasons for outcome in sides.values()):
+            battle.finish_reasons = {side: outcome.finish_reasons for side, outcome in sides.items()}
         if request.snapshot_key is not None or any(
             info["harness"] == configurations.SCRIPTS for info in request.execution.values()
         ):
@@ -376,10 +463,18 @@ class BattleWorker:
                                     for side, info in battle.execution.items()}
             battle.status = BattleStatus.FAILED
             battle.error_message = "; ".join(errors)
+        elif (result := _auto_result(battle)) is not None:
+            # A model still gave no visible answer: nobody is asked to vote
+            # on nothing. It loses; this is not its starter's Vote.
+            battle.status = BattleStatus.VOTED
+            battle.result = result
+            battle.voted_at = self.clock()
+            battle.auto_result = AUTO_NO_VISIBLE_ANSWER
+            rating.apply_vote(db, battle, battle.voted_at)
         else:
             battle.status = BattleStatus.READY
         # A Battle whose answers are translated next is settled after that.
-        if errors or not request.translated:
+        if battle.status is not BattleStatus.READY or not request.translated:
             funding.settle(db, battle)
         db.commit()
         logger.info("Battle worker %s: Battle %s is %s", self.worker_id, battle_id, battle.status.value)
