@@ -7,6 +7,11 @@ user.
 
 States: ``generating`` → ``ready`` → ``voted``, or ``generating`` →
 ``failed``, or ``generating``/``ready`` → ``skipped``. An Open Battle is ``generating`` or ``ready``.
+
+A Battle where a model still gave no visible answer after one retry goes
+``generating`` → ``voted`` without its starter: the model with no answer
+loses (both are poor if neither answered), ``auto_result`` says why, and it
+is not counted as the starter's Vote.
 """
 
 import enum
@@ -60,6 +65,11 @@ another."""
 
 OPEN_BATTLE_PER_USER_INDEX = "uq_battle_open_per_user"
 """The partial unique index that allows each user one Open Battle."""
+
+
+AUTO_NO_VISIBLE_ANSWER = "no_visible_answer"
+"""``Battle.auto_result`` of a Battle decided because a model gave no visible
+answer."""
 
 
 class VoteResult(str, enum.Enum):
@@ -144,6 +154,13 @@ class Battle(Base):
     note = Column(String, nullable=True)
     # Why generation failed; for admins only (it can name the models).
     error_message = Column(String, nullable=True)
+    # Why the result was set without a voter: ``no_visible_answer`` where a
+    # model still gave no visible answer after one retry; null for a Vote.
+    auto_result = Column(String, nullable=True)
+    # Each side's finish reason per model call, retry included, e.g.
+    # {"a": ["length", "stop"], "b": ["stop"]}, as the provider reported it
+    # (null where it did not). Admins only, like the usage.
+    finish_reasons = Column(JSON, nullable=True)
     # What each side's model call used (see ``Usage``), null until it answered.
     prompt_tokens_a = Column(Integer, nullable=True)
     completion_tokens_a = Column(Integer, nullable=True)
