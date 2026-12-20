@@ -239,12 +239,21 @@ or `no_visible_answer`), `outcome_policy`, and the provider's optional
 `finish_reason`, `reasoning_tokens`, and `generation_id`. Missing finish/billing
 evidence or an interrupted/error response remains a failed call. The gateway
 raises a distinct `ModelGatewayNoVisibleAnswer` for confirmed completed empty
-responses. Human grading retains that outcome's exact text, reported token usage,
-charge, served model and provider; the battle becomes ready when both sides
-complete. Evaluators see **No visible answer** and can use any existing vote,
-including **Both are poor** when appropriate. Empty outputs are not sent for
-translation; they remain empty in both language views. Genuine provider failures,
-interruptions and timeouts still fail the battle and cancel an in-flight peer.
+responses. Most often a thinking model spent its whole `max_tokens` on hidden
+reasoning (finish reason `length`). In human grading such a side, where it calls
+its model directly, is asked once more with lighter reasoning (`reasoning_effort`
+one step down to `low`, then `minimal`, then `none`; not retried where reasoning
+is already off). Funded battles reserve both calls. Both calls' usage and charge
+are kept, and `battle.finish_reasons` records each call's finish reason for
+admins. If a side still has no visible text, nobody is asked to vote on it: the
+battle goes straight to `voted` with `auto_result=no_visible_answer`, the model
+with no answer loses (**Both are poor** if neither answered) and the ratings move
+as for a vote. It is not the starter's vote: it is left out of their vote count,
+their evaluator count, their questions done and their daily limit, and they are
+given that question again with another pair. Its answers are not translated. The
+voting page says why and starts the next question. Genuine provider failures,
+interruptions and timeouts still fail the battle and cancel an in-flight peer; a
+retry that fails keeps the billed empty answer, with its cost settled as uncertain.
 AI judges must still return a valid JSON verdict. The AI run's `answer_count`
 counts cached outcomes, while `visible_answer_count` and
 `no_visible_answer_count` distinguish their kinds.
