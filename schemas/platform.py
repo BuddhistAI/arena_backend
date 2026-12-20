@@ -83,6 +83,62 @@ class SourceDetails(Fields):
         return values or None
 
 
+class DraftContext(Fields):
+    """What step 3 of the Studio form knows about the evaluation being set up."""
+
+    task: Task
+    input_language: Language
+    output_language: Language
+    methods: list[Method] = Field(min_length=1, max_length=1)
+    needs_tools: bool = False
+    source_details: Optional[SourceDetails] = None
+
+
+ModelId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class ModelSuggestionRequest(Fields):
+    """``POST /platform/model-suggestions``: the draft and what to optimise."""
+
+    context: DraftContext
+    goal: Literal["best", "field", "cheap"] = "best"
+    budget_usd: Optional[Decimal] = Field(None, gt=0, le=100000)
+    count: int = Field(6, ge=2, le=20)
+    include_ids: list[ModelId] = Field(default_factory=list, max_length=20)
+    exclude_ids: list[ModelId] = Field(default_factory=list, max_length=100)
+
+
+class AssistantMessage(Fields):
+    role: Literal["user", "assistant"]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class AssistantGoal(Fields):
+    """The form's fixed "what matters most" step: the server suggests models
+    from it before the assistant writes a word."""
+
+    goal: Literal["best", "field", "cheap"]
+    budget_usd: Optional[Decimal] = Field(None, gt=0, le=100000)
+
+
+class ModelAssistantRequest(Fields):
+    """``POST /platform/model-assistant``: the draft and the chat so far, the
+    newest message last. The server keeps no transcript."""
+
+    context: DraftContext
+    locale: Literal["en", "bo", "zh-Hans", "zh-Hant"] = "en"
+    messages: list[AssistantMessage] = Field(min_length=1, max_length=20)
+    suggest: Optional[AssistantGoal] = None
+
+    @model_validator(mode="after")
+    def ends_with_user(self):
+        if self.messages[-1].role != "user":
+            raise ValueError("The last message must be the user's.")
+        if sum(len(message.text) for message in self.messages) > 16000:
+            raise ValueError("The conversation is too long; start over.")
+        return self
+
+
 class TermNames(Fields):
     """A task's or tag's name in each UI language (en, bo, zh-Hans, zh-Hant)."""
     names: dict[str, Optional[str]] = Field(max_length=10)

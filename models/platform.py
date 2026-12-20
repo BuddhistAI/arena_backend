@@ -35,6 +35,10 @@ class Evaluation(Base):
     # Where the questions come from (``schemas.platform.SourceDetails``): only
     # the filled-in fields, or null.
     source_details = Column(JSON, nullable=True)
+    # The matching keys of ``source_details`` in lower-case English, e.g.
+    # {"tradition": "geluk", "subject": "madhyamaka"}, written by
+    # ``service.source_keys`` after a save; only model suggestions read them.
+    source_keys = Column(JSON, nullable=True)
     task = Column(String(80), nullable=False)
     input_language = Column(String(40), nullable=False)
     output_language = Column(String(40), nullable=False)
@@ -58,6 +62,17 @@ class Evaluation(Base):
     benchmark_dataset_version = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
+
+
+class ModelAssistantUsage(Base):
+    """How much of the platform-paid model assistant one user used on one
+    day (UTC): the cap's count and what the calls cost."""
+
+    __tablename__ = "model_assistant_usage"
+    user_id = Column(String, ForeignKey("user.id"), primary_key=True)
+    day = Column(DateTime, primary_key=True)
+    messages = Column(Integer, nullable=False, default=0, server_default="0")
+    cost_usd = Column(Numeric(12, 6), nullable=False, default=0, server_default="0")
 
 
 class EvaluationMember(Base):
