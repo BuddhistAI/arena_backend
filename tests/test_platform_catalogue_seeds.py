@@ -30,3 +30,15 @@ def test_public_catalog_keeps_starter_steps_and_source_without_inference(client,
     translated = client.get("/platform/resources?category=workflows&language=Tibetan&q=glossary").json()["items"]
     assert [item["id"] for item in translated] == ["buddhistai-starter-glossary-translation"]
     assert model_gateway.calls == []
+
+
+def test_primary_tasks_and_grading_labels(client):
+    response = client.get("/platform/options")
+    assert response.status_code == 200
+    options = response.json()
+    assert [(item["id"], item["label"]) for item in options["tasks"][:2]] == [
+        ("question_answer", "Buddhist Knowledge"), ("translation", "Buddhist Translation"),
+    ]
+    assert [(item["id"], item["label"]) for item in options["methods"]] == [
+        ("human", "Human grading"), ("ai", "AI grading"), ("script", "Rule-based grading"),
+    ]

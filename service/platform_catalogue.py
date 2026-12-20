@@ -24,8 +24,8 @@ from service.leaderboard import read_leaderboard
 from service.rating import new_ratings, k_factor
 
 TASKS = [
-    {"id": "translation", "label": "Translation"},
-    {"id": "question_answer", "label": "Questions & answers"},
+    {"id": "question_answer", "label": "Buddhist Knowledge"},
+    {"id": "translation", "label": "Buddhist Translation"},
     {"id": "ocr", "label": "OCR & text recognition"},
     {"id": "transcription", "label": "Speech transcription"},
     {"id": "text_correction", "label": "Text correction"},
@@ -47,7 +47,7 @@ LANGUAGES = [
         ("pl", "Polish"), ("tr", "Turkish"),
     ]
 ]
-METHODS = [{"id": "human", "label": "Human voting"}, {"id": "ai", "label": "AI voting"}, {"id": "script", "label": "Script scoring"}]
+METHODS = [{"id": "human", "label": "Human grading"}, {"id": "ai", "label": "AI grading"}, {"id": "script", "label": "Rule-based grading"}]
 DEFAULT_TAGS = list(terms.DEFAULT_TAG_NAMES)
 MIN_HUMAN_VOTES = 10
 VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
@@ -596,7 +596,7 @@ def options(db, user):
          **({} if task in labels else {"names": terms.names(db, "task", task), "can_edit": terms.editable(db, user, "task", task)})}
         for task in [*labels, *sorted(used - set(labels))]
     ]
-    tasks.sort(key=lambda item: fold(item["label"]))
+    tasks.sort(key=lambda item: ({"question_answer": 0, "translation": 1}.get(item["id"], 2), fold(item["label"])))
     # Each tag's names in the UI languages, and whether this viewer may change them.
     tag_terms = {tag: {"names": terms.names(db, "tag", tag), "can_edit": terms.editable(db, user, "tag", tag)} for tag in tags}
     known_languages = {language["code"] for language in LANGUAGES}

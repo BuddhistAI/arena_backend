@@ -115,9 +115,9 @@ def editable(db, user, kind, key):
     return row is not None and row.created_by == user.id
 
 
-def _same(wanted, key, candidate):
+def _same(wanted, key, candidate, aliases=()):
     """Whether any of ``wanted``'s names is the term's key or one of its names."""
-    known = {fold(key), *(fold(name) for name in candidate.values())}
+    known = {fold(key), *(fold(name) for name in candidate.values()), *(fold(name) for name in aliases)}
     return any(fold(name) in known for name in wanted.values())
 
 
@@ -151,11 +151,17 @@ def create(db, user, kind, raw_names, source_language, visible_keys, now):
         source_language = next(iter(given))
     known = index(db)
     candidates = dict(_built_in_tasks()) if kind == "task" else {key: known[("tag", key)] for key in DEFAULT_TAG_NAMES}
-    candidates.update({key: known.get((kind, key), {}) for key in visible_keys})
+    for key in visible_keys:
+        candidates.setdefault(key, known.get((kind, key), {}))
     for row in db.query(Term).filter(Term.kind == kind, Term.created_by == user.id):
         candidates[row.key] = known.get((kind, row.key), {})
+    # Accept previous public task names without creating duplicates. Return only
+    # canonical names, so the current UI remains consistent.
+    legacy_task_names = {"question_answer": ("Questions & answers", "Question answering", "Q&A"),
+                         "translation": ("Translation",)}
     for key, candidate in candidates.items():
-        if _same(given, key, candidate):
+        aliases = legacy_task_names.get(key, ()) if kind == "task" else ()
+        if _same(given, key, candidate, aliases):
             return dict(kind=kind, key=key, names=candidate, existing=True, can_edit=editable(db, user, kind, key))
     key = _new_key(db, kind, given, source_language)
     row = db.get(Term, (kind, key))

@@ -91,8 +91,8 @@ def test_task_options_follow_visible_evaluations(client, user_headers, provider)
     draft(client, user_headers)
     assert used({}) == []
     assert used(user_headers) == [
+        {"id": "question_answer", "label": "Buddhist Knowledge", "built_in": True, "in_use": True},
         {"id": custom, "label": custom, "built_in": False, "in_use": True, "names": {"en": custom}, "can_edit": True},
-        {"id": "question_answer", "label": "Questions & answers", "built_in": True, "in_use": True},
     ]
     assert [item["id"] for item in tasks(user_headers)].count("question_answer") == 1
     assert {item["id"] for item in tasks(user_headers)} == built_in | {custom}

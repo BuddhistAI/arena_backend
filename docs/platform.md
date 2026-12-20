@@ -33,8 +33,10 @@ or detailed judging evidence. The same guards also cover the older Arena,
 benchmark, result and download routes. Team membership accepts an existing
 username or email; ambiguous case-folded usernames are rejected.
 
-The methods are `human` (**Human voting**), `ai` (**AI voting**) and `script`
-(**Script scoring**). Human and AI ratings never share votes. AI leaderboards use
+Public terminology: an evaluation uses one grading method and may use a shared benchmark or custom test material. Buddhist Knowledge (`question_answer`) and Buddhist Translation (`translation`) are the first two task options. Other tasks support project workflows, including OCR, transcription and TOC extraction. A comparison is an individual pairwise assessment. Legacy API field names and routes remain unchanged.
+
+The methods are `human` (**Human grading**), `ai` (**AI grading**) and `script`
+(**Rule-based grading**). Human and AI ratings never share votes. AI leaderboards use
 one completed run on the current dataset version; explicit historic run IDs can
 also show budget-stopped partial runs with their completion counts. Script rows
 refer to one fixed benchmark and scorer. Missing sample counts and costs remain
@@ -65,7 +67,7 @@ missing parameters get the scorer's defaults. Once a benchmark is attached, `sco
 reports that benchmark's own scorer and can no longer be changed. Migration
 `a5c8e1f3b7d9` adds the nullable `platform_evaluation.scorer` column.
 
-Script scoring uses `POST /{id}/benchmark` with multipart `inputs_file`,
+Rule-based grading uses `POST /{id}/benchmark` with multipart `inputs_file`,
 `ground_truth_file`, optional `media_archive_file`, `category_id`, `scorer_name`
 and JSON `scorer_params`. The existing scorer validation and dataset builder
 run before the benchmark is attached. All platform objects remain private at
@@ -74,7 +76,7 @@ sync queue.
 
 ### Questions and answers in Tibetan and English
 
-Human voting on question answering (`question_answer`) with Tibetan or English
+Human grading on Buddhist Knowledge (`question_answer`) with Tibetan or English
 questions is kept in both languages. Publishing, or accepting new questions,
 translates each question into the other language in the background
 (`arena_question.text_en` or `text_bo`). Models are given the English version and
@@ -106,7 +108,7 @@ a note. Acceptance creates an immutable dataset version. Duplicate IDs with
 changed contents are rejected. Script and reference-mode AI cases need reference
 answers before acceptance. Existing locked script benchmarks are never changed.
 `POST /{id}/next-version` creates an idempotent draft using the reviewed cases
-and, for script scoring, a new benchmark with the same scorer. Old files and
+and, for rule-based grading, a new benchmark with the same scorer. Old files and
 scores stay attached to the old version.
 
 ## Human battle generation settings
@@ -127,7 +129,7 @@ change while the battle is queued. The nullable `battle.generation_settings`
 audit field is returned only by administrator oversight responses; ordinary
 voters and the blind open-battle endpoint never receive it. Legacy rows with no
 snapshot continue using their historical defaults. Translation helpers and the
-AI voting configuration are independent.
+AI grading configuration are independent.
 
 Migration `b8d2f4a6c0e1` adds only this nullable audit column; historical battles
 and ratings are unchanged. Study export checks only whether a battle ID exists,
@@ -191,7 +193,7 @@ or `no_visible_answer`), `outcome_policy`, and the provider's optional
 `finish_reason`, `reasoning_tokens`, and `generation_id`. Missing finish/billing
 evidence or an interrupted/error response remains a failed call. The gateway
 raises a distinct `ModelGatewayNoVisibleAnswer` for confirmed completed empty
-responses. Human voting retains that outcome's exact text, reported token usage,
+responses. Human grading retains that outcome's exact text, reported token usage,
 charge, served model and provider; the battle becomes ready when both sides
 complete. Evaluators see **No visible answer** and can use any existing vote,
 including **Both are poor** when appropriate. Empty outputs are not sent for
@@ -315,7 +317,7 @@ own account spending limit or guarantee that an external provider bills correctl
 Queued/running reservations remain counted across day/month boundaries. Finished
 spending is conservatively attributed to completion time; a cost-incomplete
 finished run reserves its full budget for that completion period. These caps
-govern AI voting runs, not the legacy human-battle account's external spending.
+govern AI grading runs, not the legacy human-battle account's external spending.
 Set provider-side spending limits as the final account-wide safeguard. The
 Support page's manually verified balance is a separate reported snapshot, never
 an assumption that a monthly commitment remains unspent.
