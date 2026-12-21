@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from models.configuration import Configuration, PackageVersion
 from models.funding import PredictionJob
 from models.platform import Evaluation
+from models.user import ADMIN_ROLE, User
 from ports.object_storage import private_key
 from service import arena_skills as skills
 
@@ -24,14 +25,31 @@ SECRET = re.compile(
 )
 
 
+def visible(user):
+    """Which versions ``user`` may see: shared ones, their own, and for admins
+    every official one, hidden or not."""
+    rule = PackageVersion.shared | (PackageVersion.owner_id == user.id)
+    if user.role == ADMIN_ROLE:
+        rule = rule | PackageVersion.official
+    return rule
+
+
 def allowed(db, identifier, user):
     pkg = db.get(PackageVersion, identifier)
-    if not pkg or not (pkg.shared or pkg.owner_id == user.id):
+    if not pkg or not (pkg.shared or pkg.owner_id == user.id or (pkg.official and user.role == ADMIN_ROLE)):
         raise HTTPException(404, "Package version not found.")
     return pkg
 
 
-def describe(pkg, user):
+def owners(db, pkgs):
+    """Public usernames of the people who saved ``pkgs``, by user id."""
+    ids = {pkg.owner_id for pkg in pkgs}
+    if not ids:
+        return {}
+    return dict(db.query(User.id, User.username).filter(User.id.in_(ids)).all())
+
+
+def describe(pkg, user, owner=None):
     return {
         **{
             key: getattr(pkg, key)
@@ -45,8 +63,31 @@ def describe(pkg, user):
                 "provenance",
             )
         },
+        "official": bool(pkg.official),
         "owned": pkg.owner_id == user.id,
+        # The public username only: never the owner's id, real name or email.
+        "owner": owner,
     }
+
+
+def usage(db, pkg):
+    """How many evaluations and Arena Challenges use this version."""
+    evaluations = db.query(Evaluation).filter(
+        cast(Evaluation.configurations, String).contains(pkg.id)
+    ).count()
+    arenas = db.query(Configuration.arena_id).filter_by(package_id=pkg.id).distinct().count()
+    return evaluations + arenas
+
+
+def set_shared(db, identifier, shared, admin):
+    """Show an official skill to every signed-in user, or to admins only.
+    Evaluations already using it keep it: results are read by its ID."""
+    pkg = db.get(PackageVersion, identifier)
+    if not pkg or not pkg.official:
+        raise HTTPException(404, "Official skill not found.")
+    pkg.shared = shared
+    db.commit()
+    return describe(pkg, admin, owners(db, [pkg]).get(pkg.owner_id))
 
 
 def load_zip(data):
@@ -85,7 +126,7 @@ def context(files):
     )
 
 
-def create(db, storage, skill, name, shared, user, now):
+def create(db, storage, skill, name, shared, user, now, official=False):
     if not 1 <= len(name.strip()) <= 100:
         raise HTTPException(422, "Provide a package name of 1–100 characters.")
     if any(f.role == "skipped" for f in skill.files):
@@ -121,6 +162,7 @@ def create(db, storage, skill, name, shared, user, now):
         owner_id=user.id,
         name=name.strip(),
         shared=shared,
+        official=official,
         created_at=now,
         storage_key=key,
         digest=hashlib.sha256(data).hexdigest(),
@@ -138,7 +180,7 @@ def create(db, storage, skill, name, shared, user, now):
         db.rollback()
         storage.delete(key)
         raise
-    return describe(pkg, user)
+    return describe(pkg, user, user.username)
 
 
 def in_use(db, pkg, user):
