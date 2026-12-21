@@ -16,6 +16,7 @@ from models.funding import RunFunding, PredictionJob
 from models.platform import AiRun
 
 from models import User, Evaluation
+from models.user import ADMIN_ROLE
 from models.funding import Account, Allocation, Charge, Credential, Policy
 from ports.openrouter_model_gateway import OpenRouterModelGateway
 
