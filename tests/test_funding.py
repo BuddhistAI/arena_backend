@@ -269,3 +269,8 @@ def test_admin_owned_challenge_runs_on_platform_key(client, provider, admin_head
         assert start.status_code == 202, start.text
     battle_worker.drain()
     assert provider.calls and not db.query(Charge).count()
+
+    theirs = publish(client, user_headers, draft(client, user_headers, methods=["human"]))
+    refused = start_battle(client, user_headers, theirs["arena_id"])
+    assert refused.status_code == 402, refused.text
+    assert "personal API key" in refused.json()["detail"]
