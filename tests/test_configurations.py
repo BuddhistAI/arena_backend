@@ -371,3 +371,77 @@ def test_delete_succeeds_when_file_removal_fails(client, user_headers, storage, 
     monkeypatch.setattr(storage, "delete", fail)
     assert client.delete(f"/platform/packages/{pkg['id']}", headers=user_headers).status_code == 204
     assert client.get("/platform/packages", headers=user_headers).json() == []
+
+
+def skill_zip(**files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, value in {"SKILL.md": "Translate using glossary", **files}.items():
+            archive.writestr(name, value)
+    return buf.getvalue()
+
+
+def upload_official(client, headers, *names, shared=True, bad=()):
+    files = [("files", (f"{name}.zip", b"not a zip" if name in bad else skill_zip(**{"memory.md": name})))
+             for name in names]
+    return client.post("/platform/admin/packages", headers=headers, files=files,
+                       data={"names": list(names), "shared": str(shared).lower()})
+
+
+def test_admins_upload_several_official_skills_and_one_bad_file_does_not_stop_the_rest(
+        client, admin_headers, user_headers):
+    response = upload_official(client, admin_headers, "glossary", "broken", "commentary", bad={"broken"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["name"] for item in body["created"]] == ["glossary", "commentary"]
+    assert all(item["official"] and item["shared"] for item in body["created"])
+    assert [item["name"] for item in body["failed"]] == ["broken"]
+    assert body["failed"][0]["error"]
+
+    listed = client.get("/platform/packages", headers=user_headers).json()
+    assert {item["name"] for item in listed} == {"glossary", "commentary"}
+    assert all(item["official"] and not item["owned"] and item["owner"].startswith("admin") for item in listed)
+
+
+def test_only_admins_manage_official_skills(client, admin_headers, user_headers):
+    assert upload_official(client, user_headers, "glossary").status_code == 403
+    assert client.get("/platform/admin/packages", headers=user_headers).status_code == 403
+    assert client.get("/platform/admin/packages").status_code == 401
+    [pkg] = upload_official(client, admin_headers, "glossary").json()["created"]
+    path = f"/platform/admin/packages/{pkg['id']}"
+    assert client.patch(path, headers=user_headers, json={"shared": False}).status_code == 403
+
+
+def test_admins_hide_an_official_skill_from_users_and_show_it_again(
+        client, admin_headers, user_headers, make_user, headers_for):
+    [pkg] = upload_official(client, admin_headers, "glossary", shared=False).json()["created"]
+    path = f"/platform/admin/packages/{pkg['id']}"
+    other_admin = headers_for(make_user("admin"))
+
+    # Hidden: every admin still sees it, users do not.
+    assert client.get("/platform/packages", headers=user_headers).json() == []
+    assert client.get(f"/platform/packages/{pkg['id']}/download", headers=user_headers).status_code == 404
+    assert [p["id"] for p in client.get("/platform/packages", headers=other_admin).json()] == [pkg["id"]]
+    [row] = client.get("/platform/admin/packages", headers=other_admin).json()
+    assert row["shared"] is False and row["used_in"] == 0
+
+    shown = client.patch(path, headers=other_admin, json={"shared": True})
+    assert shown.status_code == 200 and shown.json()["shared"] is True
+    assert [p["id"] for p in client.get("/platform/packages", headers=user_headers).json()] == [pkg["id"]]
+    assert client.patch(path, headers=admin_headers, json={"shared": False}).json()["shared"] is False
+    assert client.get("/platform/packages", headers=user_headers).json() == []
+
+
+def test_a_users_shared_skill_cannot_be_switched_as_official(client, admin_headers, user_headers):
+    pkg = upload(client, user_headers, shared=True).json()
+    assert pkg["official"] is False
+    response = client.patch(f"/platform/admin/packages/{pkg['id']}", headers=admin_headers, json={"shared": False})
+    assert response.status_code == 404
+    assert client.get("/platform/admin/packages", headers=admin_headers).json() == []
+
+
+def test_official_skill_usage_is_counted(client, provider, admin_headers, user_headers):
+    [pkg] = upload_official(client, admin_headers, "glossary").json()["created"]
+    draft(client, user_headers, name="Verse test", methods=["human"], configurations=[card(), card(pkg["id"])])
+    [row] = client.get("/platform/admin/packages", headers=admin_headers).json()
+    assert row["used_in"] == 1

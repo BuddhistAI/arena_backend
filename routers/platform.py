@@ -6,7 +6,7 @@ completed result before that action actually completes.
 """
 import json
 from collections import Counter
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 import uuid
 from typing import Annotated, Optional
 
@@ -621,8 +621,23 @@ def update_budget(body: BudgetUpdate, db: DB, admin: Admin, clock: Now):
 def package_versions(db: DB, user: Actor):
     from models.configuration import PackageVersion as Version
     from service import packages
-    return [packages.describe(p, user) for p in db.query(Version).filter(
-        (Version.owner_id == user.id) | Version.shared).order_by(Version.created_at.desc())]
+    rows = db.query(Version).filter(packages.visible(user)).order_by(Version.created_at.desc()).all()
+    names = packages.owners(db, rows)
+    return [packages.describe(p, user, names.get(p.owner_id)) for p in rows]
+
+
+def _load_skill(file: Optional[UploadFile], github: Optional[str], source: SkillSource):
+    """One skill from a ZIP or a GitHub folder, checked but not yet saved."""
+    from service import packages
+    if file:
+        data = file.file.read(arena_skills.MAX_ZIP_BYTES + 1)
+        if len(data) > arena_skills.MAX_ZIP_BYTES:
+            raise HTTPException(413, "ZIP exceeds 10 MiB.")
+        return packages.load_zip(data)
+    from ports.skill_source import GitHubSkillSource
+    if isinstance(source, GitHubSkillSource):
+        source = GitHubSkillSource()  # Never lend the platform token to an importer.
+    return arena_skills.load_from_link(source, arena_skills.parse_link(github))
 
 
 @router.post("/packages", status_code=201)
@@ -634,19 +649,61 @@ def upload_package(db: DB, user: Actor, clock: Now, name: str = Form(...),
     if bool(file) == bool(github):
         raise HTTPException(422, "Choose one ZIP or GitHub folder.")
     try:
-        if file:
-            data = file.file.read(arena_skills.MAX_ZIP_BYTES + 1)
-            if len(data) > arena_skills.MAX_ZIP_BYTES:
-                raise HTTPException(413, "ZIP exceeds 10 MiB.")
-            skill = packages.load_zip(data)
-        else:
-            from ports.skill_source import GitHubSkillSource
-            if isinstance(source, GitHubSkillSource):
-                source = GitHubSkillSource()  # Never lend the platform token to an importer.
-            skill = arena_skills.load_from_link(source, arena_skills.parse_link(github))
-        return packages.create(db, storage, skill, name, share_consent, user, clock())
+        return packages.create(db, storage, _load_skill(file, github, source), name, share_consent, user, clock())
     except SKILL_ERRORS as exc:
         raise _skill_failed(exc) from None
+
+
+MAX_ADMIN_SKILLS = 20
+
+
+@router.get("/admin/packages")
+def official_packages(db: DB, admin: Admin):
+    """Every official skill, hidden or shown, with how many evaluations use it."""
+    from models.configuration import PackageVersion as Version
+    from service import packages
+    rows = db.query(Version).filter(Version.official).order_by(Version.created_at.desc()).all()
+    names = packages.owners(db, rows)
+    return [{**packages.describe(p, admin, names.get(p.owner_id)), "used_in": packages.usage(db, p)} for p in rows]
+
+
+@router.post("/admin/packages")
+def upload_official_packages(db: DB, admin: Admin, clock: Now,
+                             files: list[UploadFile] = File(default=[]), names: list[str] = Form(default=[]),
+                             github: Optional[str] = Form(None), github_name: Optional[str] = Form(None),
+                             shared: bool = Form(True), storage: ObjectStorage = Depends(get_object_storage),
+                             source: SkillSource = Depends(get_skill_source)):
+    """Official skills, one per ZIP (named by ``names`` in order) and one for
+    a GitHub folder. Each is saved or refused on its own, so one bad file
+    never stops the rest."""
+    from service import packages
+    jobs = [(name, file, None) for file, name in zip(files, names)]
+    if github:
+        jobs.append((github_name or "", None, github))
+    if not jobs or len(files) != len(names):
+        raise HTTPException(422, "Choose ZIP files with a name for each, or a GitHub folder.")
+    if len(jobs) > MAX_ADMIN_SKILLS:
+        raise HTTPException(422, f"Upload at most {MAX_ADMIN_SKILLS} skills at a time.")
+    created, failed = [], []
+    for name, file, link in jobs:
+        try:
+            pkg = packages.create(db, storage, _load_skill(file, link, source), name, shared, admin, clock(), official=True)
+            created.append({**pkg, "used_in": 0})
+        except SKILL_ERRORS as exc:
+            failed.append({"name": name, "error": _skill_failed(exc).detail})
+        except HTTPException as exc:
+            failed.append({"name": name, "error": exc.detail})
+    return {"created": created, "failed": failed}
+
+
+class OfficialVisibility(BaseModel):
+    shared: bool
+
+
+@router.patch("/admin/packages/{identifier}")
+def change_official_visibility(identifier: str, body: OfficialVisibility, db: DB, admin: Admin):
+    from service import packages
+    return {**packages.set_shared(db, identifier, body.shared, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
 
 
 @router.get("/packages/{identifier}/download")
