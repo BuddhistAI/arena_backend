@@ -16,6 +16,7 @@ from models.funding import RunFunding, PredictionJob
 from models.platform import AiRun
 
 from models import User, Evaluation
+from models.user import ADMIN_ROLE
 from models.funding import Account, Allocation, Charge, Credential, Policy
 from ports.openrouter_model_gateway import OpenRouterModelGateway
 
@@ -114,11 +115,23 @@ def per_token(caps):
             for name, field in (("prompt", "input_price"), ("completion", "output_price"))}
 
 
+def platform_paid(db, evaluation, plan):
+    """Whether this evaluation runs on the platform's own key, unmetered: its
+    owner is an admin and has not chosen a personal key. Everyone who votes
+    on it, assigned evaluators included, then uses that key. Other owners need
+    a personal key or staff funding."""
+    if plan and plan.source == "personal":
+        return False
+    return db.query(User.id).filter_by(id=evaluation.owner_id, role=ADMIN_ROLE).first() is not None
+
+
 def translation_caps(db, evaluation, model):
     """The price ceilings for translating this evaluation's questions, or
     None where it is not metered and keeps operator routing (as ``reserve``)."""
     policy = db.get(Policy, 1)
     plan = db.get(Allocation, evaluation.id)
+    if platform_paid(db, evaluation, plan):
+        return None
     if not policy and not plan and os.getenv("STUDIO_FUNDING") != "required":
         return None
     if plan and plan.source == "personal":
@@ -137,6 +150,8 @@ def reserve(db, battle, arena):
         raise HTTPException(403, "This evaluation owner is blocked.")
     policy = db.get(Policy, 1, with_for_update=True)
     plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
+    if platform_paid(db, evaluation, plan):
+        return  # Admin-owned: the platform key, as for unowned arenas.
     if not policy and (not plan or plan.source != "personal"):
         if plan:
             raise HTTPException(402, "Choose a personal API key or request sponsorship in Studio.")
@@ -253,6 +268,8 @@ def reserve_run(db, run, evaluation, prediction=False):
         raise HTTPException(403, "This evaluation owner is blocked.")
     policy = db.get(Policy, 1, with_for_update=True)
     plan = db.get(Allocation, evaluation.id, with_for_update=True, populate_existing=True)
+    if not prediction and platform_paid(db, evaluation, plan):
+        return  # Admin-owned: the platform key, as for unowned arenas.
     if not policy and (not plan or plan.source != "personal"):
         if plan:
             raise HTTPException(402, "Choose a personal API key or request sponsorship in Studio.")
