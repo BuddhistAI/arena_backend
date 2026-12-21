@@ -115,6 +115,16 @@ def per_token(caps):
             for name, field in (("prompt", "input_price"), ("completion", "output_price"))}
 
 
+def platform_paid(db, evaluation, plan):
+    """Whether this evaluation runs on the platform's own key, unmetered: its
+    owner is an admin and has not chosen a personal key. Everyone who votes
+    on it, assigned evaluators included, then uses that key. Other owners need
+    a personal key or staff funding."""
+    if plan and plan.source == "personal":
+        return False
+    return db.query(User.id).filter_by(id=evaluation.owner_id, role=ADMIN_ROLE).first() is not None
+
+
 def translation_caps(db, evaluation, model):
     """The price ceilings for translating this evaluation's questions, or
     None where it is not metered and keeps operator routing (as ``reserve``)."""
