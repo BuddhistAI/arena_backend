@@ -522,6 +522,43 @@ Migration `c2d7e9f4a1b6` (or the empty-database bootstrap) imports the starting
 entries once from `service/data/initial_resources.json`. Later changes to that
 file do not reach existing installations. Their readable ids are kept in `slug`.
 
+## Community forms: Report an AI mistake, Get help, card gifts
+
+Three forms feed the administrators' Community inbox (Studio, `?action=inbox`).
+Nothing in them is public, except a donor's name after the steps below. No
+network address is stored.
+
+| Route | Who | Effect |
+| --- | --- | --- |
+| `POST /platform/mistake-reports` | anyone | Saves a report (`R-` reference). `may_share` must be true. |
+| `POST /platform/help-requests` | signed in | Saves the Get help answers and the plan shown (`H-` reference). |
+| `GET /platform/help-requests/mine` | signed in | The person's requests: status and the team's note. |
+| `POST /platform/help-requests/{reference}/withdraw` | the requester | Closes the request. |
+| `POST /platform/support/gifts` | anyone | Saves the wish and name choice (`G-` reference) and returns `payment_url`. |
+| `GET /platform/admin/inbox/summary` | admin | New reports, new requests and recent unpaid gifts. |
+| `GET/PATCH /platform/admin/mistake-reports[/{reference}]`, `DELETE …/{reference}` | admin | List, set status (`new`, `read`, `kept`, `not_usable`), delete on request. |
+| `GET/PATCH /platform/admin/help-requests[/{reference}]` | admin | List, set status (`new`, `in_contact`, `plan_agreed`, `closed`), note, evaluation. |
+| `GET/PATCH /platform/admin/gifts[/{reference}]` | admin | List (`old=true` shows gifts unpaid after 30 days), mark received with the amount in CAD, approve or change the name. |
+
+Limits for the forms without an account: a maximum length for every field and
+256 KB for the body; a hidden `leave_empty` field that must stay empty; a total
+per 24 hours (300 reports, 100 gifts) counted in the database; and, best
+effort, 5 an hour and 20 (reports) or 10 (gifts) a day per sender, counted in
+Redis under a salted hash (`PLATFORM_FORM_SALT`) of the first `X-Forwarded-For`
+address. Get help allows 5 requests a day per account.
+
+Card gifts are paid on an outside page, `PLATFORM_DONATION_URL` (unset: the
+WeBuddhist Stripe payment link; empty: off). The API adds `client_reference_id`
+and `locale`; the donor types the amount there. An administrator checks the
+payment account by hand and marks the gift received. `GET /platform/support`
+lists a donor in `supporters` (name only, never an amount) only when the gift is
+received, the donor asked to be named and an administrator approved the name.
+
+`GET /platform/discovery` and `/platform/evaluations` accept `task` more than
+once (at most 20). `GET /platform/discovery/tasks` lists the tasks that have a
+result a visitor without an account may see, with counts; it is kept for five
+minutes.
+
 Support pledges are stored intentions, not payments or
 credits. Only an administrator can set a timestamped verified funding snapshot;
 after its reset time, remaining/spent figures return to unknown until rechecked.

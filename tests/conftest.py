@@ -125,6 +125,7 @@ def _clean_tables(app):
     from service import platform_catalogue
 
     platform_catalogue._dataset_sizes.clear()
+    platform_catalogue._ranked_tasks.clear()
 
 
 @pytest.fixture

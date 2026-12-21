@@ -35,10 +35,12 @@ def _columns():
     return {c["name"] for c in inspect(database.engine).get_columns("battle")}
 
 
-def test_this_migration_is_the_head(alembic_cfg):
+def test_this_migration_is_in_the_single_history(alembic_cfg):
     from alembic.script import ScriptDirectory
 
-    assert ScriptDirectory.from_config(alembic_cfg).get_heads() == [REVISION]
+    script = ScriptDirectory.from_config(alembic_cfg)
+    assert len(script.get_heads()) == 1
+    assert REVISION in {rev.revision for rev in script.walk_revisions()}
 
 
 def test_downgrade_removes_the_columns_and_upgrade_restores_them(before_the_migration, alembic_cfg):
