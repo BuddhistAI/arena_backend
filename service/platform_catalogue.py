@@ -553,10 +553,11 @@ def _when(value) -> float:
 
 
 def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, voted=False,
-                     exclude=None, ranked_only=False, unranked_only=False, per_method=False, limit=100, offset=0, owned=False, sort=None):
+                     exclude=None, ranked_only=False, unranked_only=False, per_method=False, limit=100, offset=0, owned=False, sort=None, active=False):
     """``mine``: the evaluations the person manages (an administrator manages
     all). ``owned``: only those the person created. ``sort="updated"``: the
-    most recently changed first, instead of results first."""
+    most recently changed first, instead of results first. ``active``: leave
+    out archived evaluations."""
     if (mine or owned) and user is None:
         raise HTTPException(401, "Sign in to see your evaluations.")
     if voted and user is None:
@@ -575,6 +576,8 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
         if arenas is not None and evaluation.arena_id not in arenas:
             continue
         if not (mine or owned) and evaluation.status == "draft":
+            continue
+        if active and evaluation.status == "archived":
             continue
         if tasks and evaluation.task not in tasks or method and method not in evaluation.methods:
             continue

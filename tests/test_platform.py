@@ -597,6 +597,13 @@ def test_owned_lists_only_the_evaluations_a_person_created_newest_first(client, 
     # "mine" still means every evaluation an administrator manages.
     assert set(names(admin_headers, "mine=true")) >= {"First draft", "Second draft", "Admin draft"}
     assert names(user_headers, "owned=true&sort=updated&limit=1") == ["First draft"]
+    # "active" leaves out archived evaluations, even the most recently changed.
+    archived = db.get(Evaluation, uuid.UUID(second["id"]))
+    archived.status = "archived"
+    archived.updated_at = datetime.datetime(2031, 1, 1, tzinfo=datetime.timezone.utc)
+    db.commit()
+    assert names(user_headers, "owned=true&sort=updated")[0] == "Second draft"
+    assert names(user_headers, "owned=true&sort=updated&active=true") == ["First draft"]
     assert client.get("/platform/evaluations?owned=true").status_code == 401
     assert client.get("/platform/evaluations?sort=newest").status_code == 422
     assert other["status"] == second["status"] == "draft"
