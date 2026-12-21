@@ -1,6 +1,6 @@
 """A participant retains its existing arena_model key across pools, battles and Elo."""
 
-from sqlalchemy import Column, ForeignKey, String, JSON, Boolean, DateTime, Integer
+from sqlalchemy import Column, ForeignKey, String, JSON, Boolean, DateTime, Integer, false
 from sqlalchemy.dialects.postgresql import UUID
 from database import Base
 
@@ -11,6 +11,9 @@ class PackageVersion(Base):
     name = Column(String, nullable=False)
     owner_id = Column(String, ForeignKey("user.id"), nullable=False)
     shared = Column(Boolean, nullable=False)
+    # Uploaded by an admin in Administration: listed first, as an official skill.
+    # Admins may hide or show an official skill again; a user's share is final.
+    official = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, nullable=False)
     digest = Column(String, nullable=False)
     provenance = Column(JSON, nullable=False)
