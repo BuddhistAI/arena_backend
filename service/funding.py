@@ -130,6 +130,8 @@ def translation_caps(db, evaluation, model):
     None where it is not metered and keeps operator routing (as ``reserve``)."""
     policy = db.get(Policy, 1)
     plan = db.get(Allocation, evaluation.id)
+    if platform_paid(db, evaluation, plan):
+        return None
     if not policy and not plan and os.getenv("STUDIO_FUNDING") != "required":
         return None
     if plan and plan.source == "personal":
