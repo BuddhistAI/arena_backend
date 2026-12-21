@@ -540,9 +540,25 @@ def voted_arenas(db, user):
     return {arena_id for arena_id, in rows}
 
 
+def _when(value) -> float:
+    """A time as seconds, for sorting; a time without a zone is UTC."""
+    if isinstance(value, str):
+        try:
+            value = datetime.datetime.fromisoformat(value)
+        except ValueError:
+            return 0.0
+    if not isinstance(value, datetime.datetime):
+        return 0.0
+    return (value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
 def list_evaluations(db, user, *, q=None, input_language=None, output_language=None, tags=None, task=None, method=None, mine=False, voted=False,
-                     exclude=None, ranked_only=False, unranked_only=False, per_method=False, limit=100, offset=0):
-    if mine and user is None:
+                     exclude=None, ranked_only=False, unranked_only=False, per_method=False, limit=100, offset=0, owned=False, sort=None, active=False):
+    """``mine``: the evaluations the person manages (an administrator manages
+    all). ``owned``: only those the person created. ``sort="updated"``: the
+    most recently changed first, instead of results first. ``active``: leave
+    out archived evaluations."""
+    if (mine or owned) and user is None:
         raise HTTPException(401, "Sign in to see your evaluations.")
     if voted and user is None:
         raise HTTPException(401, "Sign in to see the evaluations you voted in.")
@@ -555,9 +571,13 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
             continue
         if mine and not access.manages(evaluation, user):
             continue
+        if owned and str(evaluation.owner_id) != str(user.id):
+            continue
         if arenas is not None and evaluation.arena_id not in arenas:
             continue
-        if not mine and evaluation.status == "draft":
+        if not (mine or owned) and evaluation.status == "draft":
+            continue
+        if active and evaluation.status == "archived":
             continue
         if tasks and evaluation.task not in tasks or method and method not in evaluation.methods:
             continue
@@ -579,6 +599,9 @@ def list_evaluations(db, user, *, q=None, input_language=None, output_language=N
                 continue
             result.append((choice or "", item))
     result.sort(key=lambda entry: (*result_summary_sort_key(entry[1]["result_summary"], entry[1]["id"]), entry[0]))
+    if sort == "updated":
+        # Stable: the same time keeps the order above.
+        result.sort(key=lambda entry: _when(entry[1]["updated_at"] or entry[1]["created_at"]), reverse=True)
     return {"items": [item for _, item in result[offset:offset + limit]], "total": len(result)}
 
 
