@@ -138,7 +138,7 @@ def test_only_models_with_a_script_need_tools(client, runner, tools, admin_heade
 
 
 @pytest.fixture
-def paid(client, runner, tools, admin_headers, monkeypatch):
+def paid(client, runner, tools, admin_headers, monkeypatch, make_user, db):
     from cryptography.fernet import Fernet
     monkeypatch.setenv("STUDIO_KEY_ENCRYPTION", Fernet.generate_key().decode())
     monkeypatch.setattr("routers.funding.check_key", lambda key: {"valid": True})
@@ -149,7 +149,14 @@ def paid(client, runner, tools, admin_headers, monkeypatch):
     assert client.put("/platform/funding/admin", headers=admin_headers, json=limits).is_success
     assert client.post("/platform/funding/key/save?platform=true", headers=admin_headers,
                        json={"key": "test-provider-secret-key"}).is_success
-    return study(client, admin_headers, card(), scripted(skill(client, admin_headers, 1)))
+    made = study(client, admin_headers, card(), scripted(skill(client, admin_headers, 1)))
+    # An admin's own challenge runs unmetered on the platform key; metering
+    # applies once a non-admin owns it.
+    from models import Evaluation
+    import uuid
+    db.get(Evaluation, uuid.UUID(made["id"])).owner_id = make_user(name="paying-owner").id
+    db.commit()
+    return made
 
 
 def test_every_call_of_a_funded_answer_is_reserved_and_settled(
