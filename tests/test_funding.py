@@ -248,3 +248,21 @@ def test_challenge_made_outside_studio(client, funded, user_headers, admin_heade
     assert saved.status_code == 200, saved.text
     assert stored.count() == 1
     assert client.get(path, headers=admin_headers).json()["budget"] == 3
+
+
+def test_admin_owned_challenge_runs_on_platform_key(client, provider, admin_headers, user_headers, make_user,
+                                                    headers_for, db, monkeypatch, battle_worker):
+    """Production before staff save funding limits: Studio gives each new
+    evaluation a default credits plan. An admin's challenge still runs on the
+    platform key, for the admin and the evaluators assigned to it; a
+    non-admin's challenge needs the creator's own key."""
+    from test_platform_assigned_reviewers import assigned_evaluation, members_path
+    from models.funding import Allocation
+    monkeypatch.setenv("STUDIO_FUNDING", "studio")
+    owned = assigned_evaluation(client, admin_headers)
+    assert db.query(Allocation).filter_by(source="credits").count() == 1
+    for headers in (admin_headers,):
+        start = client.post("/arena/battles", json={"arena_challenge_id": owned["arena_id"]}, headers=headers)
+        assert start.status_code == 202, start.text
+    battle_worker.drain()
+    assert provider.calls and not db.query(Charge).count()
