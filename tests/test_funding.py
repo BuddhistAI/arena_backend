@@ -259,9 +259,12 @@ def test_admin_owned_challenge_runs_on_platform_key(client, provider, admin_head
     from test_platform_assigned_reviewers import assigned_evaluation, members_path
     from models.funding import Allocation
     monkeypatch.setenv("STUDIO_FUNDING", "studio")
+    evaluator = make_user(name="assigned-evaluator")
     owned = assigned_evaluation(client, admin_headers)
     assert db.query(Allocation).filter_by(source="credits").count() == 1
-    for headers in (admin_headers,):
+    added = client.post(members_path(owned), json={"username_or_email": evaluator.email}, headers=admin_headers)
+    assert added.is_success, added.text
+    for headers in (admin_headers, headers_for(evaluator)):
         start = client.post("/arena/battles", json={"arena_challenge_id": owned["arena_id"]}, headers=headers)
         assert start.status_code == 202, start.text
     battle_worker.drain()
