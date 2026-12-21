@@ -113,6 +113,8 @@ def filters(q: Optional[str] = Query(None, max_length=300), input_language: Opti
             tag: Optional[list[str]] = Query(None),
             task: Optional[list[str]] = Query(None, description="A task id; repeat it to choose several tasks."),
             method: Optional[str] = Query(None, pattern="^(human|ai|script)$"), mine: bool = False,
+            owned: bool = Query(False, description="Only evaluations the signed-in person created, also for an administrator."),
+            sort: Optional[str] = Query(None, pattern="^updated$", description="updated: the most recently changed first."),
             voted: bool = Query(False, description="Only evaluations the signed-in person has voted in."),
             exclude: Optional[str] = Query(None, max_length=100, description="Leave out this evaluation id, and do not count it."),
             limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
@@ -121,7 +123,7 @@ def filters(q: Optional[str] = Query(None, max_length=300), input_language: Opti
     if task and (len(task) > 20 or any(len(value) > 80 for value in task)):
         raise HTTPException(422, "Choose at most 20 tasks of 80 characters each.")
     return dict(q=q, input_language=input_language, output_language=output_language, tags=tag if tag is not None else tags,
-                task=task, method=method, mine=mine, voted=voted, exclude=exclude, limit=limit, offset=offset)
+                task=task, method=method, mine=mine, owned=owned, sort=sort, voted=voted, exclude=exclude, limit=limit, offset=offset)
 
 
 @router.get("/evaluations")

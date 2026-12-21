@@ -581,3 +581,22 @@ def test_old_draft_needs_one_method_to_publish(client, user_headers, db, provide
     assert client.post(path+"/publish", headers=user_headers).status_code == 422
     assert client.patch(path, headers=user_headers, json={"methods": ["human"]}).is_success
     assert publish(client, user_headers, evaluation)["methods"] == ["human"]
+
+
+def test_owned_lists_only_the_evaluations_a_person_created_newest_first(client, user_headers, admin_headers, provider, db):
+    from models.platform import Evaluation
+    first = draft(client, user_headers, name="First draft")
+    second = draft(client, user_headers, name="Second draft")
+    other = draft(client, admin_headers, name="Admin draft")
+    # The first draft changed last, so it comes first.
+    db.get(Evaluation, uuid.UUID(first["id"])).updated_at = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+    db.commit()
+    names = lambda headers, query: [item["name"] for item in client.get(f"/platform/evaluations?{query}", headers=headers).json()["items"]]  # noqa: E731
+    assert names(user_headers, "owned=true&sort=updated") == ["First draft", "Second draft"]
+    assert names(admin_headers, "owned=true&sort=updated") == ["Admin draft"]
+    # "mine" still means every evaluation an administrator manages.
+    assert set(names(admin_headers, "mine=true")) >= {"First draft", "Second draft", "Admin draft"}
+    assert names(user_headers, "owned=true&sort=updated&limit=1") == ["First draft"]
+    assert client.get("/platform/evaluations?owned=true").status_code == 401
+    assert client.get("/platform/evaluations?sort=newest").status_code == 422
+    assert other["status"] == second["status"] == "draft"
