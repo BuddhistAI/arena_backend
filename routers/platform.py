@@ -29,6 +29,7 @@ from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
+from service import exam_papers as papers
 from service import platform_terms as terms
 from service import studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
@@ -37,10 +38,12 @@ from service.funding import catalogue as provider_catalogue
 from routers.funding import router as funding_router
 from routers.private_comparisons import router as private_router
 from routers.platform_forms import router as forms_router
+from routers.exam_papers import router as exam_papers_router
 router = APIRouter(prefix="/platform", tags=["platform"])
 router.include_router(funding_router)
 router.include_router(private_router)
 router.include_router(forms_router)
+router.include_router(exam_papers_router)
 DB = Annotated[Session, Depends(get_db)]
 Viewer = Annotated[Optional[User], Depends(get_optional_user)]
 Actor = Annotated[User, Depends(authenticate)]
@@ -215,18 +218,32 @@ def question_preview(user: Actor, file: UploadFile = File(...)):
 
 @router.post("/evaluations/with-inputs", status_code=201)
 def create_with_inputs(db: DB, user: Actor, clock: Now, setup: str = Form(...),
-                       inputs_file: UploadFile = File(...),
+                       inputs_file: Optional[UploadFile] = File(None),
+                       exam_papers: Optional[str] = Form(None, max_length=10000),
                        category_id: Optional[uuid.UUID] = Form(None),
                        ground_truth_file: Optional[UploadFile] = File(None),
                        media_archive_file: Optional[UploadFile] = File(None),
                        storage_factory=Depends(get_object_storage_lazily),
                        max_media_bytes: int = Depends(media_archive_size_limit)):
-    """Create a draft and its owner's first dataset together. Never start inference."""
+    """Create a draft and its owner's first dataset together. Never start inference.
+
+    The questions come from a file or, for administrators, from exam papers:
+    ``exam_papers`` is ``BB-089:2,BB-090:1``, each paper with the version the
+    person saw."""
     try:
         body = EvaluationCreate.model_validate_json(setup)
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
     now = clock()
+    if (inputs_file is None) == (exam_papers is None):
+        raise HTTPException(422, "Send either a question file or exam papers.")
+    if exam_papers is not None:
+        if user.role != ADMIN_ROLE:
+            raise HTTPException(403, "Only administrators can use exam papers.")
+        if ground_truth_file or media_archive_file or category_id:
+            raise HTTPException(422, "Exam papers cannot be combined with other files.")
+        row = papers.create_evaluation(db, body, exam_papers, user, now)
+        return catalogue.describe(db, row, user, detail=True)
     if body.methods == ["script"]:
         if not category_id or not body.scorer or not ground_truth_file:
             raise HTTPException(422, "Choose a scoring method, category and reference answers.")

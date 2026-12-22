@@ -492,7 +492,8 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                            rows=[{key: row[key] for key in ("rank", "model_id", "name", "score", "skill_name", "configuration_id", "harness", "package_hash", "sample_count", "avg_latency_ms", "avg_tokens", "avg_cost_usd") if key in row and (key in ("rank", "model_id", "name", "score", "skill_name") or "configuration_id" in row)}
                                  for row in board["rows"][:3]])
     result = dict(id=public_id(evaluation), name=evaluation.name, description=evaluation.description,
-                  source_details=getattr(evaluation, "source_details", None), task=evaluation.task,
+                  source_details=getattr(evaluation, "source_details", None),
+                  exam_papers=getattr(evaluation, "exam_papers", None) if access.manages(evaluation, user) else None, task=evaluation.task,
                   # Names in each UI language, for a task or tags the app has no translation of.
                   task_names=terms.names(db, "task", evaluation.task) or None,
                   tag_names={tag: terms.names(db, "tag", tag) for tag in evaluation.tags if terms.names(db, "tag", tag)},

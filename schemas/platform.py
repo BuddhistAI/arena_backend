@@ -83,6 +83,27 @@ class SourceDetails(Fields):
         return values or None
 
 
+class ExamQuestion(Fields):
+    # As long as a question that people or an AI can grade.
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    # The section title in the paper: people who grade see it, the models do not.
+    section: Optional[Short] = None
+
+    @field_validator("section")
+    @classmethod
+    def empty_section_is_none(cls, value):
+        return value or None
+
+
+class ExamPaperSave(Fields):
+    """``PUT /platform/exam-papers/{id}``: all the questions, replacing the
+    version the person started from (0 when there was none)."""
+
+    base_version: int = Field(ge=0)
+    checked: bool = False
+    questions: list[ExamQuestion] = Field(max_length=300)
+
+
 class DraftContext(Fields):
     """What step 3 of the Studio form knows about the evaluation being set up."""
 

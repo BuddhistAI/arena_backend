@@ -16,6 +16,7 @@ from models.platform import CaseContribution, DatasetVersion, Evaluation, Evalua
 from ports.object_storage import private_key
 from schemas.arena_challenges import ArenaChallengeCreate, ArenaChallengeFromSkill
 from service import configurations, arena_challenges, arena_model_pool, arena_skills
+from service import exam_papers
 from service import platform_access as access
 from service import platform_catalogue as catalogue
 from service import platform_terms as terms
@@ -68,6 +69,7 @@ def patch(db, evaluation, body, user, now):
         configurations.validate(db, evaluation, user)
     if "task" in changes or "tags" in changes:
         _name_terms(db, evaluation, user, now)
+    exam_papers.require_team(evaluation)
     if evaluation.status == "draft" and evaluation.prompt and evaluation.skill_url:
         raise HTTPException(422, "Choose written instructions or an imported skill, not both.")
     if evaluation.arena_id:
@@ -105,6 +107,7 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
     db.refresh(evaluation, with_for_update=True)
     if evaluation.status != "draft":
         raise HTTPException(409, "Only a draft can be published.")
+    exam_papers.require_team(evaluation)
     if len(evaluation.methods) != 1:
         raise HTTPException(422, "Choose exactly one evaluation method before publishing.")
     if "script" in evaluation.methods and not evaluation.benchmark_id:
@@ -467,7 +470,7 @@ def next_version(db, evaluation, user, now, storage_factory):
         participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
         status="draft", prompt=None if evaluation.skill_url else evaluation.prompt, skill_url=evaluation.skill_url,
         configurations=evaluation.configurations, model_ids=evaluation.model_ids, judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric,
-        reference_mode=evaluation.reference_mode,
+        reference_mode=evaluation.reference_mode, exam_papers=evaluation.exam_papers,
         dataset_version=0, created_at=now, updated_at=now)
     db.add(new)
     db.flush()

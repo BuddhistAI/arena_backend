@@ -111,6 +111,24 @@ answers before acceptance. Existing locked script benchmarks are never changed.
 and, for rule-based grading, a new benchmark with the same scorer. Old files and
 scores stay attached to the old version.
 
+### Questions of exam papers
+
+`/platform/exam-papers` keeps the questions of the exam papers listed in the
+knowledge base, for administrators only (`Cache-Control: private, no-store`).
+`GET` lists the papers that have questions, `GET /{paper_id}` gives the newest
+version of one, and `PUT /{paper_id}` saves a new version from `base_version`
+(409 when someone else saved first). `GET /questions?papers=BB-089,BB-090` gives
+several papers' questions as evaluation cases: a repeated question is used once,
+and `metadata.exam_papers` keeps every paper and version it comes from. The
+section title goes to `details.topic`, which graders see and models do not.
+
+`POST /evaluations/with-inputs` takes `exam_papers=BB-089:2,BB-090:1` in place of
+`inputs_file`. The server reads the questions itself, refuses versions that have
+changed, and writes `platform_evaluation.exam_papers`. While that is set,
+`participant_access` must be `team` for every method. Only question answering
+graded by people, or by an AI in blind comparison, can use papers, because they
+have no correct answers yet. Migration `a9e3c5f7b1d2` adds the table and column.
+
 ## Model suggestions and the model assistant
 
 Step 3 of the Studio form offers a chat, the **model assistant**, that asks

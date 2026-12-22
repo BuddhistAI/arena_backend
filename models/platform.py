@@ -60,6 +60,10 @@ class Evaluation(Base):
     benchmark_id = Column(UUID(as_uuid=True), ForeignKey("challenge.id"), nullable=True, unique=True)
     dataset_version = Column(Integer, nullable=False, default=0, server_default="0")
     benchmark_dataset_version = Column(Integer, nullable=True)
+    # The exam papers its questions came from, written only by the server:
+    # [{"id": "BB-089", "version": 2}]. While set, access stays "team"
+    # (``service.exam_papers.require_team``).
+    exam_papers = Column(JSON(none_as_null=True), nullable=True)
     created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
 
@@ -90,6 +94,23 @@ class DatasetVersion(Base):
     evaluation_id = Column(UUID(as_uuid=True), ForeignKey("platform_evaluation.id"), nullable=False, index=True)
     version = Column(Integer, nullable=False)
     cases = Column(JSON, nullable=False)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class ExamPaperVersion(Base):
+    """The questions of one exam paper as saved at one moment; the newest
+    version counts and no version ever changes. ``paper_id`` is the paper's ID
+    in the knowledge base's list."""
+    __tablename__ = "platform_exam_paper_version"
+    __table_args__ = (UniqueConstraint("paper_id", "version", name="uq_platform_exam_paper_version"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(String(20), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    # [{"text": …, "section": …}], in the paper's order.
+    questions = Column(JSON, nullable=False)
+    # Whether the person who saved it compared it with the original paper.
+    checked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     created_by = Column(String, ForeignKey("user.id"), nullable=False)
     created_at = Column(DateTime, nullable=False, default=now)
 
