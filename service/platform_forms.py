@@ -310,7 +310,9 @@ def update_report(db, ref, body, admin, now):
 
 
 def delete_report(db, ref):
+    from service.platform_gaps import forget_report
     row = _row(db, MistakeReport, ref, "Report")
+    forget_report(db, ref)
     db.delete(row)
     db.commit()
 

@@ -430,3 +430,56 @@ class Gift(Base):
     created_at = Column(DateTime, nullable=False, default=now, index=True)
     updated_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
     updated_at = Column(DateTime, nullable=True)
+
+
+class Gap(Base):
+    """Something that all or most AI models get wrong, written by the team.
+
+    Public unless ``status`` is ``draft``. The words are the team's own,
+    never a report's text; ``report_refs`` (report references) are only for
+    administrators. ``links`` go out only when ``links_checked``; a name in
+    ``filled_by`` only when ``filled_by_agreed``. "Tested again" links the
+    test before and the test after, which use the same exam paper and version.
+    """
+    __tablename__ = "platform_gap"
+    __table_args__ = (
+        CheckConstraint("status IN ('draft','confirmed','writing','retested')", name="ck_platform_gap_status"),
+        CheckConstraint("task IN ('knowledge','translation','transcription','other')", name="ck_platform_gap_task"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference = Column(String(16), nullable=False, unique=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=False)
+    task = Column(String(20), nullable=False)
+    language = Column(String(200), nullable=True)
+    tradition = Column(String(200), nullable=True)
+    status = Column(String(16), nullable=False, default="draft", server_default="draft")
+    filled_by = Column(String(200), nullable=True)
+    filled_by_agreed = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    filled_by_consent = Column(String(500), nullable=True)
+    links = Column(JSON, nullable=False, default=list)
+    links_checked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    note = Column(Text, nullable=True)
+    test_id = Column(String(100), nullable=True)
+    retest_id = Column(String(100), nullable=True)
+    # {"bo": {"title", "description", "note", "checked"}, "zh-Hans": ...}
+    translations = Column(JSON, nullable=False, default=dict)
+    report_refs = Column(JSON, nullable=False, default=list)
+    created_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now, index=True)
+    updated_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, nullable=True)
+
+
+class GapOffer(Base):
+    """An offer to help write about a gap, sent without an account. Only
+    administrators read it; offers older than a year are deleted."""
+    __tablename__ = "platform_gap_offer"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference = Column(String(16), nullable=False, unique=True)
+    gap_id = Column(UUID(as_uuid=True), ForeignKey("platform_gap.id", ondelete="CASCADE"), nullable=False, index=True)
+    message = Column(Text, nullable=False)
+    contact = Column(String(320), nullable=True)
+    ui_language = Column(String(10), nullable=True)
+    user_id = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=now, index=True)
