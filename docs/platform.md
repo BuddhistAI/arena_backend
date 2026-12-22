@@ -82,7 +82,11 @@ without the correct answers. It knows nothing about AIs, grading or cost.
 - `GET /platform/papers` lists your papers, then those shared with everyone.
 - `POST /platform/papers` (form fields `setup` as JSON, `questions_file`,
   `media_file`), `GET`, `PATCH` and `DELETE /platform/papers/{id}`, and
-  `POST /platform/papers/{id}/questions`, which makes the next version.
+  `POST /platform/papers/{id}/questions`, which makes the next version, with an
+  optional `note`.
+- The owner sees every version in `versions` and reads the questions of one with
+  `GET /platform/papers/{id}/versions/{version}`. Zip files of older versions
+  are not kept. Deleting a paper deletes its versions.
 - `POST /platform/evaluations` with `paper_id` copies the questions, the kind
   of work and the languages into a draft. Later changes of the paper never
   change that draft.
