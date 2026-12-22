@@ -550,7 +550,9 @@ def test_resources_are_searchable_and_suggestions_require_review(client, user_he
 def test_pledges_never_become_available_budget(client, user_headers, admin_headers, clock):
     support = client.get("/platform/support").json()
     assert support["budget"]["remaining_usd"] is None
-    assert support["partners"][0]["monthly_commitment_usd"] == 100
+    commitments = {partner["name"]: partner["monthly_commitment_usd"] for partner in support["partners"]}
+    assert commitments["Khyentse Foundation"] == 100
+    assert "Buddha Educational Foundation" in commitments
     pledge = client.post("/platform/support/pledges", json={"amount_usd": 25, "frequency": "monthly"}, headers=user_headers)
     assert pledge.status_code == 201 and pledge.json()["status"] == "recorded"
     assert client.get("/platform/support").json()["budget"]["remaining_usd"] is None
