@@ -134,6 +134,36 @@ def test_changing_or_deleting_a_paper_leaves_its_tests_alone(client, user_header
     assert kept["dataset_case_count"] == 2 and kept["paper"] is None
 
 
+def test_older_versions_stay_with_the_owner_until_the_paper_is_deleted(client, user_headers, admin_headers, make_user, headers_for, db):
+    from models.platform import PaperVersion
+
+    mine = paper(client, user_headers, **SHARE)
+    path = f"{ROOT}/{mine['id']}"
+    assert mine["versions"] == []
+    replace = lambda content, **data: client.post(f"{path}/questions", headers=user_headers, files={"questions_file": ("q.txt", content)}, data=data)  # noqa: E731
+    changed = replace(b"One new question", note=" Shorter ").json()
+    assert [(item["version"], item["question_count"], item["has_key"], item["note"]) for item in changed["versions"]] == [(2, 1, False, "Shorter"), (1, 2, True, "")]
+    # The same questions, or a broken file, make no version.
+    assert replace(b"One new question").status_code == 409
+    assert replace(b"Same\nSame").status_code == 422
+    assert replace(b"x", note="n" * 501).status_code == 422
+    assert [item["version"] for item in replace(b"Third").json()["versions"]] == [3, 2, 1]
+    for headers in (user_headers, admin_headers):
+        old = client.get(f"{path}/versions/1", headers=headers).json()
+        assert old == {"version": 1, "questions": mine["questions"]}
+    assert client.get(f"{path}/versions/9", headers=user_headers).status_code == 404
+    # A shared paper shows other people its present questions only.
+    other = headers_for(make_user())
+    assert client.get(path, headers=other).json()["versions"] == []
+    assert client.get(f"{path}/versions/1", headers=other).status_code == 403
+    assert client.get(f"{path}/versions/1").status_code in (401, 403)
+    client.patch(path, headers=user_headers, json={"access": "private"})
+    assert client.get(f"{path}/versions/1", headers=other).status_code == 404
+    assert client.delete(path, headers=user_headers).status_code == 204
+    assert client.get(f"{path}/versions/1", headers=user_headers).status_code == 404
+    assert db.query(PaperVersion).count() == 0
+
+
 @pytest.mark.parametrize("content, filename, message", [
     (b"Same\nSame", "q.txt", "Questions 1 and 2 are the same"),
     (("x" * 2001).encode(), "q.txt", "Case 1"),
