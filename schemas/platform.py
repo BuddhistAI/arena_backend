@@ -503,3 +503,82 @@ class GiftUpdate(Fields):
     display_name: Optional[str] = Field(None, max_length=120)
     name_approved: Optional[bool] = None
     show_name: Optional[bool] = None
+
+
+# --- Gaps: what AI gets wrong ---------------------------------------------
+
+GapTask = Literal["knowledge", "translation", "transcription", "other"]
+GapStatus = Literal["draft", "confirmed", "writing", "retested"]
+GAP_LANGUAGES = ("bo", "zh-Hans", "zh-Hant")
+
+
+class GapLink(Fields):
+    label: str = Field(..., min_length=1, max_length=120)
+    url: str = Field(..., min_length=1, max_length=2000)
+
+    @field_validator("url")
+    @classmethod
+    def _https(cls, value):
+        value = safe_url(value.strip())
+        if urlsplit(value).scheme != "https":
+            raise ValueError("Use an https link.")
+        return value
+
+
+class GapTranslation(Fields):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(..., min_length=1, max_length=3000)
+    note: Optional[str] = Field(None, max_length=2000)
+    checked: bool = False
+
+
+class GapUpdate(Fields):
+    """A change to a gap. Every field is optional; the service checks the
+    whole gap after the change."""
+    title: Optional[str] = Field(None, min_length=1, max_length=200)
+    description: Optional[str] = Field(None, min_length=1, max_length=3000)
+    task: Optional[GapTask] = None
+    language: Optional[ShortText] = None
+    tradition: Optional[ShortText] = None
+    status: Optional[GapStatus] = None
+    filled_by: Optional[ShortText] = None
+    filled_by_agreed: Optional[bool] = None
+    filled_by_consent: Optional[str] = Field(None, max_length=500)
+    links: Optional[list[GapLink]] = Field(None, max_length=10)
+    links_checked: Optional[bool] = None
+    note: Optional[str] = Field(None, max_length=2000)
+    test_id: Optional[str] = Field(None, max_length=100)
+    retest_id: Optional[str] = Field(None, max_length=100)
+    translations: Optional[dict[Literal["bo", "zh-Hans", "zh-Hant"], GapTranslation]] = None
+    report_refs: Optional[list[Annotated[str, StringConstraints(strip_whitespace=True, max_length=16)]]] = Field(None, max_length=50)
+
+    _blank = field_validator("language", "tradition", "filled_by", "filled_by_consent", "note", "test_id", "retest_id", mode="before")(_blank_to_none)
+
+
+class GapCreate(GapUpdate):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(..., min_length=1, max_length=3000)
+    task: GapTask
+
+
+class GapOfferCreate(Fields):
+    message: str = Field(..., min_length=1, max_length=3000)
+    contact: Optional[str] = Field(None, max_length=320)
+    keep_contact: bool = False
+    ui_language: Optional[UiLanguage] = None
+    leave_empty: Optional[str] = Field(None, max_length=200)
+
+    _blank = field_validator("contact", "ui_language", mode="before")(_blank_to_none)
+
+    @field_validator("message")
+    @classmethod
+    def _filled(cls, value):
+        if not value.strip():
+            raise ValueError("Write a few words.")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _consent(self):
+        if self.contact and not self.keep_contact:
+            raise ValueError("Tick the box so that the team may keep your contact, or leave the contact empty.")
+        return self

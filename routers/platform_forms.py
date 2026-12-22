@@ -1,5 +1,6 @@
-"""Report an AI mistake, Get help with an evaluation, card gifts, and the
-Community inbox where administrators read them. See ``service.platform_forms``."""
+"""Report an AI mistake, Get help with an evaluation, card gifts, gaps (what
+AI gets wrong) and offers to help with them, and the Community inbox where
+administrators read them. See ``service.platform_forms`` and ``service.platform_gaps``."""
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -9,9 +10,10 @@ from auth import authenticate, get_optional_user, require_signed_in_admin
 from database import get_db
 from models import User
 from ports.clock import Clock, get_clock
-from schemas.platform import (GiftCreate, GiftUpdate, HelpRequestCreate, HelpRequestUpdate,
-                              MistakeReportCreate, MistakeReportUpdate)
+from schemas.platform import (GapCreate, GapOfferCreate, GapUpdate, GiftCreate, GiftUpdate, HelpRequestCreate,
+                              HelpRequestUpdate, MistakeReportCreate, MistakeReportUpdate)
 from service import platform_forms as forms
+from service import platform_gaps as gaps
 
 router = APIRouter()
 DB = Annotated[Session, Depends(get_db)]
@@ -94,3 +96,51 @@ def list_gifts(db: DB, _admin: Admin, clock: Now, status: Optional[Literal["star
 @router.patch("/admin/gifts/{reference}")
 def update_gift(reference: str, body: GiftUpdate, db: DB, admin: Admin, clock: Now):
     return forms.update_gift(db, reference, body, admin, clock())
+
+
+# --- Gaps: what AI gets wrong -----------------------------------------------
+
+@router.get("/gaps")
+def list_gaps(db: DB):
+    """Every gap that is not a draft, with the counts per status. Never a
+    report's text, reference or sender."""
+    return gaps.public_list(db)
+
+
+@router.post("/gaps/{reference}/offers", status_code=201, dependencies=[Depends(forms.limit_body)])
+def offer_help(reference: str, body: GapOfferCreate, request: Request, db: DB, user: Viewer, clock: Now):
+    """Offer to help write about a gap. No account is needed. Only
+    administrators read it; it is deleted after a year."""
+    return gaps.offer(db, reference, body, user, request, clock())
+
+
+@router.get("/admin/gaps")
+def admin_gaps(db: DB, _admin: Admin, clock: Now):
+    return gaps.admin_list(db, clock())
+
+
+@router.post("/admin/gaps", status_code=201)
+def create_gap(body: GapCreate, db: DB, admin: Admin, clock: Now):
+    return gaps.create(db, body, admin, clock())
+
+
+@router.patch("/admin/gaps/{reference}")
+def update_gap(reference: str, body: GapUpdate, db: DB, admin: Admin, clock: Now):
+    return gaps.update(db, reference, body, admin, clock())
+
+
+@router.delete("/admin/gaps/{reference}", status_code=204)
+def delete_gap(reference: str, db: DB, _admin: Admin):
+    gaps.delete(db, reference)
+    return Response(status_code=204)
+
+
+@router.get("/admin/gaps/{reference}/offers")
+def gap_offers(reference: str, db: DB, _admin: Admin, clock: Now):
+    return gaps.list_offers(db, reference, clock())
+
+
+@router.delete("/admin/gap-offers/{reference}", status_code=204)
+def delete_gap_offer(reference: str, db: DB, _admin: Admin):
+    gaps.delete_offer(db, reference)
+    return Response(status_code=204)
