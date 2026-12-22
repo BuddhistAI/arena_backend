@@ -106,6 +106,19 @@ def test_someone_elses_test_of_a_shared_paper_holds_no_correct_answers(client, u
     assert client.get(path, headers=other).json()["paper"] is None
 
 
+def test_ais_with_different_instructions_can_be_tested_with_a_paper(client, user_headers, provider, db):  # noqa: F811
+    """The longer form ("Test a skill") sends a paper and an own setting for each AI."""
+    from models.platform import DatasetVersion
+
+    mine = paper(client, user_headers)
+    cards = [{"model_id": MODELS[0], "name": "Plain"}, {"model_id": MODELS[0], "name": "Taught", "prompt": "Quote the root text."}]
+    test = start(client, user_headers, mine, methods=["human"], judge_model_ids=[], rubric=None, model_ids=[MODELS[0]], configurations=cards)
+    assert test["paper"]["id"] == mine["id"] and test["task"] == "question_answer"
+    assert [card["name"] for card in test["configurations"]] == ["Plain", "Taught"]
+    stored = db.query(DatasetVersion).filter_by(evaluation_id=uuid.UUID(test["id"])).one()
+    assert [case["input"] for case in stored.cases] == [item["input"] for item in mine["questions"]]
+
+
 def test_changing_or_deleting_a_paper_leaves_its_tests_alone(client, user_headers, provider, db):  # noqa: F811
     from models.platform import Paper
 
