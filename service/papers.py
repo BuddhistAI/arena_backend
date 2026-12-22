@@ -273,6 +273,14 @@ def _keep_version(db, paper, note, at):
     db.add(PaperVersion(paper_id=paper.id, version=paper.version, cases=paper.cases, facts=paper.facts, note=note, created_at=at))
 
 
+def versions(db, paper):
+    """Every version of a paper whose questions were replaced, newest first."""
+    rows = (db.query(PaperVersion).options(defer(PaperVersion.cases)).filter_by(paper_id=paper.id)
+            .order_by(PaperVersion.version.desc()))
+    return [{"version": row.version, "question_count": row.facts.get("count", 0), "has_key": bool(row.facts.get("has_key")),
+             "note": row.note, "created_at": row.created_at} for row in rows]
+
+
 
 
 def _store(db, paper, media, storage_factory):
@@ -327,6 +335,11 @@ def _remove_file(storage_factory, key):
             logger.exception("Attempt %s to delete the paper file %s failed", attempt + 1, key)
 
 
+def _questions(cases, with_answers):
+    return [{"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if with_answers else {})}
+            for case in cases]
+
+
 def read(db, paper, user, *, detail=False):
     owner = manages(paper, user)
     maker = db.get(User, paper.owner_id)
@@ -337,9 +350,9 @@ def read(db, paper, user, *, detail=False):
                   owned=user is not None and paper.owner_id == user.id, can_manage=owner,
                   publisher=maker.username if maker else None, grading=grading(paper, user))
     if detail:
-        result["questions"] = [
-            {"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if owner else {})}
-            for case in paper.cases]
+        result["questions"] = _questions(paper.cases, owner)
+        # Questions that were taken out of a shared paper stay with its owner.
+        result["versions"] = versions(db, paper) if owner else []
         tests = db.query(Evaluation).filter(Evaluation.paper_id == paper.id).order_by(Evaluation.created_at.desc()).limit(200)
         result["tests"] = [
             {"id": str(test.id), "name": test.name, "status": test.status, "methods": test.methods,
