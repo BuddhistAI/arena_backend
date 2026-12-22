@@ -19,7 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import defer
 
 from models import Category, Challenge, User
-from models.platform import DatasetVersion, Evaluation, Paper
+from models.platform import DatasetVersion, Evaluation, Paper, PaperVersion
 from models.user import ADMIN_ROLE
 from ports.object_storage import private_key
 from service import platform_access as access, platform_evaluations as evaluations, platform_terms as terms
@@ -250,16 +250,43 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
     return paper
 
 
-def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes):
+def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
     old_key = paper.media_key
-    paper.cases = parse(paper.kind, paper.task, content, filename)
+    cases = parse(paper.kind, paper.task, content, filename)
+    if media is None and cases == paper.cases:
+        raise HTTPException(409, "These are the questions the paper has now.")
+    if db.query(PaperVersion.id).filter_by(paper_id=paper.id, version=paper.version).first() is None:
+        # The first change: until now the paper itself was the only copy.
+        _keep_version(db, paper, "", paper.created_at)
+    paper.cases = cases
     paper.version += 1
     paper.updated_at = now
     _check_files(paper, media, max_media_bytes)
+    _keep_version(db, paper, note, now)
     _store(db, paper, media, storage_factory)
     if old_key:
         _remove_file(storage_factory, old_key)
     return paper
+
+
+def _keep_version(db, paper, note, at):
+    db.add(PaperVersion(paper_id=paper.id, version=paper.version, cases=paper.cases, facts=paper.facts, note=note, created_at=at))
+
+
+def versions(db, paper):
+    """Every version of a paper whose questions were replaced, newest first."""
+    rows = (db.query(PaperVersion).options(defer(PaperVersion.cases)).filter_by(paper_id=paper.id)
+            .order_by(PaperVersion.version.desc()))
+    return [{"version": row.version, "question_count": row.facts.get("count", 0), "has_key": bool(row.facts.get("has_key")),
+             "note": row.note, "created_at": row.created_at} for row in rows]
+
+
+def read_version(db, paper, number):
+    """The questions and correct answers of one version, for the owner."""
+    row = db.query(PaperVersion).filter_by(paper_id=paper.id, version=number).first()
+    if row is None:
+        raise HTTPException(404, "This paper has no such version.")
+    return {"version": row.version, "questions": _questions(row.cases, True)}
 
 
 def _store(db, paper, media, storage_factory):
@@ -294,9 +321,10 @@ def patch(db, paper, body, now):
 
 
 def delete(db, paper, now, storage_factory):
-    """Remove the questions, the correct answers and the files. The empty row
+    """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
+    db.query(PaperVersion).filter_by(paper_id=paper.id).delete(synchronize_session=False)
     paper.status, paper.access, paper.cases, paper.facts, paper.media_key, paper.updated_at = "deleted", "private", [], {}, None, now
     db.commit()
     if key:
@@ -313,6 +341,11 @@ def _remove_file(storage_factory, key):
             logger.exception("Attempt %s to delete the paper file %s failed", attempt + 1, key)
 
 
+def _questions(cases, with_answers):
+    return [{"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if with_answers else {})}
+            for case in cases]
+
+
 def read(db, paper, user, *, detail=False):
     owner = manages(paper, user)
     maker = db.get(User, paper.owner_id)
@@ -323,9 +356,9 @@ def read(db, paper, user, *, detail=False):
                   owned=user is not None and paper.owner_id == user.id, can_manage=owner,
                   publisher=maker.username if maker else None, grading=grading(paper, user))
     if detail:
-        result["questions"] = [
-            {"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if owner else {})}
-            for case in paper.cases]
+        result["questions"] = _questions(paper.cases, owner)
+        # Questions that were taken out of a shared paper stay with its owner.
+        result["versions"] = versions(db, paper) if owner else []
         tests = db.query(Evaluation).filter(Evaluation.paper_id == paper.id).order_by(Evaluation.created_at.desc()).limit(200)
         result["tests"] = [
             {"id": str(test.id), "name": test.name, "status": test.status, "methods": test.methods,

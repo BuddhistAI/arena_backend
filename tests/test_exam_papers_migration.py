@@ -43,3 +43,15 @@ def test_downgrade_removes_papers_and_upgrade_restores_them(before_the_migration
     # Running it again over what create_all already made changes nothing.
     command.stamp(alembic_cfg, BEFORE)
     command.upgrade(alembic_cfg, REVISION)
+
+
+def test_older_versions_have_a_table_of_their_own(before_the_migration, alembic_cfg):  # noqa: F811
+    from alembic import command
+    from models.platform import PaperVersion
+
+    command.upgrade(alembic_cfg, REVISION)
+    assert "platform_paper_version" not in _tables()
+    for _ in range(2):
+        command.upgrade(alembic_cfg, "b8e4f2a6c9d1")
+        assert _columns("platform_paper_version") == {column.name for column in PaperVersion.__table__.columns}
+        command.stamp(alembic_cfg, REVISION)

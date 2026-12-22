@@ -57,6 +57,23 @@ class Paper(Base):
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
 
 
+class PaperVersion(Base):
+    """The questions of an exam paper at one version, for its owner. Written
+    when the questions are first replaced, for the old and the new version, so
+    a paper that never changed has none. Its image or recording files are not
+    kept. Deleted with the paper."""
+    __tablename__ = "platform_paper_version"
+    __table_args__ = (UniqueConstraint("paper_id", "version", name="uq_platform_paper_version"),)
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False)
+    version = Column(Integer, nullable=False)
+    cases = Column(JSON, nullable=False)
+    facts = Column(JSON, nullable=False)
+    # What changed, in the owner's words.
+    note = Column(String(500), nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
 class Evaluation(Base):
     __tablename__ = "platform_evaluation"
     __table_args__ = (

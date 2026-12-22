@@ -14,7 +14,7 @@ from .battle_response_note import BattleResponseNote
 from .reviewer_photo import ReviewerPhoto
 from .scholar import ScholarProfile, ScholarEducation
 from .rating import Rating
-from .platform import Paper, Evaluation, EvaluationMember, ModelAssistantUsage, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot, Term, MistakeReport, HelpRequest, Gift
+from .platform import Paper, PaperVersion, Evaluation, EvaluationMember, ModelAssistantUsage, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot, Term, MistakeReport, HelpRequest, Gift
 
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "BattleResponseNote", "ReviewerPhoto", "Rating"]
 from .configuration import Configuration, PackageVersion

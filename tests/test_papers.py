@@ -106,6 +106,19 @@ def test_someone_elses_test_of_a_shared_paper_holds_no_correct_answers(client, u
     assert client.get(path, headers=other).json()["paper"] is None
 
 
+def test_ais_with_different_instructions_can_be_tested_with_a_paper(client, user_headers, provider, db):  # noqa: F811
+    """The longer form ("Test a skill") sends a paper and an own setting for each AI."""
+    from models.platform import DatasetVersion
+
+    mine = paper(client, user_headers)
+    cards = [{"model_id": MODELS[0], "name": "Plain"}, {"model_id": MODELS[0], "name": "Taught", "prompt": "Quote the root text."}]
+    test = start(client, user_headers, mine, methods=["human"], judge_model_ids=[], rubric=None, model_ids=[MODELS[0]], configurations=cards)
+    assert test["paper"]["id"] == mine["id"] and test["task"] == "question_answer"
+    assert [card["name"] for card in test["configurations"]] == ["Plain", "Taught"]
+    stored = db.query(DatasetVersion).filter_by(evaluation_id=uuid.UUID(test["id"])).one()
+    assert [case["input"] for case in stored.cases] == [item["input"] for item in mine["questions"]]
+
+
 def test_changing_or_deleting_a_paper_leaves_its_tests_alone(client, user_headers, provider, db):  # noqa: F811
     from models.platform import Paper
 
@@ -119,6 +132,36 @@ def test_changing_or_deleting_a_paper_leaves_its_tests_alone(client, user_header
     assert db.get(Paper, uuid.UUID(mine["id"])).cases == []
     kept = client.get(f"/platform/evaluations/{test['id']}", headers=user_headers).json()
     assert kept["dataset_case_count"] == 2 and kept["paper"] is None
+
+
+def test_older_versions_stay_with_the_owner_until_the_paper_is_deleted(client, user_headers, admin_headers, make_user, headers_for, db):
+    from models.platform import PaperVersion
+
+    mine = paper(client, user_headers, **SHARE)
+    path = f"{ROOT}/{mine['id']}"
+    assert mine["versions"] == []
+    replace = lambda content, **data: client.post(f"{path}/questions", headers=user_headers, files={"questions_file": ("q.txt", content)}, data=data)  # noqa: E731
+    changed = replace(b"One new question", note=" Shorter ").json()
+    assert [(item["version"], item["question_count"], item["has_key"], item["note"]) for item in changed["versions"]] == [(2, 1, False, "Shorter"), (1, 2, True, "")]
+    # The same questions, or a broken file, make no version.
+    assert replace(b"One new question").status_code == 409
+    assert replace(b"Same\nSame").status_code == 422
+    assert replace(b"x", note="n" * 501).status_code == 422
+    assert [item["version"] for item in replace(b"Third").json()["versions"]] == [3, 2, 1]
+    for headers in (user_headers, admin_headers):
+        old = client.get(f"{path}/versions/1", headers=headers).json()
+        assert old == {"version": 1, "questions": mine["questions"]}
+    assert client.get(f"{path}/versions/9", headers=user_headers).status_code == 404
+    # A shared paper shows other people its present questions only.
+    other = headers_for(make_user())
+    assert client.get(path, headers=other).json()["versions"] == []
+    assert client.get(f"{path}/versions/1", headers=other).status_code == 403
+    assert client.get(f"{path}/versions/1").status_code in (401, 403)
+    client.patch(path, headers=user_headers, json={"access": "private"})
+    assert client.get(f"{path}/versions/1", headers=other).status_code == 404
+    assert client.delete(path, headers=user_headers).status_code == 204
+    assert client.get(f"{path}/versions/1", headers=user_headers).status_code == 404
+    assert db.query(PaperVersion).count() == 0
 
 
 @pytest.mark.parametrize("content, filename, message", [
