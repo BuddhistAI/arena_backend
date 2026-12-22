@@ -289,13 +289,14 @@ def update_paper(paper_id: uuid.UUID, body: PaperPatch, db: DB, user: Actor, clo
 
 @router.post("/papers/{paper_id}/questions")
 def replace_paper_questions(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, questions_file: UploadFile = File(...),
+                            note: str = Form("", max_length=500),
                             media_file: Optional[UploadFile] = File(None), storage_factory=Depends(get_object_storage_lazily),
                             max_media_bytes: int = Depends(media_archive_size_limit)):
     """New questions in place of the old ones, as the next version. Tests
     made before keep their own copy."""
     paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
     paper = papers.replace_questions(db, paper, *_question_file(questions_file), media_file.file if media_file else None,
-                                     clock(), storage_factory, max_media_bytes)
+                                     clock(), storage_factory, max_media_bytes, note.strip())
     return papers.read(db, paper, user, detail=True)
 
 

@@ -19,7 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import defer
 
 from models import Category, Challenge, User
-from models.platform import DatasetVersion, Evaluation, Paper
+from models.platform import DatasetVersion, Evaluation, Paper, PaperVersion
 from models.user import ADMIN_ROLE
 from ports.object_storage import private_key
 from service import platform_access as access, platform_evaluations as evaluations, platform_terms as terms
@@ -250,16 +250,29 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
     return paper
 
 
-def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes):
+def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
     old_key = paper.media_key
-    paper.cases = parse(paper.kind, paper.task, content, filename)
+    cases = parse(paper.kind, paper.task, content, filename)
+    if media is None and cases == paper.cases:
+        raise HTTPException(409, "These are the questions the paper has now.")
+    if db.query(PaperVersion.id).filter_by(paper_id=paper.id, version=paper.version).first() is None:
+        # The first change: until now the paper itself was the only copy.
+        _keep_version(db, paper, "", paper.created_at)
+    paper.cases = cases
     paper.version += 1
     paper.updated_at = now
     _check_files(paper, media, max_media_bytes)
+    _keep_version(db, paper, note, now)
     _store(db, paper, media, storage_factory)
     if old_key:
         _remove_file(storage_factory, old_key)
     return paper
+
+
+def _keep_version(db, paper, note, at):
+    db.add(PaperVersion(paper_id=paper.id, version=paper.version, cases=paper.cases, facts=paper.facts, note=note, created_at=at))
+
+
 
 
 def _store(db, paper, media, storage_factory):
@@ -294,9 +307,10 @@ def patch(db, paper, body, now):
 
 
 def delete(db, paper, now, storage_factory):
-    """Remove the questions, the correct answers and the files. The empty row
+    """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
+    db.query(PaperVersion).filter_by(paper_id=paper.id).delete(synchronize_session=False)
     paper.status, paper.access, paper.cases, paper.facts, paper.media_key, paper.updated_at = "deleted", "private", [], {}, None, now
     db.commit()
     if key:
