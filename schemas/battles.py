@@ -171,6 +171,9 @@ class BattleRead(BaseModel):
     output_b_translated: Optional[str] = None
     model_a: Optional[BattleModelRead] = None
     model_b: Optional[BattleModelRead] = None
+    names_hidden: bool = Field(
+        False, description="True where the models are named only when the test is closed, not after the Vote"
+    )
     result: Optional[VoteResult] = None
     note: Optional[str] = Field(None, description="The evaluator's note, given with the Vote or the Skip")
     response_notes: List[ResponseNoteRead] = Field(
@@ -209,10 +212,11 @@ class BattleAdminRead(BattleRead):
 _SHOWS_OUTPUTS = (BattleStatus.READY, BattleStatus.VOTED, BattleStatus.SKIPPED)
 
 
-def battle_read(battle: Battle, viewer: User) -> Union[BattleRead, BattleAdminRead]:
-    """``battle`` as ``viewer`` (its starter or an admin) may see it."""
+def battle_read(battle: Battle, viewer: User, *, names_hidden: bool = False) -> Union[BattleRead, BattleAdminRead]:
+    """``battle`` as ``viewer`` (its starter or an admin) may see it.
+    ``names_hidden``: do not name the models to its starter, even after the Vote."""
     if viewer.role != ADMIN_ROLE:
-        return starter_read(battle)
+        return starter_read(battle, names_hidden=names_hidden)
     return BattleAdminRead(
         **_fields(battle, show_models=True, show_outputs=True, show_scripts=True),
         response_notes=[note_admin_read(note) for note in battle.response_notes],
@@ -237,18 +241,19 @@ def display_name(user: Optional[User]) -> Optional[str]:
     return full or user.username or user.email or None
 
 
-def starter_read(battle: Battle) -> BattleRead:
+def starter_read(battle: Battle, *, names_hidden: bool = False) -> BattleRead:
     """``battle`` as its starter sees it, whoever reads it. The Open Battle
     endpoint answers with this for admins too, so the Arena page stays blind
     until the Vote."""
     return BattleRead(
         **_fields(
             battle,
-            show_models=battle.status is BattleStatus.VOTED,
+            show_models=battle.status is BattleStatus.VOTED and not names_hidden,
             show_outputs=battle.status in _SHOWS_OUTPUTS,
             show_scripts=battle.status in _SHOWS_OUTPUTS and not battle.execution,
         ),
         response_notes=[note_read(note) for note in battle.response_notes],
+        names_hidden=names_hidden,
     )
 
 

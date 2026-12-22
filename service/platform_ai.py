@@ -253,15 +253,28 @@ def _needed_answers(pairings, inputs, models, generate_all):
     return {(pair["input_id"], pair["model_" + side]) for pair in pairings for side in ("a", "b")}
 
 
-def _compatible_source(db, identifier, fingerprint, actor):
+def _compatible_source(db, identifier, fingerprint, actor, evaluation):
     source = db.get(AiRun, identifier)
     owner = db.get(Evaluation, source.evaluation_id) if source else None
     if source is None or owner is None or not access.manages(owner, actor):
         raise HTTPException(404, "A reusable answer set with that id is not available to you.")
     if source.status not in REUSABLE_SOURCE_STATUSES or source.answer_set_hash != fingerprint:
         raise HTTPException(422, "Reuse needs a stopped source with exactly the same questions, candidate models, languages, instructions and generation settings.")
+    if _kept_blind(db, source, evaluation):
+        raise HTTPException(422, "These answers belong to an open test that people grade too. Its answers can be used elsewhere once it is closed.")
     _validated_source_cache(db, source)
     return source
+
+
+def _kept_blind(db, source, evaluation):
+    """Answers that people still grade must not be readable, with the names of
+    the AIs, through another test: neither a test that lends its answers to
+    one that people grade, nor one that borrows them."""
+    if source.evaluation_id == evaluation.id and not source.source_run_id:
+        return False
+    origin = db.get(AiRun, source.source_run_id) if source.source_run_id else source
+    lenders = [db.get(Evaluation, run.evaluation_id) for run in (source, origin) if run]
+    return evaluation.shared_answers or any(owner.shared_answers and owner.status != "archived" and owner.id != evaluation.id for owner in lenders)
 
 
 def _validated_source_cache(db, source):
@@ -298,21 +311,30 @@ def prepare(db, evaluation, body, actor, gateway, *, identifier=None):
         raise HTTPException(422, "Add and accept test cases before starting AI voting.")
     if any(not isinstance(case.get("input"), str) or len(case["input"]) > 2000 for case in inputs):
         raise HTTPException(422, "AI voting currently supports text inputs of at most 2,000 characters.")
-    if body.generate_all_answers and len(inputs) * len(evaluation.model_ids) > limits()["max_unique_answers"]:
+    # People grade these answers too, so a run makes all of them, and every
+    # later run judges the ones that are already saved.
+    shared = evaluation.shared_answers
+    generate_all = body.generate_all_answers or shared
+    if generate_all and len(inputs) * len(evaluation.model_ids) > limits()["max_unique_answers"]:
         raise HTTPException(422, "A run supports at most 2,000 unique candidate answers.")
     reference_mode = body.reference_mode or evaluation.reference_mode or "blind"
     if reference_mode == "reference" and any(not isinstance(case.get("reference"), str) or not case["reference"].strip() for case in inputs):
         raise HTTPException(422, "Reference-based judging needs a human reference answer for every question. Contestants never receive those references.")
     answer_settings, settings_by_model = _answer_configuration(evaluation.model_ids)
     fingerprint = answer_fingerprint(evaluation, inputs, answer_settings, settings_by_model)
-    source = _compatible_source(db, body.source_run_id, fingerprint, actor) if body.source_run_id else None
-    if source:
+    if shared and evaluation.shared_run_id:
+        source = db.get(AiRun, evaluation.shared_run_id)
+        _validated_source_cache(db, source)
+        fingerprint = source.answer_set_hash
+    else:
+        source = _compatible_source(db, body.source_run_id, fingerprint, actor, evaluation) if body.source_run_id else None
+    if source and not (shared and evaluation.shared_run_id):
         if body.max_pairs != source.total_pairs:
             raise HTTPException(422, f"Paired judging must reuse the source's exact {source.total_pairs} comparisons. Set max_pairs to that number.")
         pairings = source.pairings
     else:
         pairings = _new_pairings(evaluation.model_ids, inputs, body.max_pairs, identifier or "estimate")
-    needed = _needed_answers(pairings, inputs, evaluation.model_ids, body.generate_all_answers)
+    needed = _needed_answers(pairings, inputs, evaluation.model_ids, generate_all)
     if len(needed) > limits()["max_unique_answers"]:
         raise HTTPException(422, "A run supports at most 2,000 unique candidate answers. Use a smaller question set or fewer models.")
     origin_id = (source.source_run_id or source.id) if source else None
@@ -340,7 +362,7 @@ def prepare(db, evaluation, body, actor, gateway, *, identifier=None):
                          "candidate_outcome_policy": CANDIDATE_OUTCOME_POLICY}
     return dict(inputs=inputs, model_ids=evaluation.model_ids, judge_model_ids=judges, rubric=rubric,
         reference_mode=reference_mode, fingerprint=fingerprint, pairings=pairings, needed=needed,
-        source=source, origin_id=origin_id, cached=cached, prices=prices,
+        source=source, origin_id=origin_id, cached=cached, prices=prices, generate_all=generate_all,
         answer_settings=settings_by_model, settings_snapshot=settings_snapshot)
 
 
@@ -360,6 +382,25 @@ def _judge_system(rubric, reference_mode, candidate_prompt=None):
                    "Continue to follow the judge rubric and JSON verdict protocol above.\n"
                    + json.dumps(candidate_prompt, ensure_ascii=False) + "\n")
     return JUDGE_INSTRUCTIONS + context + "\nCondition:\n" + condition + "\nRubric:\n" + rubric
+
+
+EXPECTED_ANSWER_TOKENS = 600
+"""A usual answer's length, to foresee what all answers of a test cost."""
+
+
+def check_answer_cost(db, evaluation, cases, offered):
+    """Refuse a test whose answers would clearly cost more than its owner may
+    spend at once: it could start, but its answers could never be finished."""
+    from models.funding import Allocation
+    source = db.get(Allocation, evaluation.id)
+    allowed = Decimal(str(limits()["max_run_usd"]))
+    if not source or source.source != "personal":
+        allowed = min(allowed, _money_setting("PLATFORM_AI_USER_DAILY_BUDGET_USD", "5"))
+    sent = sum(len(case["input"].encode()) + len((evaluation.prompt or "").encode()) for case in cases) / Decimal(3)
+    expected = sum((sent * offered[model].prompt_price + len(cases) * EXPECTED_ANSWER_TOKENS * offered[model].completion_price
+                    for model in evaluation.model_ids), Decimal(0))
+    if expected > allowed:
+        raise HTTPException(422, f"The answers would cost about ${expected:.2f}, and one test may spend ${allowed:.2f}. Choose fewer or cheaper AIs, or a shorter paper.")
 
 
 def estimate(db, evaluation, body, actor, gateway):
@@ -394,7 +435,7 @@ def reusable_runs(db, evaluation, actor):
     items = []
     for run in rows:
         owner = db.get(Evaluation, run.evaluation_id)
-        if access.manages(owner, actor) and run.answer_count >= run.expected_answers:
+        if access.manages(owner, actor) and not _kept_blind(db, run, evaluation) and run.answer_count >= run.expected_answers:
             try:
                 _validated_source_cache(db, run)
             except HTTPException:
@@ -430,7 +471,7 @@ def queue(db, evaluation, body, actor, now, gateway):
         judge_instructions=judge_instructions, generation_settings=prepared["settings_snapshot"],
         reference_set_hash=hashlib.sha256(json.dumps(references, ensure_ascii=False, sort_keys=True).encode()).hexdigest() if prepared["reference_mode"] == "reference" else None,
         reference_mode=prepared["reference_mode"], answer_set_hash=prepared["fingerprint"], pairings=prepared["pairings"], pairing_protocol=PAIRING_PROTOCOL,
-        source_run_id=prepared["origin_id"], generate_all_answers=body.generate_all_answers,
+        source_run_id=prepared["origin_id"], generate_all_answers=prepared["generate_all"],
         expected_answers=len(prepared["needed"]), answer_count=0,
         dataset_version=evaluation.dataset_version, inputs=prepared["inputs"], prices=prepared["prices"], max_pairs=body.max_pairs,
         total_pairs=len(prepared["pairings"]), completed_pairs=0, failed_pairs=0, budget_usd=body.budget_usd,
@@ -791,6 +832,10 @@ class AiVotingWorker:
         answers = {(answer.input_id, answer.model_id): answer for answer in db.query(AiAnswer).filter(AiAnswer.run_id == origin_id)}
         digest = [{"input_id": question, "model_id": model, "output_sha256": answers[(question, model)].output_sha256} for question, model in sorted(needed)]
         run.answer_content_hash = hashlib.sha256(json.dumps(digest, sort_keys=True).encode()).hexdigest()
+        # From here on people can grade these answers, whatever happens to
+        # the judging, and no later run may replace them.
+        db.query(Evaluation).filter(Evaluation.id == run.evaluation_id, Evaluation.shared_answers.is_(True),
+                                    Evaluation.shared_run_id.is_(None)).update({Evaluation.shared_run_id: origin_id}, synchronize_session=False)
         db.commit()
 
     def _recount(self, db, identifier):

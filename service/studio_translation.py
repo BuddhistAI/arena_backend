@@ -40,8 +40,11 @@ JOB_KIND = "question_translation"
 def into(evaluation: Evaluation) -> Optional[translation.QuestionLanguage]:
     """The language this challenge's questions are translated into; None for
     one that is not translated: another task or method, or questions that are
-    neither in Tibetan nor in English."""
+    neither in Tibetan nor in English, or a test an AI judge grades too."""
     if evaluation.task != "question_answer" or "human" not in evaluation.methods:
+        return None
+    if evaluation.shared_answers:
+        # People and the AI judge must read the same question and answers.
         return None
     return INTO.get(evaluation.input_language)
 

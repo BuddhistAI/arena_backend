@@ -52,6 +52,13 @@ def materials_visible(db: Session, evaluation: Evaluation, user: User | None) ->
     return evaluation.participant_access == "public" or member(db, evaluation, user)
 
 
+def grading_is_blind(evaluation: Evaluation, user: User | None) -> bool:
+    """People and an AI judge grade the same saved answers in this open test:
+    whoever does not manage it must not see which AI gave an answer, or what
+    the judge chose, before the test is closed."""
+    return bool(evaluation.shared_answers) and evaluation.status != "archived" and not manages(evaluation, user)
+
+
 def for_arena(db: Session, arena_id):
     return db.query(Evaluation).filter(Evaluation.arena_id == arena_id).first()
 

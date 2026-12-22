@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from auth import get_optional_user
 from battle_worker import BattleQueue, BattleTask, get_battle_queue
 from database import get_db
-from models.battle import Battle
+from models.battle import Battle, BattleStatus
 from models.user import User
 from ports.clock import Clock, get_clock
 from ports.model_gateway import ModelGateway, get_model_gateway
@@ -34,7 +34,7 @@ from schemas.battles import (
     utc_timestamp,
 )
 from schemas.response_notes import ResponseNoteCreate, ResponseNoteRead, ResponseNoteUpdate, note_read
-from service import battles, response_notes
+from service import battles, platform_access, response_notes
 from service.arena_limits import arena_daily_battle_limit
 
 router = APIRouter(prefix="/arena/battles", tags=["arena battles"])
@@ -66,6 +66,15 @@ def _readable_battle_or_404(
     if battle is None or not battles.can_read(battle, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=BATTLE_NOT_FOUND)
     return battle
+
+
+def _read(db: Session, battle: Battle, user: User):
+    """``battle`` for ``user``. Where people grade the AI judge's saved
+    answers, the same answer comes back in other pairs, so its AI is named to
+    those who manage the test only, until the test is closed."""
+    evaluation = platform_access.for_arena(db, battle.arena_challenge_id)
+    hidden = evaluation is not None and platform_access.grading_is_blind(evaluation, user)
+    return battle_read(battle, user, names_hidden=hidden)
 
 
 def _refusal(exc: Exception) -> HTTPException:
@@ -163,6 +172,11 @@ def start_battle(
             status_code=status.HTTP_409_CONFLICT,
             content={"detail": "Vote on your Open Battle before starting another.", "battle_id": str(exc.battle_id)},
         )
+    except battles.AnswersNotReady:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The AIs have not answered yet. You can grade when all answers are ready.",
+        ) from None
     except battles.QuestionsBeingTranslated:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -170,7 +184,8 @@ def start_battle(
         ) from None
     except battles.DailyBattleLimitReached as exc:
         return _daily_limit_response(exc, now)
-    battle_queue.add_task(BattleTask(battle_id=battle.id))
+    if battle.status is BattleStatus.GENERATING:
+        battle_queue.add_task(BattleTask(battle_id=battle.id))
     return BattleStarted(id=battle.id, status=battle.status)
 
 
@@ -230,11 +245,11 @@ def read_quota(
     summary="Read a Battle (its starter or an admin)",
     responses={**NOT_SIGNED_IN, **NOT_FOUND},
 )
-def read_battle(user: user_dependency, battle: Battle = Depends(_readable_battle_or_404)):
+def read_battle(db: db_dependency, user: user_dependency, battle: Battle = Depends(_readable_battle_or_404)):
     """Input, status and, once ready, both outputs. Model ids and names are
     included only once the Battle is voted on; admins always see them, with
     each side's usage and the error of a Failed Battle."""
-    return battle_read(battle, user)
+    return _read(db, battle, user)
 
 
 @router.post(
@@ -273,7 +288,7 @@ def vote_on_battle(
         raise HTTPException(
             status.HTTP_409_CONFLICT, detail="This Battle cannot be voted on: it is not ready, or already voted."
         ) from None
-    return battle_read(voted, user)
+    return _read(db, voted, user)
 
 
 @router.post(
@@ -305,7 +320,7 @@ def skip_battle(
         raise HTTPException(
             status.HTTP_409_CONFLICT, detail="This Battle cannot be skipped: it is already voted, skipped or failed."
         ) from None
-    return battle_read(skipped, user)
+    return _read(db, skipped, user)
 
 
 NOTE_NOT_FOUND = {404: {"description": "No such Battle, it is someone else's, or it has no such note."}}

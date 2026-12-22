@@ -16,6 +16,47 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
+class Paper(Base):
+    """An exam paper: questions, with or without the correct answers.
+
+    It knows nothing about AIs or grading. A test (``Evaluation``) copies its
+    questions, so changing or deleting a paper never changes a test.
+    ``cases`` has the shape of ``DatasetVersion.cases``; ``reference`` is the
+    correct answer, which only the owner and administrators may read. A
+    deleted paper keeps its row (tests name it) but no questions or files.
+    """
+    __tablename__ = "platform_paper"
+    __table_args__ = (
+        CheckConstraint("kind IN ('written','translations','letters','pages','recordings','other')", name="ck_platform_paper_kind"),
+        CheckConstraint("access IN ('private','public')", name="ck_platform_paper_access"),
+        CheckConstraint("status IN ('active','deleted')", name="ck_platform_paper_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    name = Column(String(180), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    kind = Column(String(20), nullable=False)
+    task = Column(String(80), nullable=False)
+    input_language = Column(String(40), nullable=False)
+    output_language = Column(String(40), nullable=False)
+    access = Column(String(16), nullable=False, default="private")
+    # Needed to share it with everyone: the credit, the license and the
+    # owner's word that they may share it.
+    maker = Column(String(200), nullable=True)
+    license = Column(String(200), nullable=True)
+    rights_confirmed = Column(Boolean, nullable=False, default=False)
+    version = Column(Integer, nullable=False, default=1)
+    cases = Column(JSON, nullable=False, default=list)
+    # What lists and rules need to know about the cases without loading them
+    # (``service.papers.facts``), written together with them.
+    facts = Column(JSON, nullable=False, default=dict)
+    # A private zip with the images or recordings the cases name in "media".
+    media_key = Column(Text, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    created_at = Column(DateTime, nullable=False, default=now)
+    updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
+
+
 class Evaluation(Base):
     __tablename__ = "platform_evaluation"
     __table_args__ = (
@@ -60,6 +101,14 @@ class Evaluation(Base):
     benchmark_id = Column(UUID(as_uuid=True), ForeignKey("challenge.id"), nullable=True, unique=True)
     dataset_version = Column(Integer, nullable=False, default=0, server_default="0")
     benchmark_dataset_version = Column(Integer, nullable=True)
+    # The exam paper the questions were copied from, and its version then.
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=True, index=True)
+    paper_version = Column(Integer, nullable=True)
+    # People and an AI judge grade the same saved answers. ``shared_run_id``
+    # is the AI run that made them, set once all are saved (no foreign key:
+    # runs already refer to their evaluation).
+    shared_answers = Column(Boolean, nullable=False, default=False, server_default="false")
+    shared_run_id = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
 

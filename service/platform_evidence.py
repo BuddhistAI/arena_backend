@@ -139,12 +139,18 @@ def _search_text(value):
 
 
 def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, limit=50, offset=0, full_access=False, sample_access=False,
-         manager=False, now=None):
+         manager=False, now=None, blind=False):
     """``manager`` (the owner or an admin) also gets the answers of human
-    voting: they name the models, which would influence voters."""
+    voting: they name the models, which would influence voters. ``blind``:
+    the viewer may still grade these answers (``access.grading_is_blind``), so
+    nothing of the AI judge's run is shown but its ranking."""
+    if blind and method == "ai":
+        full_access = sample_access = False
     if method not in evaluation.methods:
         raise HTTPException(404, "This evaluation does not use that method.")
     run = _run(db, evaluation, method, run_id)
+    # The correct answers of an exam paper stay with those who manage the test.
+    key_private = bool(run) and evaluation.paper_id is not None and not manager
     version = run.dataset_version if run else (
         evaluation.benchmark_dataset_version if method == "script" else evaluation.dataset_version)
     if run:
@@ -173,7 +179,7 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
         if run_id and run and _run(db, evaluation, method, None) != run:
             sample_access = False
         cases = cases[:3] if sample_access else []
-    reference_allowed = bool(run and run.status == "completed" and run.reference_mode == "reference")
+    reference_allowed = bool(run and run.status == "completed" and run.reference_mode == "reference" and not key_private)
     if case_id is not None:
         case = next((item for item in cases if str(item["id"]) == case_id), None)
         if case is None:
@@ -196,7 +202,7 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
             comparisons = db.query(AiComparison).filter_by(run_id=run.id, input_id=case_id, status="completed").order_by(AiComparison.sequence)
             result["comparisons"] = [dict(id=str(row.id), model_a=row.model_a, model_b=row.model_b,
                 result=row.result, judgements=[dict(judge_model_id=j.get("judge_model_id"), verdict=j.get("verdict"),
-                                                   reason=j.get("reason")) for j in (row.judgements or [])])
+                                                   reason=None if key_private and run.reference_mode == "reference" else j.get("reason")) for j in (row.judgements or [])])
                 for row in comparisons]
         return result
     rows = [summary(case) for case in cases]
@@ -209,7 +215,7 @@ def read(db, evaluation, method, run_id=None, case_id=None, q=None, topic=None, 
                 # What a manager can still have translated.
                 untranslated_count=untranslated if manager else 0,
                 translating=any(row.get("translation") == "translating" for row in rows),
-                full_access=full_access, sample_count=min(3, case_count) if sample_access else 0,
+                full_access=full_access, withheld_until_closed=bool(blind and method == "ai"), sample_count=min(3, case_count) if sample_access else 0,
                 dataset_version=version, run_id=str(run.id) if run else None,
                 reference_mode=run.reference_mode if run else None, references_available=reference_allowed and bool(full_access or sample_access),
                 methodology=dict(status=run.status, completed_at=run.completed_at,

@@ -27,9 +27,40 @@ MAX_CASES_PER_UPLOAD = 1000
 MAX_DATASET_CASES = 10000
 
 
+def both_grade(evaluation):
+    """People and an AI judge grade this test: the same saved answers."""
+    return {"human", "ai"} <= set(evaluation.methods)
+
+
+def check_shared(db, evaluation, gateway):
+    """What could never run is refused before a test with an AI judge starts,
+    because its questions and AIs are fixed from then on."""
+    if evaluation.shared_answers and (evaluation.configurations or evaluation.skill_url):
+        raise HTTPException(422, "Skills can be tested by people only. Remove the skill or the AI judge.")
+    current = dataset(db, evaluation)
+    cases = current.cases if current else []
+    if not cases:
+        raise HTTPException(422, "Add the questions before you start: they are fixed from then on.")
+    if any(not isinstance(case["input"], str) or len(case["input"]) > 2000 for case in cases):
+        raise HTTPException(422, "Each question can have at most 2,000 characters.")
+    if len({case["input"] for case in cases}) != len(cases):
+        raise HTTPException(422, "Some questions are the same. Remove the copies.")
+    from service.platform_ai import check_answer_cost, limits
+    answers, most = len(cases) * len(evaluation.model_ids), limits()["max_unique_answers"]
+    if answers > most:
+        raise HTTPException(422, f"{len(cases)} questions for {len(evaluation.model_ids)} AIs make {answers} answers; the most is {most}. Choose fewer AIs or a shorter paper.")
+    offered = arena_model_pool.offered_by_id(gateway, evaluation.model_ids + evaluation.judge_model_ids)
+    unpriced = [model.name for model in offered.values()
+                if not (model.prompt_price.is_finite() and model.completion_price.is_finite()) or min(model.prompt_price, model.completion_price) < 0]
+    if unpriced:
+        raise HTTPException(422, "No known price: " + ", ".join(unpriced) + ". Choose other AIs.")
+    check_answer_cost(db, evaluation, cases, offered)
+
+
 def create(db, body, user, now, *, commit=True):
     values = body.model_dump(exclude={"budget_usd"})
     evaluation = Evaluation(**values, owner_id=user.id, status="draft", created_at=now, updated_at=now, dataset_version=0)
+    evaluation.shared_answers = both_grade(evaluation)
     configurations.validate(db, evaluation, user)
     db.add(evaluation)
     _name_terms(db, evaluation, user, now)
@@ -65,6 +96,9 @@ def patch(db, evaluation, body, user, now):
             value = list(dict.fromkeys(value))
         setattr(evaluation, name, value)
     if evaluation.status == "draft":
+        if evaluation.paper_id and changes.keys() & {"task", "input_language", "output_language", "methods", "reference_mode"}:
+            _check_paper(db, evaluation, user)
+        evaluation.shared_answers = both_grade(evaluation)
         configurations.validate(db, evaluation, user)
     if "task" in changes or "tags" in changes:
         _name_terms(db, evaluation, user, now)
@@ -87,6 +121,21 @@ def patch(db, evaluation, body, user, now):
     return evaluation
 
 
+def _check_paper(db, evaluation, user):
+    """A draft made from a paper keeps the paper's kind of work and languages,
+    and only the ways of grading that its kind of answer allows."""
+    from models.platform import Paper
+    from service import papers
+    paper = db.get(Paper, evaluation.paper_id)
+    if paper is None or paper.status != "active":
+        return
+    if (evaluation.task, evaluation.input_language, evaluation.output_language) != (paper.task, paper.input_language, paper.output_language):
+        raise HTTPException(422, "The kind of work and the languages come from the exam paper.")
+    papers.check_methods(paper, evaluation.methods, catalogue.scorer_choice(db, evaluation), user)
+    if evaluation.reference_mode == "reference" and not papers.grading(paper, user)["key_for_judge"]:
+        raise HTTPException(422, "Only the paper's owner can show the correct answers to the AI judge, and every question needs one.")
+
+
 def _name_terms(db, evaluation, user, now):
     """A task or tag typed straight into an evaluation (an older client, an
     import) gets a name row like one added through ``POST /platform/terms``."""
@@ -105,8 +154,8 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
     db.refresh(evaluation, with_for_update=True)
     if evaluation.status != "draft":
         raise HTTPException(409, "Only a draft can be published.")
-    if len(evaluation.methods) != 1:
-        raise HTTPException(422, "Choose exactly one evaluation method before publishing.")
+    if len(evaluation.methods) != 1 and set(evaluation.methods) != {"human", "ai"}:
+        raise HTTPException(422, "Choose people, an AI judge, or both. Grading by a program cannot be combined with them.")
     if "script" in evaluation.methods and not evaluation.benchmark_id:
         raise HTTPException(422, "Upload the benchmark inputs, private reference answers and scorer before publishing script scoring.")
     voting = any(method in evaluation.methods for method in ("human", "ai"))
@@ -122,6 +171,9 @@ def publish(db, evaluation, user, now, gateway, source, storage_factory):
             raise HTTPException(422, "AI voting needs at least one judge model and an evaluation rubric.")
         if set(evaluation.judge_model_ids) & set(evaluation.model_ids):
             raise HTTPException(422, "Choose independent judge models that are not contestants.")
+    evaluation.shared_answers = both_grade(evaluation)
+    if evaluation.shared_answers or evaluation.paper_id and "ai" in evaluation.methods:
+        check_shared(db, evaluation, gateway)
     skill, snapshot_key, storage = None, None, None
     try:
         if voting and evaluation.arena_id is None:
@@ -262,9 +314,9 @@ def voter_details(case):
     return shown or None
 
 
-def parse_cases(content: bytes, filename: str | None, *, voting=False):
-    if not content or len(content) > MAX_CONTRIBUTION_BYTES:
-        raise HTTPException(422, "Upload a nonempty file of at most 2 MB.")
+def parse_cases(content: bytes, filename: str | None, *, voting=False, max_bytes=MAX_CONTRIBUTION_BYTES):
+    if not content or len(content) > max_bytes:
+        raise HTTPException(422, f"Upload a nonempty file of at most {max_bytes // (1024 * 1024)} MB.")
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -330,9 +382,15 @@ def parse_cases(content: bytes, filename: str | None, *, voting=False):
     return cases
 
 
+def _questions_open(evaluation):
+    if evaluation.shared_answers and evaluation.status == "published":
+        raise HTTPException(409, "The questions of this test are fixed, because people and the AI judge grade the same answers. Start a new test to change them.")
+
+
 def contribute(db, evaluation, content, filename, note, user, now):
     if evaluation.status == "archived":
         raise HTTPException(409, "This evaluation is archived.")
+    _questions_open(evaluation)
     if not access.manages(evaluation, user) and not access.participates(db, evaluation, user):
         raise HTTPException(403, "This evaluation accepts contributions from its team.")
     evaluation = catalogue.stored(db, evaluation)
@@ -396,6 +454,7 @@ def review_contribution(db, contribution, review, actor, now, storage_factory=No
     if evaluation.status == "archived":
         raise HTTPException(409, "This evaluation is archived.")
     if review.decision == "accepted":
+        _questions_open(evaluation)
         old = dataset(db, evaluation)
         benchmark = db.get(Challenge, evaluation.benchmark_id) if evaluation.benchmark_id else None
         storage = storage_factory() if benchmark and storage_factory else None
@@ -467,7 +526,8 @@ def next_version(db, evaluation, user, now, storage_factory):
         participant_access=evaluation.participant_access, result_visibility=evaluation.result_visibility,
         status="draft", prompt=None if evaluation.skill_url else evaluation.prompt, skill_url=evaluation.skill_url,
         configurations=evaluation.configurations, model_ids=evaluation.model_ids, judge_model_ids=evaluation.judge_model_ids, rubric=evaluation.rubric,
-        reference_mode=evaluation.reference_mode,
+        reference_mode=evaluation.reference_mode, paper_id=evaluation.paper_id, paper_version=evaluation.paper_version,
+        shared_answers=evaluation.shared_answers,
         dataset_version=0, created_at=now, updated_at=now)
     db.add(new)
     db.flush()

@@ -23,14 +23,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, PaperCreate, PaperPatch, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import studio_translation
+from service import papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -226,6 +226,8 @@ def create_with_inputs(db: DB, user: Actor, clock: Now, setup: str = Form(...),
         body = EvaluationCreate.model_validate_json(setup)
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    if body.paper_id:
+        raise HTTPException(422, "A test takes its questions from the exam paper or from a file, not both.")
     now = clock()
     if body.methods == ["script"]:
         if not category_id or not body.scorer or not ground_truth_file:
@@ -251,6 +253,58 @@ def create_with_inputs(db: DB, user: Actor, clock: Now, setup: str = Form(...),
     return catalogue.describe(db, row, user, detail=True)
 
 
+@router.get("/papers")
+def paper_list(db: DB, user: Viewer):
+    """Your exam papers, then those shared with everyone."""
+    return papers.listing(db, user)
+
+
+def _question_file(file: UploadFile):
+    return file.file.read(papers.MAX_QUESTIONS_BYTES + 1), file.filename
+
+
+@router.post("/papers", status_code=201)
+def create_paper(db: DB, user: Actor, clock: Now, setup: str = Form(...), questions_file: UploadFile = File(...),
+                 media_file: Optional[UploadFile] = File(None), storage_factory=Depends(get_object_storage_lazily),
+                 max_media_bytes: int = Depends(media_archive_size_limit)):
+    try:
+        body = PaperCreate.model_validate_json(setup)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    paper = papers.create(db, body, *_question_file(questions_file), media_file.file if media_file else None,
+                          user, clock(), storage_factory, max_media_bytes)
+    return papers.read(db, paper, user, detail=True)
+
+
+@router.get("/papers/{paper_id}")
+def read_paper(paper_id: uuid.UUID, db: DB, user: Viewer):
+    return papers.read(db, papers.lookup(db, paper_id, user), user, detail=True)
+
+
+@router.patch("/papers/{paper_id}")
+def update_paper(paper_id: uuid.UUID, body: PaperPatch, db: DB, user: Actor, clock: Now):
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    return papers.read(db, papers.patch(db, paper, body, clock()), user, detail=True)
+
+
+@router.post("/papers/{paper_id}/questions")
+def replace_paper_questions(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, questions_file: UploadFile = File(...),
+                            media_file: Optional[UploadFile] = File(None), storage_factory=Depends(get_object_storage_lazily),
+                            max_media_bytes: int = Depends(media_archive_size_limit)):
+    """New questions in place of the old ones, as the next version. Tests
+    made before keep their own copy."""
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    paper = papers.replace_questions(db, paper, *_question_file(questions_file), media_file.file if media_file else None,
+                                     clock(), storage_factory, max_media_bytes)
+    return papers.read(db, paper, user, detail=True)
+
+
+@router.delete("/papers/{paper_id}", status_code=204)
+def delete_paper(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, storage_factory=Depends(get_object_storage_lazily)):
+    papers.delete(db, papers.lookup(db, paper_id, user, manage=True, lock=True), clock(), storage_factory)
+    return Response(status_code=204)
+
+
 def _refresh_source_keys(background_tasks: BackgroundTasks, row, gateway_factory) -> None:
     """Write the evaluation's source keys (for model suggestions) after the response."""
     import database
@@ -261,8 +315,12 @@ def _refresh_source_keys(background_tasks: BackgroundTasks, row, gateway_factory
 
 @router.post("/evaluations", status_code=201)
 def create_evaluation(body: EvaluationCreate, db: DB, user: Actor, clock: Now, background_tasks: BackgroundTasks,
-                      gateway_factory=Depends(get_model_gateway_lazily)):
-    row = evaluations.create(db, body, user, clock())
+                      gateway_factory=Depends(get_model_gateway_lazily), storage_factory=Depends(get_object_storage_lazily),
+                      max_media_bytes: int = Depends(media_archive_size_limit)):
+    if body.paper_id:
+        row = papers.create_test(db, body, user, clock(), storage_factory, max_media_bytes)
+    else:
+        row = evaluations.create(db, body, user, clock())
     _refresh_source_keys(background_tasks, row, gateway_factory)
     return catalogue.describe(db, row, user, detail=True)
 
@@ -458,7 +516,8 @@ def evaluation_evidence(evaluation_id: str, db: DB, user: Viewer, response: Resp
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
     return evidence.read(db, row, method, run_id, case_id, q, topic, limit, offset,
-                         full_access=full, sample_access=sample, manager=access.manages(row, user), now=clock())
+                         full_access=full, sample_access=sample, manager=access.manages(row, user), now=clock(),
+                         blind=access.grading_is_blind(row, user))
 
 
 @router.get("/evaluations/{evaluation_id}/dataset")
@@ -529,13 +588,18 @@ def run_detail(run_id: uuid.UUID, db: DB, user: Viewer):
         raise HTTPException(404, "AI run not found.")
     row = catalogue.lookup(db, str(run.evaluation_id), user)
     access.guard(db, row, user, results=True)
-    can_read_materials = user is not None and access.materials_visible(db, row, user)
+    can_read_materials = user is not None and access.materials_visible(db, row, user) and not access.grading_is_blind(row, user)
     if can_read_materials:
         evidence.limit_reads(user.id)
     result = ai.read_run(db, run, detail=can_read_materials)
     result["details_withheld"] = not can_read_materials
     if not can_read_materials:
         result.update(rubric=None, comparisons=[])
+    elif row.paper_id and run.reference_mode == "reference" and not access.manages(row, user):
+        # A judge that had the correct answer can repeat it in its reasons.
+        for comparison in result["comparisons"]:
+            comparison["judgements"] = [{"judge_model_id": item.get("judge_model_id"), "verdict": item.get("verdict"), "reason": None}
+                                        for item in comparison["judgements"] or []]
     return result
 
 

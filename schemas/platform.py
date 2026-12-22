@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import datetime
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_validator
 
 from service import scorer_catalogue
 
@@ -83,13 +83,25 @@ class SourceDetails(Fields):
         return values or None
 
 
+def allowed_methods(values):
+    """One way of grading, or people and an AI judge on the same answers."""
+    values = list(dict.fromkeys(values))
+    if len(values) > 1 and set(values) != {"human", "ai"}:
+        raise ValueError("Choose people, an AI judge, or both. Grading by a program cannot be combined with them.")
+    # Always in the same order, whichever was chosen first.
+    return ["human", "ai"] if len(values) > 1 else values
+
+
+Methods = Annotated[list[Method], Field(min_length=1, max_length=3), AfterValidator(allowed_methods)]
+
+
 class DraftContext(Fields):
     """What step 3 of the Studio form knows about the evaluation being set up."""
 
     task: Task
     input_language: Language
     output_language: Language
-    methods: list[Method] = Field(min_length=1, max_length=1)
+    methods: Methods
     needs_tools: bool = False
     source_details: Optional[SourceDetails] = None
 
@@ -151,6 +163,8 @@ class TermCreate(TermNames):
 
 
 class EvaluationCreate(Fields):
+    # The questions, kind of work and languages then come from this paper.
+    paper_id: Optional[uuid.UUID] = None
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     scorer: Optional[ScorerChoice] = None
     name: Name
@@ -160,7 +174,7 @@ class EvaluationCreate(Fields):
     input_language: Language
     output_language: Language
     tags: list[Tag] = Field(default_factory=list, max_length=30)
-    methods: list[Method] = Field(min_length=1, max_length=1)
+    methods: Methods
     participant_access: Access = "public"
     result_visibility: Access = "public"
     prompt: Optional[str] = Field(None, max_length=16000)
@@ -172,7 +186,7 @@ class EvaluationCreate(Fields):
     # Convenience for clients; spending only occurs through POST /runs.
     budget_usd: Optional[Decimal] = Field(None, gt=0, le=100)
 
-    @field_validator("tags", "methods", "model_ids", "judge_model_ids")
+    @field_validator("tags", "model_ids", "judge_model_ids")
     @classmethod
     def distinct(cls, values):
         return list(dict.fromkeys(values))
@@ -193,6 +207,41 @@ class EvaluationCreate(Fields):
         return self
 
 
+PaperKind = Literal["written", "translations", "letters", "pages", "recordings", "other"]
+PaperLabel = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class PaperFields(Fields):
+    @model_validator(mode="after")
+    def shared_with_credit(self):
+        if self.access == "public" and not (self.maker and self.license and self.rights_confirmed):
+            raise ValueError("To share a paper with everyone, say who made it, choose a license and confirm that you may share it.")
+        return self
+
+
+class PaperCreate(PaperFields):
+    name: Name
+    description: str = Field("", max_length=5000)
+    kind: PaperKind
+    # Read for the kind "other" only; the other kinds have one task each.
+    task: Optional[Task] = None
+    input_language: Language
+    output_language: Language
+    access: Literal["private", "public"] = "private"
+    maker: Optional[PaperLabel] = None
+    license: Optional[PaperLabel] = None
+    rights_confirmed: bool = False
+
+
+class PaperPatch(Fields):
+    name: Optional[Name] = None
+    description: Optional[str] = Field(None, max_length=5000)
+    access: Optional[Literal["private", "public"]] = None
+    maker: Optional[PaperLabel] = None
+    license: Optional[PaperLabel] = None
+    rights_confirmed: Optional[bool] = None
+
+
 class EvaluationPatch(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     scorer: Optional[ScorerChoice] = None
@@ -204,7 +253,7 @@ class EvaluationPatch(Fields):
     input_language: Optional[Language] = None
     output_language: Optional[Language] = None
     tags: Optional[list[Tag]] = Field(None, max_length=30)
-    methods: Optional[list[Method]] = Field(None, min_length=1, max_length=1)
+    methods: Optional[Methods] = None
     participant_access: Optional[Access] = None
     result_visibility: Optional[Access] = None
     prompt: Optional[str] = Field(None, max_length=16000)
