@@ -561,8 +561,8 @@ def test_pledges_never_become_available_budget(client, user_headers, admin_heade
     expired = client.get("/platform/support").json()["budget"]
     assert expired["status"] == "expired" and expired["remaining_usd"] is None
 
-@pytest.mark.parametrize("methods", [[], ["human", "ai"], ["human", "script"], ["ai", "script"], ["human", "ai", "script"]])
-def test_single_method_required(client, user_headers, methods):
+@pytest.mark.parametrize("methods", [[], ["human", "script"], ["ai", "script"], ["human", "ai", "script"]])
+def test_a_program_is_never_combined_with_another_way_of_grading(client, user_headers, methods):
     path = "/platform/evaluations"
     fields = dict(name="Example", task="question_answer", input_language="en", output_language="en")
     assert client.post(path, headers=user_headers, json=dict(fields, methods=["human"])).status_code == 201
@@ -571,15 +571,13 @@ def test_single_method_required(client, user_headers, methods):
     assert client.patch(path+"/"+evaluation["id"], headers=user_headers, json={"methods": methods}).status_code == 422
 
 
-def test_old_draft_needs_one_method_to_publish(client, user_headers, db, provider):
-    from models.platform import Evaluation
-    evaluation = draft(client, user_headers)
-    stored = db.get(Evaluation, uuid.UUID(evaluation["id"]))
-    stored.methods = ["human", "ai"]
-    db.commit()
+def test_people_and_an_ai_judge_need_the_questions_before_they_start(client, user_headers, provider):
+    evaluation = draft(client, user_headers, methods=["ai", "human"])
+    assert evaluation["methods"] == ["human", "ai"] and evaluation["shared_answers"]
     path = "/platform/evaluations/" + evaluation["id"]
-    assert client.post(path+"/publish", headers=user_headers).status_code == 422
-    assert client.patch(path, headers=user_headers, json={"methods": ["human"]}).is_success
+    refused = client.post(path+"/publish", headers=user_headers)
+    assert refused.status_code == 422 and "Add the questions" in refused.json()["detail"]
+    assert client.patch(path, headers=user_headers, json={"methods": ["human"]}).json()["shared_answers"] is False
     assert publish(client, user_headers, evaluation)["methods"] == ["human"]
 
 

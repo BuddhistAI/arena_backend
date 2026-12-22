@@ -69,6 +69,11 @@ class QuestionsBeingTranslated(Exception):
     none can be given in both languages yet."""
 
 
+class AnswersNotReady(Exception):
+    """People grade the answers of the AI judge's run here, and those are not
+    all saved yet."""
+
+
 class OpenBattleExists(Exception):
     """The user has an Open Battle and must vote on it before starting another."""
 
@@ -113,7 +118,7 @@ def start(
     Raises:
         ArenaChallengeNotFound, ArenaChallengeClosed, NotAnArenaEvaluator,
         InvalidInputText, NotEnoughArenaModels, OpenBattleExists,
-        DailyBattleLimitReached, QuestionsBeingTranslated.
+        DailyBattleLimitReached, QuestionsBeingTranslated, AnswersNotReady.
     """
     try:
         arena_challenge = _live_arena_challenge(db, arena_challenge_id)
@@ -127,13 +132,17 @@ def start(
         # creator. A creator may be voting at the same time as another user.
         from models.funding import Policy
         from service.platform_access import for_arena
-        if for_arena(db, arena_challenge.id):
+        evaluation = for_arena(db, arena_challenge.id)
+        if evaluation:
             db.get(Policy, 1, with_for_update=True)
+        saved = _saved_answers(db, evaluation) if evaluation and evaluation.shared_answers else None
         _reserve(db, user, now, daily_battle_limit)
         question = None
         source_text = None
         if preset:
-            question = _next_question(db, user, arena_challenge.id, now)
+            question = _next_question(db, user, arena_challenge.id, now, only=None if saved is None else saved.keys())
+            if saved is not None:
+                pool = [model for model in pool if model in saved[question.id]]
             # The models are given the English version where the question is
             # in both languages, and answer in English; the evaluators see
             # both versions.
@@ -161,9 +170,14 @@ def start(
             created_at=now,
         )
         db.add(battle)
-        db.flush()
-        from service.funding import reserve
-        reserve(db, battle, arena_challenge)
+        if saved is not None:
+            # The answers exist already: no model call, no worker, no charge.
+            battle.output_a, battle.output_b = saved[question.id][model_a], saved[question.id][model_b]
+            battle.status = BattleStatus.READY
+        else:
+            db.flush()
+            from service.funding import reserve
+            reserve(db, battle, arena_challenge)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -174,6 +188,35 @@ def start(
         raise
     db.refresh(battle)
     return battle
+
+
+def _saved_answers(db: Session, evaluation) -> dict:
+    """The answers that people and the AI judge both grade:
+    {question id: {model id: answer}}. An empty answer is left out, and so is
+    a question with fewer than two answers: there is nothing to compare."""
+    from models.platform import AiAnswer, AiRun
+
+    run = db.get(AiRun, evaluation.shared_run_id) if evaluation.shared_run_id else None
+    if run is None:
+        raise AnswersNotReady()
+    texts = {str(case["id"]): case["input"] for case in run.inputs}
+    questions = {
+        text: question_id
+        for question_id, text in db.query(ArenaQuestion.id, ArenaQuestion.text).filter(
+            ArenaQuestion.arena_challenge_id == evaluation.arena_id
+        )
+    }
+    answers: dict = {}
+    for input_id, model_id, output in db.query(AiAnswer.input_id, AiAnswer.model_id, AiAnswer.output).filter(
+        AiAnswer.run_id == run.id
+    ):
+        question_id = questions.get(texts.get(input_id))
+        if question_id is not None and output.strip():
+            answers.setdefault(question_id, {})[model_id] = output
+    answers = {question_id: by_model for question_id, by_model in answers.items() if len(by_model) >= 2}
+    if not answers:
+        raise NotEnoughArenaModels()
+    return answers
 
 
 def _raise_if_open_battle_exists(db: Session, user: User, exc: IntegrityError) -> None:
@@ -267,14 +310,14 @@ def _check_input(input_text: Optional[str], arena_challenge_type: ArenaChallenge
 
 
 def _next_question(
-    db: Session, user: User, arena_challenge_id: uuid.UUID, now: datetime.datetime
+    db: Session, user: User, arena_challenge_id: uuid.UUID, now: datetime.datetime, only=None
 ) -> ArenaQuestion:
     """The question to give ``user``'s next Battle: the one given to this user
     least, then the one battled least by anyone, Failed Battles aside; ties
     at random. A Battle decided without this user (``auto_result``) does not
     count as given to them: they get that question again, with another pair. Once any question is in both languages, only those that are
     are given, so every Battle tests the models in English. Locked for share, so it cannot be deleted before the Battle
-    that uses it is stored."""
+    that uses it is stored. ``only``: the ids that may be given; None for all."""
     counted = and_(Battle.question_id == ArenaQuestion.id, Battle.status != BattleStatus.FAILED)
     rows = (
         db.query(
@@ -288,6 +331,8 @@ def _next_question(
         .group_by(ArenaQuestion.id)
         .all()
     )
+    if only is not None:
+        rows = [row for row in rows if row[0] in only]
     translated = [(qid, by_user, overall) for qid, by_user, overall, both in rows if both]
     if not translated and any(
         question.is_translating(now)

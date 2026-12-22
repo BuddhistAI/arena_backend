@@ -74,7 +74,39 @@ run before the benchmark is attached. All platform objects remain private at
 rest. Platform benchmarks are excluded from the legacy automatic public GitHub
 sync queue.
 
-### Questions and answers in Tibetan and English
+### Exam papers
+
+A paper (`platform_paper`, `service/papers.py`) holds questions, with or
+without the correct answers. It knows nothing about AIs, grading or cost.
+
+- `GET /platform/papers` lists your papers, then those shared with everyone.
+- `POST /platform/papers` (form fields `setup` as JSON, `questions_file`,
+  `media_file`), `GET`, `PATCH` and `DELETE /platform/papers/{id}`, and
+  `POST /platform/papers/{id}/questions`, which makes the next version.
+- `POST /platform/evaluations` with `paper_id` copies the questions, the kind
+  of work and the languages into a draft. Later changes of the paper never
+  change that draft.
+- A private paper answers 404 to everyone but its owner and administrators.
+  Only they read the correct answers or may use them in a test. A test that
+  someone else makes from a shared paper is saved without them.
+- The kind of answer decides who can grade (`grading` in every response):
+  a program only for letter choices, page images, recordings, text correction
+  and cutting a text into parts, and only with the correct answers.
+
+## People and an AI judge on the same answers
+
+`methods: ["human", "ai"]` sets `shared_answers`. The questions are fixed when
+the test is published. The first AI run that saves every answer becomes
+`shared_run_id`; people then compare those saved answers, with no model call
+and no charge, and every later run judges them too. Before that,
+`POST /arena/battles` answers 409. Pairs with an empty answer are never given.
+
+Until the test is archived, only those who manage it see which AI gave an
+answer, the judge's choices or the run's details (`access.grading_is_blind`).
+Results stay separate: `method_results` has one entry for each way of grading.
+A program is never combined with another way of grading.
+
+## Questions and answers in Tibetan and English
 
 Human grading on Buddhist Knowledge (`question_answer`) with Tibetan or English
 questions is kept in both languages. Publishing, or accepting new questions,

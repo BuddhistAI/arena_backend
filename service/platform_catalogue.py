@@ -15,7 +15,7 @@ from models import ArenaChallenge, ArenaModel, Battle, Challenge, Rating, Submis
 from models.arena_challenge import ArenaChallengeAccess, ArenaChallengeStatus
 from models.arena_model_pool import ArenaModelPoolEntry
 from models.battle import BattleStatus, VoteResult
-from models.platform import AiComparison, AiRun, Evaluation, EvaluationMember, DatasetVersion
+from models.platform import AiAnswer, AiComparison, AiRun, Evaluation, EvaluationMember, DatasetVersion
 from models.submission import SubmissionStatus
 from models.user import User
 from service import platform_access as access
@@ -167,6 +167,20 @@ def dataset_size(db, evaluation_id, version):
     return _dataset_sizes[key]
 
 
+def _shared_costs(db, evaluation):
+    """What each saved answer cost, by model, where people grade the AI
+    judge's run; None elsewhere."""
+    if not evaluation.shared_answers or not evaluation.shared_run_id:
+        return None
+    if not _candidate_cost_complete(db, db.get(AiRun, evaluation.shared_run_id)):
+        return {}
+    costs = defaultdict(list)
+    for model_id, usage in db.query(AiAnswer.model_id, AiAnswer.usage).filter(AiAnswer.run_id == evaluation.shared_run_id):
+        if (usage or {}).get("cost_usd") is not None:
+            costs[model_id].append(float(usage["cost_usd"]))
+    return costs
+
+
 def _human_rows(db, evaluation):
     if evaluation.arena_id is None:
         return [], 0, None
@@ -180,6 +194,8 @@ def _human_rows(db, evaluation):
         Battle.prompt_tokens_a, Battle.completion_tokens_a, Battle.cost_usd_a,
         Battle.prompt_tokens_b, Battle.completion_tokens_b, Battle.cost_usd_b,
     ).filter(Battle.arena_challenge_id == evaluation.arena_id, Battle.status == BattleStatus.VOTED).all()
+    # Saved answers cost once, however often people compare them.
+    shared_costs = _shared_costs(db, evaluation)
     costs, credits, counts = defaultdict(list), defaultdict(float), defaultdict(int)
     metrics = defaultdict(list)
     configurations = {}
@@ -200,7 +216,7 @@ def _human_rows(db, evaluation):
             credits[model] += 1 if battle.result == side else 0.5 if battle.result == VoteResult.DRAW else 0
     rows = []
     for position, (rating, name) in enumerate(ratings, 1):
-        measured = costs[rating.arena_model_id]
+        measured = shared_costs.get(rating.arena_model_id, []) if shared_costs is not None else costs[rating.arena_model_id]
         rows.append(dict(rank=position, model_id=rating.arena_model_id, name=name, score=float(rating.rating), sample_count=rating.vote_count,
             win_rate=credits[rating.arena_model_id] / counts[rating.arena_model_id] if counts[rating.arena_model_id] else None,
             avg_cost_usd=sum(measured) / len(measured) if measured else None, cost_sample_count=len(measured),
@@ -449,6 +465,11 @@ def recommendations(board):
     return top, value
 
 
+def _paper(db, evaluation, user):
+    from service import papers
+    return papers.named(db, evaluation, user)
+
+
 def scorer_choice(db, evaluation):
     """The Scorer of the attached benchmark, or the draft's choice before there is one."""
     benchmark = db.get(Challenge, evaluation.benchmark_id) if evaluation.benchmark_id else None
@@ -475,10 +496,13 @@ def describe(db, evaluation, user, *, method=None, detail=False):
         from service.arena_evaluators import may_battle
         can_participate = evaluation.status == "published" and may_battle(db, arena, user)
     top, value, cost_note, result_summary = None, None, None, None
-    preview = None
+    preview, method_results = None, None
     if can_view:
         boards = [ranking(db, evaluation, user, choice)
                   for choice in ([method] if method else evaluation.methods) if choice in evaluation.methods]
+        if len(boards) > 1:
+            method_results = [dict(method=item["method"], result_summary=item["result_summary"],
+                                   leader=item["rows"][0]["name"] if _eligible(item) else None) for item in boards]
         if boards:
             # A provisional human board must not hide an eligible result from another method.
             eligible = [item for item in boards if _eligible(item)]
@@ -513,6 +537,11 @@ def describe(db, evaluation, user, *, method=None, detail=False):
                   created_at=evaluation.created_at, updated_at=evaluation.updated_at,
                   top_performing=top, best_value=value, cost_note=cost_note, result_summary=result_summary,
                   ranking_preview=preview,
+                  # Only where people and an AI judge grade the same answers:
+                  # the progress of each, never added into one number.
+                  method_results=method_results if evaluation.shared_answers else None,
+                  shared_answers=bool(evaluation.shared_answers), answers_ready=evaluation.shared_run_id is not None,
+                  paper=_paper(db, evaluation, user),
                   recommendation_note=f"{cost_note} {VALUE_NOTE}" if cost_note else VALUE_NOTE)
     if detail and can_manage:
         if case_count is not None and 'script' not in evaluation.methods and evaluation.status == 'draft':

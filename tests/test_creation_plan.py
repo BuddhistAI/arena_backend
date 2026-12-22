@@ -40,7 +40,7 @@ def test_plan_and_save(client, user_headers, provider):
 
 def test_bad_upload_never_creates_a_draft(client, user_headers):
     for content, fields in [(b"One\nOne", setup()), (b"One", setup(methods=["ai"], reference_mode="reference")),
-                            (b"One", setup(methods=["human", "ai"]))]:
+                            (b"One", setup(methods=["human", "script"]))]:
         response = client.post(CREATE, headers=user_headers, files={"inputs_file": ("q.txt", content)}, data=fields)
         assert response.status_code == 422
     assert client.get(ROOT+"/evaluations?mine=true", headers=user_headers).json()["total"] == 0
