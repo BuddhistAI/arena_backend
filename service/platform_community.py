@@ -181,7 +181,7 @@ def support(db, now):
     return {
         "partners": [
             {"name": "Buddha Educational Foundation", "role": "Funding for tests of AI in Chinese", "monthly_commitment_usd": None, "source": "Support reported by the project owner; amount not published."},
-            {"name": "Khyentse Foundation", "role": "Monthly inference support", "monthly_commitment_usd": 100, "source": "Commitment reported by the project owner; this is not a remaining balance."},
+            {"name": "Khyentse Foundation", "role": "Testing credit on OpenRouter", "monthly_commitment_usd": 100, "source": "Commitment reported by the project owner; this is not a remaining balance."},
             {"name": "Italian Buddhist Union", "role": "Platform development and inference support", "monthly_commitment_usd": None, "source": "Support reported by the project owner; amount not published."},
         ],
         "budget": budget, "funding_url": funding_url,
