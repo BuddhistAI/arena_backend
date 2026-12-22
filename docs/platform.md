@@ -43,7 +43,7 @@ refer to one fixed benchmark and scorer. Missing sample counts and costs remain
 null, rather than being presented as zero observations.
 
 Top-performing means the first actual row in that scoped ranking. Best value
-requires at least two models within 50 Elo of the leader, each with at least ten
+(shown as "Most efficient") requires at least two models within 50 Elo of the leader, each with at least ten
 votes and ten separately generated, priced answers; it selects the lowest mean
 answer cost. Reusing an answer in multiple AI pairs does not create additional
 cost samples. Judging costs are excluded from model answer costs. Uploaded
