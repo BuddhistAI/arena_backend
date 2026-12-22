@@ -300,6 +300,11 @@ def replace_paper_questions(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now
     return papers.read(db, paper, user, detail=True)
 
 
+@router.get("/papers/{paper_id}/versions/{version}")
+def read_paper_version(paper_id: uuid.UUID, version: int, db: DB, user: Actor):
+    return papers.read_version(db, papers.lookup(db, paper_id, user, manage=True), version)
+
+
 @router.delete("/papers/{paper_id}", status_code=204)
 def delete_paper(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, storage_factory=Depends(get_object_storage_lazily)):
     papers.delete(db, papers.lookup(db, paper_id, user, manage=True, lock=True), clock(), storage_factory)

@@ -281,6 +281,12 @@ def versions(db, paper):
              "note": row.note, "created_at": row.created_at} for row in rows]
 
 
+def read_version(db, paper, number):
+    """The questions and correct answers of one version, for the owner."""
+    row = db.query(PaperVersion).filter_by(paper_id=paper.id, version=number).first()
+    if row is None:
+        raise HTTPException(404, "This paper has no such version.")
+    return {"version": row.version, "questions": _questions(row.cases, True)}
 
 
 def _store(db, paper, media, storage_factory):
