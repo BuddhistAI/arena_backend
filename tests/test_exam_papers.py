@@ -7,8 +7,8 @@ import pytest
 from arena_setup import openrouter, openrouter_lists  # noqa: F401
 from test_platform import MODELS, JUDGE, draft, provider, publish  # noqa: F401
 
-FIRST = {"text": "སྙིང་རྗེ་གསུམ་གྱི་དམིགས་རྣམ་ངོས་བཟུང་།"}
-SECOND = {"text": "ཕྲད་དང་རྣམ་དབྱེ་གཉིས་ཀྱི་ཁྱད་པར་བྲིས།", "section": "བརྡ་སྤྲོད།"}
+FIRST = {"text": "དཔེ་མཚོན་གྱི་དྲི་བ་དང་པོ།"}
+SECOND = {"text": "དཔེ་མཚོན་གྱི་དྲི་བ་གཉིས་པ།", "section": "དཔེ་མཚོན་སྡེ་ཚན།"}
 
 
 def save(client, headers, paper_id, *questions, base_version=0, checked=True):
