@@ -50,8 +50,8 @@ LANGUAGES = [
 METHODS = [{"id": "human", "label": "Human grading"}, {"id": "ai", "label": "AI grading"}, {"id": "script", "label": "Rule-based grading"}]
 DEFAULT_TAGS = list(terms.DEFAULT_TAG_NAMES)
 MIN_HUMAN_VOTES = 10
-VALUE_NOTE = "Best value: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No best-value claim without this evidence."
-INCOMPLETE_COST_NOTE = "Average response costs and Best value are unavailable until billing for the run that generated these answers is confirmed complete."
+VALUE_NOTE = "Most efficient: the lowest measured mean response cost among at least two models within 50 Elo of the leader, each with at least 10 votes and 10 separately generated, priced answers. Costs exclude judging. No AI is named without this evidence."
+INCOMPLETE_COST_NOTE = "Average response costs and the most efficient AI are unavailable until billing for the run that generated these answers is confirmed complete."
 
 
 def fold(value):
