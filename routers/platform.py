@@ -741,12 +741,14 @@ def official_packages(db: DB, admin: Admin):
 def upload_official_packages(db: DB, admin: Admin, clock: Now,
                              files: list[UploadFile] = File(default=[]), names: list[str] = Form(default=[]),
                              github: Optional[str] = Form(None), github_name: Optional[str] = Form(None),
-                             shared: bool = Form(True), storage: ObjectStorage = Depends(get_object_storage),
+                             shared: bool = Form(True), collection_id: Optional[str] = Form(None), storage: ObjectStorage = Depends(get_object_storage),
                              source: SkillSource = Depends(get_skill_source)):
     """Official skills, one per ZIP (named by ``names`` in order) and one for
     a GitHub folder. Each is saved or refused on its own, so one bad file
-    never stops the rest."""
-    from service import packages
+    never stops the rest. All go into ``collection_id``, when given."""
+    from service import packages, skill_collections
+    if collection_id:
+        skill_collections.get(db, collection_id)
     jobs = [(name, file, None) for file, name in zip(files, names)]
     if github:
         jobs.append((github_name or "", None, github))
@@ -757,7 +759,8 @@ def upload_official_packages(db: DB, admin: Admin, clock: Now,
     created, failed = [], []
     for name, file, link in jobs:
         try:
-            pkg = packages.create(db, storage, _load_skill(file, link, source), name, shared, admin, clock(), official=True)
+            pkg = packages.create(db, storage, _load_skill(file, link, source), name, shared, admin, clock(), official=True,
+                                  collection_id=collection_id or None)
             created.append({**pkg, "used_in": 0})
         except SKILL_ERRORS as exc:
             failed.append({"name": name, "error": _skill_failed(exc).detail})
