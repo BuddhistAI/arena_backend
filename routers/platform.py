@@ -785,6 +785,38 @@ def change_official_package(identifier: str, body: OfficialChange, db: DB, admin
     return {**packages.update_official(db, identifier, changes, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
 
 
+class CollectionNames(BaseModel):
+    """The name of a collection in one or more UI languages."""
+    names: dict
+
+
+@router.get("/admin/skill-collections")
+def skill_collection_list(db: DB, _admin: Admin):
+    """Every collection of official skills, empty ones included."""
+    from service import skill_collections
+    return [skill_collections.describe(c) for c in skill_collections.everything(db)]
+
+
+@router.post("/admin/skill-collections", status_code=201)
+def skill_collection_create(body: CollectionNames, db: DB, admin: Admin, clock: Now):
+    from service import skill_collections
+    return skill_collections.create(db, body.names, admin, clock())
+
+
+@router.patch("/admin/skill-collections/{identifier}")
+def skill_collection_rename(identifier: str, body: CollectionNames, db: DB, _admin: Admin, clock: Now):
+    from service import skill_collections
+    return skill_collections.rename(db, identifier, body.names, clock())
+
+
+@router.delete("/admin/skill-collections/{identifier}", status_code=204)
+def skill_collection_delete(identifier: str, db: DB, _admin: Admin):
+    """Delete a collection. Its skills stay, in no collection."""
+    from service import skill_collections
+    skill_collections.delete(db, identifier)
+    return Response(status_code=204)
+
+
 @router.get("/packages/{identifier}/download")
 def download_package(identifier: str, db: DB, user: Actor, storage: ObjectStorage = Depends(get_object_storage)):
     from service import packages
