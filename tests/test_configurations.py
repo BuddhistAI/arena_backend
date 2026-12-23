@@ -445,3 +445,77 @@ def test_official_skill_usage_is_counted(client, provider, admin_headers, user_h
     draft(client, user_headers, name="Verse test", methods=["human"], configurations=[card(), card(pkg["id"])])
     [row] = client.get("/platform/admin/packages", headers=admin_headers).json()
     assert row["used_in"] == 1
+
+
+def make_collection(client, headers, **names):
+    return client.post("/platform/admin/skill-collections", headers=headers, json={"names": names or {"en": "Segmentation"}})
+
+
+def test_only_admins_manage_skill_collections(client, admin_headers, user_headers):
+    path = "/platform/admin/skill-collections"
+    collection = make_collection(client, admin_headers).json()
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=user_headers).status_code == 403
+    assert make_collection(client, user_headers, en="Mine").status_code == 403
+    assert client.patch(f"{path}/{collection['id']}", headers=user_headers, json={"names": {"en": "Mine"}}).status_code == 403
+    assert client.delete(f"{path}/{collection['id']}", headers=user_headers).status_code == 403
+    assert client.get(path, headers=admin_headers).json() == [{"id": collection["id"], "names": {"en": "Segmentation"}}]
+
+
+def test_a_collection_needs_a_name_no_other_one_has(client, admin_headers):
+    made = make_collection(client, admin_headers, en=" Verse  segmentation ", bo="བོད།")
+    assert made.status_code == 201
+    assert made.json()["names"] == {"en": "Verse segmentation", "bo": "བོད།"}
+    assert make_collection(client, admin_headers, en="verse segmentation").status_code == 409
+    assert make_collection(client, admin_headers, bo="བོད").status_code == 409
+    # Another vowel is another word.
+    assert make_collection(client, admin_headers, bo="བུད།").status_code == 201
+    assert make_collection(client, admin_headers, en="  ").status_code == 422
+    assert make_collection(client, admin_headers, fr="Segmentation").status_code == 422
+
+    path = f"/platform/admin/skill-collections/{made.json()['id']}"
+    # It may keep its own name.
+    renamed = client.patch(path, headers=admin_headers, json={"names": {"en": "Verse Segmentation"}})
+    assert renamed.status_code == 200 and renamed.json()["names"] == {"en": "Verse Segmentation"}
+    assert client.patch(path, headers=admin_headers, json={"names": {"bo": "བུད"}}).status_code == 409
+    assert client.patch(path + "x", headers=admin_headers, json={"names": {"en": "Other"}}).status_code == 404
+
+
+def test_official_skills_are_uploaded_into_a_collection_moved_and_kept_when_it_is_deleted(
+        client, admin_headers, user_headers):
+    collection = make_collection(client, admin_headers).json()
+
+    def send(collection_id):
+        return client.post("/platform/admin/packages", headers=admin_headers,
+                           files=[("files", ("glossary.zip", skill_zip()))],
+                           data={"names": ["glossary"], "collection_id": collection_id})
+
+    assert send("missing").status_code == 404
+    [pkg] = send(collection["id"]).json()["created"]
+    assert pkg["collection"] == collection
+    # Users see the collection of each skill, for the pickers.
+    assert client.get("/platform/packages", headers=user_headers).json()[0]["collection"] == collection
+
+    path = f"/platform/admin/packages/{pkg['id']}"
+    # Each change leaves the other setting alone.
+    assert client.patch(path, headers=admin_headers, json={"shared": False}).json()["collection"] == collection
+    out = client.patch(path, headers=admin_headers, json={"collection_id": None}).json()
+    assert out["collection"] is None and out["shared"] is False
+    assert client.patch(path, headers=admin_headers, json={"collection_id": "missing"}).status_code == 404
+    assert client.patch(path, headers=admin_headers, json={}).status_code == 422
+    assert client.patch(path, headers=admin_headers, json={"shared": None}).status_code == 422
+    assert client.patch(path, headers=user_headers, json={"collection_id": None}).status_code == 403
+    assert client.patch(path, headers=admin_headers, json={"collection_id": collection["id"]}).json()["collection"] == collection
+
+    assert client.delete(f"/platform/admin/skill-collections/{collection['id']}", headers=admin_headers).status_code == 204
+    [row] = client.get("/platform/admin/packages", headers=admin_headers).json()
+    assert row["id"] == pkg["id"] and row["collection"] is None
+    assert client.get("/platform/admin/skill-collections", headers=admin_headers).json() == []
+
+
+def test_a_users_own_skill_cannot_join_a_collection(client, admin_headers, user_headers):
+    collection = make_collection(client, admin_headers).json()
+    pkg = upload(client, user_headers, shared=True).json()
+    assert pkg["collection"] is None
+    response = client.patch(f"/platform/admin/packages/{pkg['id']}", headers=admin_headers, json={"collection_id": collection["id"]})
+    assert response.status_code == 404
