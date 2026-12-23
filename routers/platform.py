@@ -741,12 +741,14 @@ def official_packages(db: DB, admin: Admin):
 def upload_official_packages(db: DB, admin: Admin, clock: Now,
                              files: list[UploadFile] = File(default=[]), names: list[str] = Form(default=[]),
                              github: Optional[str] = Form(None), github_name: Optional[str] = Form(None),
-                             shared: bool = Form(True), storage: ObjectStorage = Depends(get_object_storage),
+                             shared: bool = Form(True), collection_id: Optional[str] = Form(None), storage: ObjectStorage = Depends(get_object_storage),
                              source: SkillSource = Depends(get_skill_source)):
     """Official skills, one per ZIP (named by ``names`` in order) and one for
     a GitHub folder. Each is saved or refused on its own, so one bad file
-    never stops the rest."""
-    from service import packages
+    never stops the rest. All go into ``collection_id``, when given."""
+    from service import packages, skill_collections
+    if collection_id:
+        skill_collections.get(db, collection_id)
     jobs = [(name, file, None) for file, name in zip(files, names)]
     if github:
         jobs.append((github_name or "", None, github))
@@ -757,7 +759,8 @@ def upload_official_packages(db: DB, admin: Admin, clock: Now,
     created, failed = [], []
     for name, file, link in jobs:
         try:
-            pkg = packages.create(db, storage, _load_skill(file, link, source), name, shared, admin, clock(), official=True)
+            pkg = packages.create(db, storage, _load_skill(file, link, source), name, shared, admin, clock(), official=True,
+                                  collection_id=collection_id or None)
             created.append({**pkg, "used_in": 0})
         except SKILL_ERRORS as exc:
             failed.append({"name": name, "error": _skill_failed(exc).detail})
@@ -766,14 +769,52 @@ def upload_official_packages(db: DB, admin: Admin, clock: Now,
     return {"created": created, "failed": failed}
 
 
-class OfficialVisibility(BaseModel):
-    shared: bool
+class OfficialChange(BaseModel):
+    """What to change; a field left out stays as it is."""
+    shared: bool = True
+    # Null takes the skill out of its collection.
+    collection_id: Optional[str] = None
 
 
 @router.patch("/admin/packages/{identifier}")
-def change_official_visibility(identifier: str, body: OfficialVisibility, db: DB, admin: Admin):
+def change_official_package(identifier: str, body: OfficialChange, db: DB, admin: Admin):
     from service import packages
-    return {**packages.set_shared(db, identifier, body.shared, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, "Give shared or collection_id.")
+    return {**packages.update_official(db, identifier, changes, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
+
+
+class CollectionNames(BaseModel):
+    """The name of a collection in one or more UI languages."""
+    names: dict
+
+
+@router.get("/admin/skill-collections")
+def skill_collection_list(db: DB, _admin: Admin):
+    """Every collection of official skills, empty ones included."""
+    from service import skill_collections
+    return [skill_collections.describe(c) for c in skill_collections.everything(db)]
+
+
+@router.post("/admin/skill-collections", status_code=201)
+def skill_collection_create(body: CollectionNames, db: DB, admin: Admin, clock: Now):
+    from service import skill_collections
+    return skill_collections.create(db, body.names, admin, clock())
+
+
+@router.patch("/admin/skill-collections/{identifier}")
+def skill_collection_rename(identifier: str, body: CollectionNames, db: DB, _admin: Admin, clock: Now):
+    from service import skill_collections
+    return skill_collections.rename(db, identifier, body.names, clock())
+
+
+@router.delete("/admin/skill-collections/{identifier}", status_code=204)
+def skill_collection_delete(identifier: str, db: DB, _admin: Admin):
+    """Delete a collection. Its skills stay, in no collection."""
+    from service import skill_collections
+    skill_collections.delete(db, identifier)
+    return Response(status_code=204)
 
 
 @router.get("/packages/{identifier}/download")

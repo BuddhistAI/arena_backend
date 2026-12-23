@@ -16,6 +16,7 @@ from models.platform import Evaluation
 from models.user import ADMIN_ROLE, User
 from ports.object_storage import private_key
 from service import arena_skills as skills
+from service import skill_collections
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ def describe(pkg, user, owner=None):
             )
         },
         "official": bool(pkg.official),
+        "collection": skill_collections.describe(pkg.collection) if pkg.collection else None,
         "owned": pkg.owner_id == user.id,
         # The public username only: never the owner's id, real name or email.
         "owner": owner,
@@ -79,13 +81,18 @@ def usage(db, pkg):
     return evaluations + arenas
 
 
-def set_shared(db, identifier, shared, admin):
-    """Show an official skill to every signed-in user, or to admins only.
+def update_official(db, identifier, changes, admin):
+    """Show an official skill to every signed-in user or to admins only
+    (``shared``), or move it to a collection or out of one (``collection_id``).
     Evaluations already using it keep it: results are read by its ID."""
     pkg = db.get(PackageVersion, identifier)
     if not pkg or not pkg.official:
         raise HTTPException(404, "Official skill not found.")
-    pkg.shared = shared
+    if "shared" in changes:
+        pkg.shared = changes["shared"]
+    if "collection_id" in changes:
+        wanted = changes["collection_id"]
+        pkg.collection_id = skill_collections.get(db, wanted).id if wanted else None
     db.commit()
     return describe(pkg, admin, owners(db, [pkg]).get(pkg.owner_id))
 
@@ -126,7 +133,7 @@ def context(files):
     )
 
 
-def create(db, storage, skill, name, shared, user, now, official=False):
+def create(db, storage, skill, name, shared, user, now, official=False, collection_id=None):
     if not 1 <= len(name.strip()) <= 100:
         raise HTTPException(422, "Provide a package name of 1–100 characters.")
     if any(f.role == "skipped" for f in skill.files):
@@ -163,6 +170,7 @@ def create(db, storage, skill, name, shared, user, now, official=False):
         name=name.strip(),
         shared=shared,
         official=official,
+        collection_id=collection_id,
         created_at=now,
         storage_key=key,
         digest=hashlib.sha256(data).hexdigest(),
