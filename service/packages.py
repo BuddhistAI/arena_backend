@@ -16,6 +16,7 @@ from models.platform import Evaluation
 from models.user import ADMIN_ROLE, User
 from ports.object_storage import private_key
 from service import arena_skills as skills
+from service import skill_collections
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ def describe(pkg, user, owner=None):
             )
         },
         "official": bool(pkg.official),
+        "collection": skill_collections.describe(pkg.collection) if pkg.collection else None,
         "owned": pkg.owner_id == user.id,
         # The public username only: never the owner's id, real name or email.
         "owner": owner,
@@ -126,7 +128,7 @@ def context(files):
     )
 
 
-def create(db, storage, skill, name, shared, user, now, official=False):
+def create(db, storage, skill, name, shared, user, now, official=False, collection_id=None):
     if not 1 <= len(name.strip()) <= 100:
         raise HTTPException(422, "Provide a package name of 1–100 characters.")
     if any(f.role == "skipped" for f in skill.files):
@@ -168,6 +170,7 @@ def create(db, storage, skill, name, shared, user, now, official=False):
         digest=hashlib.sha256(data).hexdigest(),
         manifest=[vars(f) for f in skill.files],
         provenance=skill.origin.record(),
+        collection_id=collection_id,
         context_bytes=len(
             json.dumps(context(skill.contents), ensure_ascii=False).encode()
         ),
