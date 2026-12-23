@@ -81,13 +81,18 @@ def usage(db, pkg):
     return evaluations + arenas
 
 
-def set_shared(db, identifier, shared, admin):
-    """Show an official skill to every signed-in user, or to admins only.
+def update_official(db, identifier, changes, admin):
+    """Show an official skill to every signed-in user or to admins only
+    (``shared``), or move it to a collection or out of one (``collection_id``).
     Evaluations already using it keep it: results are read by its ID."""
     pkg = db.get(PackageVersion, identifier)
     if not pkg or not pkg.official:
         raise HTTPException(404, "Official skill not found.")
-    pkg.shared = shared
+    if "shared" in changes:
+        pkg.shared = changes["shared"]
+    if "collection_id" in changes:
+        wanted = changes["collection_id"]
+        pkg.collection_id = skill_collections.get(db, wanted).id if wanted else None
     db.commit()
     return describe(pkg, admin, owners(db, [pkg]).get(pkg.owner_id))
 
@@ -165,12 +170,12 @@ def create(db, storage, skill, name, shared, user, now, official=False, collecti
         name=name.strip(),
         shared=shared,
         official=official,
+        collection_id=collection_id,
         created_at=now,
         storage_key=key,
         digest=hashlib.sha256(data).hexdigest(),
         manifest=[vars(f) for f in skill.files],
         provenance=skill.origin.record(),
-        collection_id=collection_id,
         context_bytes=len(
             json.dumps(context(skill.contents), ensure_ascii=False).encode()
         ),

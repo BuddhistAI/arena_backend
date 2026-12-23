@@ -769,14 +769,20 @@ def upload_official_packages(db: DB, admin: Admin, clock: Now,
     return {"created": created, "failed": failed}
 
 
-class OfficialVisibility(BaseModel):
-    shared: bool
+class OfficialChange(BaseModel):
+    """What to change; a field left out stays as it is."""
+    shared: bool = True
+    # Null takes the skill out of its collection.
+    collection_id: Optional[str] = None
 
 
 @router.patch("/admin/packages/{identifier}")
-def change_official_visibility(identifier: str, body: OfficialVisibility, db: DB, admin: Admin):
+def change_official_package(identifier: str, body: OfficialChange, db: DB, admin: Admin):
     from service import packages
-    return {**packages.set_shared(db, identifier, body.shared, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, "Give shared or collection_id.")
+    return {**packages.update_official(db, identifier, changes, admin), "used_in": packages.usage(db, packages.allowed(db, identifier, admin))}
 
 
 @router.get("/packages/{identifier}/download")
