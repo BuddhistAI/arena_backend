@@ -2,6 +2,7 @@
 
 from sqlalchemy import Column, ForeignKey, String, JSON, Boolean, DateTime, Integer, false
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
 from database import Base
 
 
@@ -26,6 +27,9 @@ class PackageVersion(Base):
     # Uploaded by an admin in Administration: listed first, as an official skill.
     # Admins may hide or show an official skill again; a user's share is final.
     official = Column(Boolean, nullable=False, default=False, server_default=false())
+    # Official skills only, and only for finding them: a test never reads it.
+    collection_id = Column(String, ForeignKey("skill_collection.id", ondelete="SET NULL"), nullable=True, index=True)
+    collection = relationship("SkillCollection", lazy="joined")
     created_at = Column(DateTime, nullable=False)
     digest = Column(String, nullable=False)
     provenance = Column(JSON, nullable=False)
