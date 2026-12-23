@@ -17,6 +17,6 @@ from .rating import Rating
 from .platform import Paper, PaperVersion, Evaluation, EvaluationMember, ModelAssistantUsage, DatasetVersion, CaseContribution, AiRun, AiAnswer, AiComparison, ResourceSuggestion, FundingPledge, FundingSnapshot, Term, MistakeReport, HelpRequest, Gift, Gap, GapOffer
 
 __all__ = ["User", "Challenge", "Submission", "Category", "Model", "Result", "ArenaChallenge", "ArenaModel", "ArenaModelPoolEntry", "ArenaChallengeEvaluator", "ArenaQuestion", "Battle", "BattleResponseNote", "ReviewerPhoto", "Rating"]
-from .configuration import Configuration, PackageVersion
+from .configuration import Configuration, PackageVersion, SkillCollection
 from .funding import Policy, Account, Credential, Allocation, Charge
 from .private_comparison import PersonalAI, PrivateComparison

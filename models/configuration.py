@@ -5,6 +5,18 @@ from sqlalchemy.dialects.postgresql import UUID
 from database import Base
 
 
+class SkillCollection(Base):
+    """A named group of official skills, such as "Segmentation". Admins only
+    create, rename and delete these; ``names`` maps a UI language code
+    (``service.platform_terms.LANGUAGES``) to the name in that language."""
+    __tablename__ = "skill_collection"
+    id = Column(String, primary_key=True)
+    names = Column(JSON, nullable=False)
+    created_by = Column(String, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+
 class PackageVersion(Base):
     __tablename__ = "skill_package_version"
     id = Column(String, primary_key=True)
