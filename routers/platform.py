@@ -5,6 +5,7 @@ engines. An uploaded file, AI run or funding pledge is never reported as a
 completed result before that action actually completes.
 """
 import json
+import zipfile
 from collections import Counter
 from pydantic import BaseModel, ValidationError
 import uuid
@@ -23,14 +24,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, PaperCreate, PaperPatch, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import papers, studio_translation
+from service import corrections, drafts, media_files, papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -308,6 +309,128 @@ def add_paper_answers(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, answ
     paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
     paper = papers.add_answers(db, paper, *_question_file(answers_file), clock(), note.strip())
     return papers.read(db, paper, user, detail=True)
+
+
+@router.get("/papers/{paper_id}/drafts")
+def read_drafts(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The AIs' drafts for the owner, without the names of the AIs."""
+    return drafts.read(db, papers.lookup(db, paper_id, user, manage=True))
+
+
+@router.get("/papers/{paper_id}/drafts/options")
+def draft_options(paper_id: uuid.UUID, db: DB, user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+    return drafts.options(db, papers.lookup(db, paper_id, user, manage=True), user, gateway)
+
+
+@router.post("/papers/{paper_id}/drafts", status_code=202)
+def start_drafts(paper_id: uuid.UUID, body: DraftsStart, db: DB, user: Actor, clock: Now,
+                 gateway: ModelGateway = Depends(get_model_gateway)):
+    """Spends money: at most ``max_usd``."""
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    drafts.start(db, paper, body, user, clock(), gateway)
+    return drafts.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/drafts/stop")
+def stop_drafts(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    paper = papers.lookup(db, paper_id, user, manage=True)
+    drafts.stop(db, paper, clock())
+    return drafts.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/drafts/file")
+def add_draft_file(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, drafts_file: UploadFile = File(...),
+                   name: str = Form(..., min_length=1, max_length=120)):
+    """Texts by an AI that this site cannot call."""
+    if not name.strip():
+        raise HTTPException(422, "Give the AI a name.")
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    drafts.add_file(db, paper, name.strip(), *_question_file(drafts_file), clock())
+    return drafts.read(db, paper)
+
+
+@router.get("/papers/{paper_id}/texts")
+def read_texts(paper_id: uuid.UUID, db: DB, user: Actor):
+    """How far the correction is, for the owner and the people who check."""
+    paper, role = corrections.lookup(db, paper_id, user)
+    return corrections.read(db, paper, user, role)
+
+
+@router.get("/papers/{paper_id}/texts/item")
+def read_text(paper_id: uuid.UUID, db: DB, user: Actor, file: str = Query(..., max_length=1000)):
+    paper, role = corrections.lookup(db, paper_id, user)
+    return corrections.item(db, paper, user, role, file)
+
+
+@router.get("/papers/{paper_id}/texts/media")
+def read_text_media(paper_id: uuid.UUID, db: DB, user: Actor, file: str = Query(..., max_length=1000),
+                    storage: ObjectStorage = Depends(get_object_storage)):
+    """One recording or page image. A checker gets only those they may check."""
+    paper, role = corrections.lookup(db, paper_id, user)
+    corrections.item(db, paper, user, role, file)
+    if not paper.media_key:
+        raise HTTPException(404, "This paper has no files.")
+    kind, key = paper.kind, paper.media_key
+    db.close()  # the download can take long
+    try:
+        with storage.open(key) as stored, zipfile.ZipFile(stored) as source:
+            content, media_type = media_files.shown(source, kind, file)
+    except media_files.UnusableFile:
+        raise HTTPException(422, "This file cannot be shown here.") from None
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/papers/{paper_id}/texts")
+def save_text(paper_id: uuid.UUID, body: TextSave, db: DB, user: Actor, clock: Now):
+    """Keep one text of the owner, finished or not. A page that has not read
+    the latest ``revision`` gets 409."""
+    paper = _corrected(db, paper_id, user)
+    row = corrections.save(db, paper, body, user, clock())
+    return {"revision": row.revision, "status": row.status, "check": row.check_status}
+
+
+@router.post("/papers/{paper_id}/texts/check")
+def check_text(paper_id: uuid.UUID, body: TextCheck, db: DB, user: Actor, clock: Now):
+    """What a second person makes of a finished text."""
+    paper, role = corrections.lookup(db, paper_id, user, lock=True)
+    corrections.check(db, paper, body, user, clock())
+    return corrections.read(db, paper, user, role)
+
+
+@router.post("/papers/{paper_id}/texts/publish")
+def publish_texts(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    """The finished texts become the correct texts, as the next version."""
+    paper = _corrected(db, paper_id, user)
+    corrections.publish(db, paper, clock())
+    return papers.read(db, paper, user, detail=True)
+
+
+@router.get("/papers/{paper_id}/texts/results")
+def text_results(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The early ranking of the AIs, with their names, for the owner."""
+    return corrections.results(db, _corrected(db, paper_id, user, lock=False))
+
+
+@router.post("/papers/{paper_id}/checkers")
+def add_checker(paper_id: uuid.UUID, body: MemberAdd, db: DB, user: Actor, clock: Now):
+    paper = _corrected(db, paper_id, user)
+    corrections.add_checker(db, paper, body, user, clock())
+    return corrections.read(db, paper, user, corrections.OWNER)
+
+
+@router.delete("/papers/{paper_id}/checkers/{user_id:path}")
+def remove_checker(paper_id: uuid.UUID, user_id: str, db: DB, user: Actor):
+    paper = _corrected(db, paper_id, user)
+    corrections.remove_checker(db, paper, user_id)
+    return corrections.read(db, paper, user, corrections.OWNER)
+
+
+def _corrected(db, paper_id, user, *, lock=True):
+    """The paper for its owner only."""
+    paper, role = corrections.lookup(db, paper_id, user, lock=lock)
+    if role != corrections.OWNER:
+        raise HTTPException(403, "Only the owner of this paper can do this.")
+    return paper
 
 
 @router.get("/papers/{paper_id}/versions/{version}")

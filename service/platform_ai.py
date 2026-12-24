@@ -177,6 +177,10 @@ def _reserve_budget(db, actor, requested, now):
     from models.funding import RunFunding
     personal = db.query(RunFunding.run_id).filter_by(source="personal")
     rows = db.query(AiRun).filter(~AiRun.id.in_(personal), or_(outstanding, charge_time >= monthly)).all()
+    # Drafts of texts (service.drafts) are paid from the same money.
+    from models.platform import DraftRun
+    rows += db.query(DraftRun).filter(DraftRun.source == "platform", or_(
+        DraftRun.status.in_(["queued", "running"]), func.coalesce(DraftRun.completed_at, DraftRun.created_at) >= monthly)).all()
     def committed(run):
         return run.budget_usd if run.status in ("queued", "running") or not run.cost_complete else run.spent_usd
     def in_day(run):

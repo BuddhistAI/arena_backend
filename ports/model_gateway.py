@@ -16,6 +16,10 @@ Operations:
   come back. One attempt, ``COMPLETION_TIMEOUT_SECONDS`` at most.
   Failure, timeout and cancellation are distinct ``ModelGatewayError``s.
 
+- ``list_speech_models()``, ``transcribe(...)`` and ``read_image(...)``: the
+  speech models, and one call that writes out a recording or a page image.
+  Only OpenRouter answers these.
+
 - ``complete_turn(model_id, messages, settings, tools, ...)``: the same for a
   conversation in which the model may call ``tools``. It makes one model
   call and gives back a ``Turn``: the model's text, or the tool calls the
@@ -235,6 +239,18 @@ class TurnCall:
     may_call_tools: bool
 
 
+@dataclass(frozen=True)
+class SpeechModel:
+    """A model that writes out recordings. It is priced by the second or by
+    the token; the prices of the other way are zero."""
+
+    id: str
+    name: str
+    second_price: Decimal = Decimal(0)
+    prompt_price: Decimal = Decimal(0)
+    completion_price: Decimal = Decimal(0)
+
+
 class ModelGatewayError(Exception):
     """The gateway could not answer (an inference provider's outage, a bad
     response, a provider without a key, ...)."""
@@ -321,6 +337,26 @@ class ModelGateway(Protocol):
         """
 
 
+    def list_speech_models(self) -> List[SpeechModel]:
+        """The models that write out recordings and whose price is known.
+        Raises ``ModelGatewayError``."""
+
+    def transcribe(
+        self, model_id: str, audio: bytes, audio_format: str, language: Optional[str] = None,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        """The words of one recording. ``audio_format`` is e.g. ``mp3``;
+        ``language`` is an ISO 639-1 code that the model may not know. One
+        attempt, with the errors of ``complete``."""
+
+    def read_image(
+        self, model_id: str, prompt: str, image: bytes, content_type: str, settings: GenerationSettings,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        """``model_id``'s answer to ``prompt`` about one image; otherwise as
+        ``complete``."""
+
+
 _HANG = "hang"
 
 
@@ -341,6 +377,8 @@ class InMemoryModelGateway:
 
     def __init__(self, models: Sequence[GatewayModel] = ()) -> None:
         self.models: List[GatewayModel] = list(models)
+        self.speech_models: List[SpeechModel] = []
+        self.media_calls: List[Dict[str, Any]] = []
         self.calls: List[CompletionCall] = []
         self.turn_calls: List[TurnCall] = []
         self.cancelled: List[str] = []
@@ -421,6 +459,21 @@ class InMemoryModelGateway:
         if isinstance(scripted, ModelGatewayError):
             raise type(scripted)(*scripted.args)
         return scripted
+
+    def list_speech_models(self) -> List[SpeechModel]:
+        self._maybe_fail()
+        return list(self.speech_models)
+
+    def transcribe(self, model_id, audio, audio_format, language=None, cancel=None) -> Completion:
+        """Scripted like ``complete``; ``media_calls`` records the call."""
+        with self._lock:
+            self.media_calls.append(dict(model_id=model_id, data=audio, format=audio_format, language=language))
+        return self.complete(model_id, "", "a recording", GENERATION_SETTINGS, cancel)
+
+    def read_image(self, model_id, prompt, image, content_type, settings, cancel=None) -> Completion:
+        with self._lock:
+            self.media_calls.append(dict(model_id=model_id, data=image, format=content_type, prompt=prompt))
+        return self.complete(model_id, "", "an image", settings, cancel)
 
     def script_turns(self, model_id: str, *turns: Union[Turn, ModelGatewayError]) -> None:
         """Say how ``model_id`` answers its next ``complete_turn`` calls, one

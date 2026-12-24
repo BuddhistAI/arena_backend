@@ -69,6 +69,8 @@ SQLAlchemy>=2.0.35
 sqlmodel==0.0.24
 sse-starlette==1.8.2
 starlette==0.32.0.post1
+# Pure Python (MIT); reads how long a recording is.
+tinytag==2.3.4
 tqdm==4.67.1
 typing-inspection==0.4.1
 typing_extensions==4.14.1

@@ -50,11 +50,110 @@ class Paper(Base):
     # What lists and rules need to know about the cases without loading them
     # (``service.papers.facts``), written together with them.
     facts = Column(JSON, nullable=False, default=dict)
+    # How the correct texts are written: numbers, abbreviations and so on.
+    writing_rules = Column(Text, nullable=False, default="", server_default="")
     # A private zip with the images or recordings the cases name in "media".
     media_key = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="active")
     created_at = Column(DateTime, nullable=False, default=now)
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
+
+
+class DraftRun(Base):
+    """AIs writing first drafts of the texts of a paper's recordings or page
+    images (``service.drafts``). Like ``AiRun``, it keeps its row as the
+    record of what was spent, also when the paper is deleted."""
+    __tablename__ = "platform_draft_run"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled','budget_exhausted')", name="ck_platform_draft_run_status"),
+        CheckConstraint("source IN ('personal','platform')", name="ck_platform_draft_run_source"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    # Whose OpenRouter key pays. A personal key is pinned to its version.
+    source = Column(String(16), nullable=False)
+    key_version = Column(String, nullable=True)
+    # The name and price of each model by its id, as they were when the run started.
+    models = Column(JSON, nullable=False)
+    status = Column(String(20), nullable=False, default="queued", index=True)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    budget_usd = Column(Numeric(18, 8), nullable=False)
+    spent_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    # The most that calls with an unknown outcome can have cost.
+    unknown_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False, default=now)
+    updated_at = Column(DateTime, nullable=False, default=now)
+    completed_at = Column(DateTime, nullable=True)
+
+    @property
+    def cost_complete(self):
+        return not self.unknown_usd
+
+
+class Draft(Base):
+    """One AI's text of one recording or page image. Never a correct text."""
+    __tablename__ = "platform_draft"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "media", "writer", name="uq_platform_draft"),
+        CheckConstraint("status IN ('waiting','running','done','failed')", name="ck_platform_draft_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    # None for a text that was sent in as a file.
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft_run.id"), nullable=True, index=True)
+    media = Column(Text, nullable=False)
+    # The model's id, or "file:" and the name its texts were sent in under.
+    # Never shown next to a text: the name must not influence who corrects it.
+    writer = Column(String(200), nullable=False)
+    status = Column(String(16), nullable=False)
+    output = Column(Text, nullable=True)
+    # A word that the page puts into a sentence (``service.drafts.PROBLEMS``).
+    problem = Column(String(40), nullable=True)
+    most_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    cost_usd = Column(Numeric(18, 8), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class PaperText(Base):
+    """What a person made of one recording or page image: the text, and the
+    draft it began with. It becomes a correct text only when the owner puts
+    it into the paper (``service.corrections.publish``)."""
+    __tablename__ = "platform_paper_text"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "media", name="uq_platform_paper_text"),
+        CheckConstraint("status IN ('started','done','unclear')", name="ck_platform_paper_text_status"),
+        CheckConstraint("check_status IN ('agreed','differs','settled')", name="ck_platform_paper_text_check"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    media = Column(Text, nullable=False)
+    text = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False)
+    # The draft it began with and which AI wrote it (``Draft.writer``); both
+    # None for a text that was written without a draft.
+    writer = Column(String(200), nullable=True)
+    draft = Column(Text, nullable=True)
+    corrected_by = Column(String, ForeignKey("user.id"), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=now)
+    # Counts every change, so that an older open page cannot overwrite a newer one.
+    revision = Column(Integer, nullable=False, default=1)
+    # The version of the paper that has it; None while the paper does not.
+    paper_version = Column(Integer, nullable=True)
+    # The second person's text; None with a check_status means "cannot be understood".
+    check_status = Column(String(16), nullable=True)
+    check_text = Column(Text, nullable=True)
+    checked_by = Column(String, ForeignKey("user.id"), nullable=True)
+    checked_at = Column(DateTime, nullable=True)
+
+
+class PaperChecker(Base):
+    """A second person who may see the files and finished texts of a paper."""
+    __tablename__ = "platform_paper_checker"
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), primary_key=True)
+    user_id = Column(String, ForeignKey("user.id"), primary_key=True)
+    added_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
 
 
 class PaperVersion(Base):

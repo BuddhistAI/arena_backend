@@ -226,8 +226,8 @@ def members(db, evaluation):
     return [{"user_id": member.user_id, "username": user.username, "created_at": member.created_at} for member, user in rows]
 
 
-def add_member(db, evaluation, body, actor, now):
-    evaluation = catalogue.stored(db, evaluation)
+def find_user(db, body):
+    """The registered user that a ``MemberAdd`` names."""
     if body.user_id:
         user = db.get(User, body.user_id)
     else:
@@ -239,6 +239,12 @@ def add_member(db, evaluation, body, actor, now):
         user = matches[0] if matches else None
     if user is None:
         raise HTTPException(404, "No registered user matches that account. Ask them to sign in first.")
+    return user
+
+
+def add_member(db, evaluation, body, actor, now):
+    evaluation = catalogue.stored(db, evaluation)
+    user = find_user(db, body)
     if db.get(EvaluationMember, (evaluation.id, user.id)) is not None:
         raise HTTPException(409, "That user is already on the team.")
     db.add(EvaluationMember(evaluation_id=evaluation.id, user_id=user.id, added_by=actor.id, created_at=now))

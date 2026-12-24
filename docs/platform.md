@@ -96,6 +96,32 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   changes nothing, and neither the files nor the examples that the table does
   not name are touched. An unknown file is refused with its row, and a table
   that changes nothing answers 409.
+- Recordings longer than 60 seconds are refused by name when they are uploaded.
+- AIs write drafts of the texts (`service/drafts.py`; tables
+  `platform_draft_run` and `platform_draft`), for the owner only. A draft never
+  becomes a correct text, and no response says which AI wrote one.
+  `GET /platform/papers/{id}/drafts/options` lists the AIs with the highest cost
+  of each. `POST /platform/papers/{id}/drafts` starts chosen `model_ids` on
+  `files` (`practice` or `all`), or with `again` only the drafts that are
+  missing; it is refused when it could cost more than `max_usd`. `POST .../stop`
+  lets no further call start. `POST .../file` takes the texts of an AI that is
+  not on OpenRouter. `GET /platform/papers/{id}/drafts` gives the progress.
+  Administrators use the site's key, within the `PLATFORM_AI_*` limits that AI
+  runs share; others need an own OpenRouter key. The worker starts with the AI
+  voting worker's switches.
+- People correct the drafts (`service/corrections.py`; tables
+  `platform_paper_text` and `platform_paper_checker`). `GET .../texts` lists the
+  files with their state, `GET .../texts/item?file=` gives one text and
+  `GET .../texts/media?file=` its recording or image. `PUT .../texts` keeps one
+  text of the owner (`started`, `done` or `unclear`); it needs the `revision`
+  that was read and answers 409 to an older one. `POST .../checkers` lets a
+  second person check finished texts of others with `POST .../texts/check`; that
+  person gets the files and texts, but no drafts and nothing else of a private
+  paper. `POST .../texts/publish` puts the finished texts into the paper as its
+  next version; a text on which two people differ waits. Files that cannot be
+  understood (`unclear_count`) count for nothing and never go into a test.
+  `GET .../texts/results` is the early ranking, the only place with the names of
+  the AIs. `writing_rules` is a field of the paper, for its owner and checkers.
 - The owner sees every version in `versions` and reads the questions of one with
   `GET /platform/papers/{id}/versions/{version}`. Zip files of older versions
   are not kept. Deleting a paper deletes its versions.

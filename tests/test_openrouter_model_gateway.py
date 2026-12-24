@@ -364,3 +364,68 @@ def test_a_call_that_times_out_closes_the_connection():
         complete(gateway(FakeOpenRouter(response), completion_timeout=0.05))
 
     assert response.connection_closed.wait(1)
+
+
+class SpeechOpenRouter:
+    """Answers the calls about recordings, one answer after the other."""
+
+    def __init__(self, *answers, prices=None):
+        self.answers, self.prices, self.posts, self.gets = list(answers), prices or {}, [], []
+
+    def post(self, url, headers=None, json=None, timeout=None, stream=False):
+        self.posts.append((url, dict(json)))
+        return FakeResponse(*self.answers.pop(0))
+
+    def get(self, url, headers=None, timeout=None):
+        self.gets.append(url)
+        if url.endswith("/audio/transcriptions/models"):
+            return FakeResponse(200, {"data": [{"id": name, "name": name.upper()} for name in self.prices]})
+        name = url.split("/models/")[1].removesuffix("/endpoints")
+        endpoints = [{"pricing": {"prompt": p, "completion": c}} for p, c in self.prices[name]]
+        return FakeResponse(200, {"data": {"endpoints": endpoints}})
+
+
+def test_a_recording_is_written_out_and_its_cost_comes_back():
+    router = SpeechOpenRouter((200, {"text": " bkra shis ", "usage": {"seconds": 9, "cost": 0.0005}}))
+    answer = gateway(router).transcribe("openai/whisper-1", b"sound", "mp3", "bo")
+    assert (answer.output, answer.usage.cost_usd) == ("bkra shis", Decimal("0.0005"))
+    url, body = router.posts[0]
+    assert url.endswith("/audio/transcriptions")
+    assert body == {"model": "openai/whisper-1", "input_audio": {"data": "c291bmQ=", "format": "mp3"}, "language": "bo"}
+
+
+def test_a_model_that_refuses_the_language_is_asked_once_without_it():
+    router = SpeechOpenRouter((400, {"error": {"message": "language"}}), (200, {"text": "x", "usage": {"cost": 0}}))
+    assert gateway(router).transcribe("a/b", b"s", "wav", "bo").output == "x"
+    assert ["language" in body for _, body in router.posts] == [True, False]
+    router = SpeechOpenRouter((400, {}), (400, {"error": {"message": "bad sound"}}))
+    with pytest.raises(ModelGatewayError, match="bad sound"):
+        gateway(router).transcribe("a/b", b"s", "wav", "bo")
+    router = SpeechOpenRouter((502, {}))
+    with pytest.raises(ModelGatewayError):
+        gateway(router).transcribe("a/b", b"s", "wav", "bo")
+    assert len(router.posts) == 1
+
+
+def test_speech_models_have_their_highest_price_and_unclear_ones_are_left_out():
+    router = SpeechOpenRouter(prices={
+        "a/seconds": [("0.00001", "0"), ("0.00003", "0")], "a/tokens": [("0.000002", "0.000012")],
+        "a/hour": [("0.36", "0")], "a/free": [("0", "0")], "a/none": []})
+    asked = gateway(router)
+    asked.base_url = "https://speech.test/v1"  # its own place in the hour-long memory
+    found = {model.id: model for model in asked.list_speech_models()}
+    assert set(found) == {"a/seconds", "a/tokens"}
+    assert found["a/seconds"].second_price == Decimal("0.00003")
+    assert (found["a/tokens"].prompt_price, found["a/tokens"].second_price) == (Decimal("0.000002"), 0)
+    asked.list_speech_models()
+    assert len(router.gets) == 6
+
+
+def test_an_image_goes_with_the_instruction_in_one_message():
+    router = FakeOpenRouter()
+    settings = replace(GENERATION_SETTINGS, max_prompt_price=Decimal("0.000001"), max_completion_price=Decimal("0.000002"))
+    assert gateway(router).read_image("a/b", "Write it out", b"png", "image/png", settings).output == "Greetings."
+    [body] = [post["json"] for post in router.posts]
+    assert body["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "Write it out"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5n"}}]}]
+    assert body["provider"]["allow_fallbacks"] is False
