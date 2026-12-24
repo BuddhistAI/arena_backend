@@ -128,6 +128,18 @@ def download_challenge_dataset(
     return RedirectResponse(_dataset_url(db, user, storage, challenge_id))
 
 
+@router.get("/{challenge_id}/download/dataset/link")
+def challenge_dataset_link(
+    db: db_dependency,
+    user: Optional[User] = Depends(get_optional_user),
+    storage: ObjectStorage = Depends(get_object_storage),
+    challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
+) -> dict:
+    """The same storage URL as ``{"url"}``. A page asks for it with the
+    person's sign-in, which a plain link to the redirect cannot carry."""
+    return {"url": _dataset_url(db, user, storage, challenge_id)}
+
+
 def _dataset_url(db: Session, user: Optional[User], storage: ObjectStorage, challenge_id: UUID) -> str:
     challenge = _live_challenge_or_404(db, challenge_id)
     platform_access.guard_benchmark(db, challenge_id, user, materials=True)
