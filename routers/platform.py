@@ -24,14 +24,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, GradesSave, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, GradesSave, KeyConfirm, KeyStart, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import corrections, drafts, grades, media_files, papers, studio_translation
+from service import answer_key, corrections, drafts, grades, media_files, tasks, papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -471,6 +471,61 @@ def remove_grader(paper_id: uuid.UUID, user_id: str, db: DB, user: Actor):
     paper = _graded(db, paper_id, user)
     corrections.remove_checker(db, paper, user_id)
     return grades.read(db, paper, user, grades.OWNER)
+
+
+@router.get("/papers/{paper_id}/key")
+def read_key(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The questions with the state of their correct answers. An expert gets
+    only those whose answers they have graded."""
+    paper, role = grades.lookup(db, paper_id, user)
+    return answer_key.read(db, paper, user, role)
+
+
+@router.get("/papers/{paper_id}/key/options")
+def key_options(paper_id: uuid.UUID, db: DB, user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+    return answer_key.options(db, _graded(db, paper_id, user, lock=False), user, gateway)
+
+
+@router.post("/papers/{paper_id}/key", status_code=202)
+def make_key(paper_id: uuid.UUID, body: KeyStart, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    """Propose correct answers. With an AI it spends at most ``max_usd``."""
+    paper = _graded(db, paper_id, user)
+    answer_key.start(db, paper, body, user, clock(), gateway)
+    return answer_key.read(db, paper, user, grades.OWNER)
+
+
+@router.post("/papers/{paper_id}/key/stop")
+def stop_key(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    paper = _graded(db, paper_id, user, lock=False)
+    tasks.stop(db, paper, answer_key.PURPOSE, clock())
+    return answer_key.read(db, paper, user, grades.OWNER)
+
+
+@router.get("/papers/{paper_id}/key/item")
+def read_key_item(paper_id: uuid.UUID, db: DB, user: Actor, question: str = Query(..., max_length=1000)):
+    paper, role = grades.lookup(db, paper_id, user)
+    return answer_key.item(db, paper, user, role, question)
+
+
+@router.put("/papers/{paper_id}/key")
+def confirm_key_answer(paper_id: uuid.UUID, body: KeyConfirm, db: DB, user: Actor, clock: Now):
+    """A person says that an answer is correct."""
+    paper, role = grades.lookup(db, paper_id, user, lock=True)
+    answer_key.confirm(db, paper, body, user, role, clock())
+    return answer_key.item(db, paper, user, role, body.question)
+
+
+@router.post("/papers/{paper_id}/key/publish")
+def publish_key(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    """The confirmed answers become the paper's answer key, as its next version."""
+    paper = _graded(db, paper_id, user)
+    answer_key.publish(db, paper, clock())
+    return papers.read(db, paper, user, detail=True)
+
+
+@router.delete("/papers/{paper_id}/key/{answer_id}", status_code=204)
+def remove_key_answer(paper_id: uuid.UUID, answer_id: uuid.UUID, db: DB, user: Actor):
+    answer_key.remove(db, _graded(db, paper_id, user), answer_id)
 
 
 def _graded(db, paper_id, user, *, lock=True):

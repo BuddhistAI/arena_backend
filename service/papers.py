@@ -207,6 +207,25 @@ def _answered(case):
     return case.get("reference") not in (None, "")
 
 
+KEY_DETAILS = ("accepted", "guide")
+"""What a confirmed answer adds to its case: every accepted answer with its
+tradition, and the grading guide. Private like the correct answer."""
+
+
+def with_guide(case):
+    """The case for a test. Whoever may read its correct answer there also
+    needs the other accepted answers and the guide, so they become one text.
+    A program compares with one answer, so its tests do not use this."""
+    accepted, guide = case.get("accepted") or [], case.get("guide") or {}
+    if len(accepted) < 2 and not any(guide.values()):
+        return case
+    parts = [f"Correct answer{' (' + entry['tradition'] + ')' if entry['tradition'] else ''}: {entry['text']}" for entry in accepted]
+    for name, title in (("must", "A correct answer must say"), ("wrong", "Mistakes that make it wrong"), ("sources", "Sources")):
+        if guide.get(name):
+            parts.append(title + ":\n" + "\n".join(f"- {point}" for point in guide[name]))
+    return {**case, "reference": "\n\n".join(parts)[:32000]}
+
+
 def has_key(cases):
     """Whether every example that counts has its correct answer."""
     counted = test_cases(cases)
@@ -355,7 +374,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
-    from service import corrections, drafts, grades
+    from service import answer_key, corrections, drafts, grades
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -363,6 +382,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
+    answer_key.clear(db, paper)
     grades.clear(db, paper)
     drafts.clear(db, paper)
     corrections.clear(db, paper)
@@ -411,6 +431,13 @@ def set_texts(db, paper, cases, now, note):
     _next_version(db, paper, cases, now)
     paper.facts = facts(paper)
     _check_texts(paper)
+    _keep_version(db, paper, note, now)
+
+
+def set_answers(db, paper, cases, now, note):
+    """The same questions with confirmed correct answers, as the next version."""
+    _next_version(db, paper, cases, now)
+    paper.facts = facts(paper)
     _keep_version(db, paper, note, now)
 
 
@@ -478,7 +505,8 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
-    from service import corrections, drafts, grades
+    from service import answer_key, corrections, drafts, grades
+    answer_key.clear(db, paper)
     grades.clear(db, paper)
     drafts.clear(db, paper)
     corrections.clear(db, paper, checkers=True)
@@ -589,7 +617,7 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
         raise HTTPException(422, "Only the paper's owner can show the correct answers to the AI judge, and every question needs one.")
     owner = manages(paper, user)
     hidden = ("seconds",) if owner else ("seconds", "reference", "metadata")
-    cases = [{key: value for key, value in case.items() if key not in hidden}
+    cases = [{key: value for key, value in (with_guide(case) if owner and not chosen else case).items() if key not in (*hidden, *KEY_DETAILS)}
              for case in test_cases(paper.cases)]
     body = body.model_copy(update=dict(task=paper.task, input_language=paper.input_language,
                                        output_language=paper.output_language))
