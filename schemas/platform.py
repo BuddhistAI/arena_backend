@@ -314,6 +314,36 @@ class KeyConfirm(Fields):
     guide: AnswerGuide = Field(default_factory=AnswerGuide)
 
 
+class ChoicesStart(Fields):
+    """Make multiple choice, check whether the choices give the answer away,
+    or write those again that do. The site chooses the AIs for the check."""
+    request_id: uuid.UUID
+    purpose: Literal["choices", "giveaway", "rewrite"]
+    model_id: Optional[str] = Field(None, max_length=200)
+    max_usd: Decimal = Field(ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def names_an_ai(self):
+        if self.purpose != "giveaway" and not self.model_id:
+            raise ValueError("Choose an AI.")
+        return self
+
+
+class ChoiceText(Fields):
+    id: str = Field(max_length=64)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class ChoicesConfirm(Fields):
+    """A person says that the question and its choices are right. A wrong
+    choice that is left out is removed."""
+    id: uuid.UUID
+    revision: int = Field(ge=1)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    point: GuidePoint
+    choices: list[ChoiceText] = Field(min_length=1, max_length=8)
+
+
 class DraftsStart(Fields):
     """AIs for the drafts of a paper's texts: chosen ones, or ``again`` for
     the drafts that are still missing."""

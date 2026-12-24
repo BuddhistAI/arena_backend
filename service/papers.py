@@ -207,9 +207,10 @@ def _answered(case):
     return case.get("reference") not in (None, "")
 
 
-KEY_DETAILS = ("accepted", "guide")
+KEY_DETAILS = ("accepted", "guide", "made_from")
 """What a confirmed answer adds to its case: every accepted answer with its
-tradition, and the grading guide. Private like the correct answer."""
+tradition, the grading guide, and for multiple choice the AI behind each
+choice. Private like the correct answer."""
 
 
 def with_guide(case):
@@ -357,10 +358,14 @@ def check_texts(paper, cases):
         raise _refusal("Some correct texts cannot be used.", exc) from None
 
 
-def create(db, body, content, filename, media, user, now, storage_factory, max_media_bytes):
+def check_number(db, user):
     owned = db.query(func.count(Paper.id)).filter(Paper.owner_id == user.id, Paper.status == "active").scalar()
     if owned >= MAX_PAPERS:
         raise HTTPException(422, f"You have {MAX_PAPERS} papers. Delete one before you add another.")
+
+
+def create(db, body, content, filename, media, user, now, storage_factory, max_media_bytes):
+    check_number(db, user)
     task = _task(body)
     values = body.model_dump(exclude={"task"})
     paper = Paper(**values, task=task, owner_id=user.id, version=1, status="active", created_at=now, updated_at=now,
@@ -374,7 +379,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
-    from service import answer_key, corrections, drafts, grades
+    from service import answer_key, choices, corrections, drafts, grades
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -382,6 +387,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
+    choices.clear(db, paper)
     answer_key.clear(db, paper)
     grades.clear(db, paper)
     drafts.clear(db, paper)
@@ -505,7 +511,8 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
-    from service import answer_key, corrections, drafts, grades
+    from service import answer_key, choices, corrections, drafts, grades
+    choices.clear(db, paper)
     answer_key.clear(db, paper)
     grades.clear(db, paper)
     drafts.clear(db, paper)
@@ -546,6 +553,7 @@ def read(db, paper, user, *, detail=False):
     if detail:
         if owner:
             result["writing_rules"] = paper.writing_rules
+            result["made_from"] = str(paper.made_from) if paper.made_from else None
         result["questions"] = _questions(paper.cases, owner)
         # Questions that were taken out of a shared paper stay with its owner.
         result["versions"] = versions(db, paper) if owner else []

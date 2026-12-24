@@ -26,7 +26,7 @@ import models
 from models.submission import SubmissionStatus
 from ports.clock import Clock, utc_now
 from ports.object_storage import ObjectNotFound, ObjectStorage
-from service import scorer_catalogue
+from service import question_groups, scorer_catalogue
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -179,7 +179,7 @@ class SubmissionWorker:
 
         challenge = db.get(models.Challenge, submission.challenge_id)
         try:
-            result = self._score(challenge, submission)
+            result = question_groups.apply(db, challenge, self._score(challenge, submission))
         except scorer_catalogue.ScorerError as exc:
             logger.info("Worker %s: Scorer error on %s: %s", self.worker_id, submission_id, exc)
             self._fail(db, submission_id, f"The Scorer {challenge.scorer_name!r} failed: {exc}")

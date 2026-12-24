@@ -383,7 +383,8 @@ class DraftWorker:
             kind, stored, prices = paper.kind, paper.media_key, run.models
             language = (paper.input_language, paper.output_language) if answers else paper.input_language
             if tasks:
-                kind = TASKS
+                from service.tasks import settings
+                kind, language = TASKS, settings(run.purpose)
                 rows = db.query(PaperTask).filter_by(run_id=identifier, status="waiting").order_by(PaperTask.subject, PaperTask.id).all()
                 questions = {row.id: (row.prompt, row.system) for row in rows}
                 waiting = [(row.id, row.id, row.writer, row.most_usd) for row in rows]
@@ -443,7 +444,7 @@ class DraftWorker:
             if kind == "recordings":
                 answer = client.transcribe(writer, content, form, language.split("-")[0] if language else None)
             elif kind == TASKS:
-                answer = client.complete(writer, form, content, priced(TASK_SETTINGS, prices))
+                answer = client.complete(writer, form, content, priced(language, prices))
             elif kind in papers.ANSWER_KINDS:
                 answer = client.complete(writer, _answer_instruction(kind, *language), content, priced(TEXT_SETTINGS, prices))
             else:

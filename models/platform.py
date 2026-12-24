@@ -52,6 +52,8 @@ class Paper(Base):
     facts = Column(JSON, nullable=False, default=dict)
     # How the correct texts are written: numbers, abbreviations and so on.
     writing_rules = Column(Text, nullable=False, default="", server_default="")
+    # The paper with the open questions, for one of multiple choice made from it.
+    made_from = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=True, index=True)
     # A private zip with the images or recordings the cases name in "media".
     media_key = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="active")
@@ -161,6 +163,31 @@ class KeyAnswer(Base):
     # {"before", "after", "note"}, the note being the expert's that caused it.
     draft_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft.id"), nullable=True)
     changes = Column(JSON, nullable=False, default=list)
+    status = Column(String(16), nullable=False)
+    confirmed_by = Column(String, ForeignKey("user.id"), nullable=True)
+    confirmed_at = Column(DateTime, nullable=True)
+    revision = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
+class ChoiceQuestion(Base):
+    """A multiple-choice question about one point of an open question,
+    proposed by an AI or confirmed by a person (``service.choices``)."""
+    __tablename__ = "platform_choice_question"
+    __table_args__ = (
+        CheckConstraint("status IN ('proposed','confirmed')", name="ck_platform_choice_question_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    # The id of the open question in the paper.
+    question = Column(Text, nullable=False)
+    point = Column(Text, nullable=False)
+    text = Column(Text, nullable=False)
+    # {"id", "text", "correct", "draft", "said"}: "draft" is the wrong answer
+    # that a wrong choice comes from, "said" its exact words there.
+    choices = Column(JSON, nullable=False)
+    # {"asked", "right"}: how often AIs found the right choice without the question.
+    giveaway = Column(JSON(none_as_null=True), nullable=True)
     status = Column(String(16), nullable=False)
     confirmed_by = Column(String, ForeignKey("user.id"), nullable=True)
     confirmed_at = Column(DateTime, nullable=True)

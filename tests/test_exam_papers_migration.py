@@ -40,7 +40,7 @@ def test_downgrade_removes_papers_and_upgrade_restores_them(before_the_migration
     command.upgrade(alembic_cfg, REVISION)
     assert COLUMNS <= _columns()
     # Columns that later migrations add are not there yet.
-    assert _columns("platform_paper") == {column.name for column in Paper.__table__.columns} - {"writing_rules"}
+    assert _columns("platform_paper") == {column.name for column in Paper.__table__.columns} - {"writing_rules", "made_from"}
     # Running it again over what create_all already made changes nothing.
     command.stamp(alembic_cfg, BEFORE)
     command.upgrade(alembic_cfg, REVISION)
