@@ -20,9 +20,13 @@ stay here.
 OpenRouter's HTTP API; nothing in the test suite calls OpenRouter itself.
 """
 
+import base64
+import logging
 import os
 import threading
+import time
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar
@@ -38,7 +42,10 @@ from ports.model_gateway import (
     GenerationSettings,
     ModelGatewayError,
     ModelGatewayNoVisibleAnswer,
+    ModelGatewayCancelled,
     ModelGatewayNotConfigured,
+    ModelGatewayTimeout,
+    SpeechModel,
     Tool,
     ToolCall,
     Turn,
@@ -69,6 +76,20 @@ WEB_SEARCH_TOOL: Dict[str, Any] = {
 is on. OpenRouter runs the searches; the model decides whether to search."""
 
 Answer = TypeVar("Answer", Completion, Turn)
+
+logger = logging.getLogger(__name__)
+
+SPEECH_MODELS_SECONDS = 3600
+_speech_models: Dict[str, Tuple[float, List[SpeechModel]]] = {}
+"""The speech models by base URL and when they were read: their prices take
+one request each, so they are kept for an hour."""
+_speech_lock = threading.Lock()
+
+HIGHEST_SECOND_PRICE = Decimal("0.005")
+"""OpenRouter's price of a speech model has no unit. A model with no price for
+its output is priced by the second (whisper-1: 0.0001, which is OpenAI's
+$0.006 a minute), but a few give the price of an hour in the same field. Those
+are far above this ($18 an hour) and are left out, not guessed."""
 
 
 class OpenRouterModelGateway:
@@ -146,6 +167,101 @@ class OpenRouterModelGateway:
         the deadline or on ``cancel`` while the request is in flight, closing
         its connection, which is how OpenRouter learns to stop generating."""
         payload = _chat_completion_request(model_id, system, user, settings)
+        return self._post(model_id, payload, cancel, _completion)
+
+    def list_speech_models(self) -> List[SpeechModel]:
+        """The models of ``/audio/transcriptions/models`` with their highest
+        price, since a call cannot choose the cheapest provider."""
+        with _speech_lock:
+            kept = _speech_models.get(self.base_url)
+            if kept and time.monotonic() - kept[0] < SPEECH_MODELS_SECONDS:
+                return list(kept[1])
+            body = self._get("/audio/transcriptions/models", LIST_MODELS_TIMEOUT_SECONDS)
+            entries = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(entries, list):
+                raise ModelGatewayError("OpenRouter's list of speech models has no data array")
+            entries = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
+            with ThreadPoolExecutor(8) as pool:
+                models = [model for model in pool.map(self._speech_model, entries) if model]
+            if not models:
+                raise ModelGatewayError("OpenRouter gave no speech model with a price")
+            _speech_models[self.base_url] = (time.monotonic(), models)
+            return list(models)
+
+    def _speech_model(self, entry: Mapping[str, Any]) -> Optional[SpeechModel]:
+        try:
+            found = self._get(f"/models/{entry['id']}/endpoints", LIST_MODELS_TIMEOUT_SECONDS)["data"]["endpoints"]
+            prices = [tuple(Decimal(str(endpoint["pricing"][name])) for name in ("prompt", "completion"))
+                      for endpoint in found]
+            prompt, completion = (max(values) for values in zip(*prices))
+        except (ModelGatewayError, InvalidOperation, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Speech model %s is left out: its price could not be read (%s)", entry["id"], type(exc).__name__)
+            return None
+        if not prompt.is_finite() or not completion.is_finite() or prompt <= 0 or completion < 0:
+            return None
+        name = str(entry.get("name") or entry["id"])
+        if completion:
+            return SpeechModel(entry["id"], name, prompt_price=prompt, completion_price=completion)
+        return SpeechModel(entry["id"], name, second_price=prompt) if prompt <= HIGHEST_SECOND_PRICE else None
+
+    def transcribe(
+        self, model_id: str, audio: bytes, audio_format: str, language: Optional[str] = None,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        """See ``ModelGateway.transcribe``. A model may refuse a language it
+        was not made for: it is then asked once more to find it itself. A
+        refused request (400) was not run, so nothing is paid twice."""
+        path = "/audio/transcriptions"
+        payload: Dict[str, Any] = {
+            "model": model_id,
+            "input_audio": {"data": base64.b64encode(audio).decode(), "format": audio_format},
+        }
+        if language:
+            payload["language"] = language
+
+        def call(request: InFlightRequest) -> Completion:
+            response = self._send(path, payload, request)
+            if response.status_code == 400 and payload.pop("language", None):
+                response = self._send(path, payload, request)
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if response.status_code != 200:
+                why = error_message(body) if isinstance(body, dict) else None
+                raise ModelGatewayError(f"OpenRouter answered {response.status_code}" + (f": {why}" if why else ""))
+            if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+                raise ModelGatewayError(f"OpenRouter answered POST {path} with invalid JSON")
+            usage = body.get("usage") or {}
+            completion = Completion(output=body["text"].strip(), usage=Usage(
+                prompt_tokens=token_count(usage.get("input_tokens")), completion_tokens=token_count(usage.get("output_tokens")),
+                cost_usd=_billed_cost(usage), served_model=model_id, provider=""))
+            if not completion.output:
+                raise ModelGatewayNoVisibleAnswer(completion)
+            return completion
+
+        return call_with_deadline(OPENROUTER, model_id, self.completion_timeout, cancel, call)
+
+    def _send(self, path: str, payload: Dict[str, Any], request: InFlightRequest) -> requests.Response:
+        try:
+            response = self.session.post(f"{self.base_url}{path}", headers=self._headers(), json=payload,
+                                         timeout=self.completion_timeout, stream=True)
+        except requests.Timeout:
+            raise ModelGatewayTimeout(f"OpenRouter did not answer within {self.completion_timeout:g} seconds") from None
+        except requests.RequestException as exc:
+            raise ModelGatewayError(f"OpenRouter could not be reached ({type(exc).__name__})") from None
+        if not request.started(response):
+            raise ModelGatewayCancelled("cancelled while waiting for the model")
+        return response
+
+    def read_image(
+        self, model_id: str, prompt: str, image: bytes, content_type: str, settings: GenerationSettings,
+        cancel: Optional[threading.Event] = None,
+    ) -> Completion:
+        payload = _chat_completion_request(model_id, "", "", settings)
+        url = f"data:{content_type};base64,{base64.b64encode(image).decode()}"
+        payload["messages"] = [{"role": "user", "content": [
+            {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]
         return self._post(model_id, payload, cancel, _completion)
 
     def complete_turn(

@@ -34,6 +34,7 @@ from ports.model_gateway import (
     ModelGateway,
     ModelGatewayError,
     ModelGatewayNotConfigured,
+    SpeechModel,
     Tool,
     Turn,
 )
@@ -102,6 +103,14 @@ class KeylessProvider:
         cancel: Optional[threading.Event] = None,
     ) -> Turn:
         raise ModelGatewayError(f"{self.name} cannot be called for {model_id}: {self.key_variable} is not set")
+
+    def list_speech_models(self) -> List[SpeechModel]:
+        return []
+
+    def transcribe(self, model_id: str, *args: Any, **options: Any) -> Completion:
+        raise ModelGatewayError(f"{self.name} cannot be called for {model_id}: {self.key_variable} is not set")
+
+    read_image = transcribe
 
 
 class RoutingModelGateway:
@@ -207,6 +216,16 @@ class RoutingModelGateway:
         return self._provider_of(model_id).complete_turn(
             model_id, messages, settings, tools, may_call_tools, cancel
         )
+
+    def list_speech_models(self) -> List[SpeechModel]:
+        """Recordings and images go to OpenRouter only."""
+        return self.openrouter.list_speech_models()
+
+    def transcribe(self, model_id: str, *args: Any, **options: Any) -> Completion:
+        return self.openrouter.transcribe(model_id, *args, **options)
+
+    def read_image(self, model_id: str, *args: Any, **options: Any) -> Completion:
+        return self.openrouter.read_image(model_id, *args, **options)
 
     def _provider_of(self, model_id: str) -> Union[ModelGateway, StreamedChatModelGateway, KeylessProvider]:
         return next((provider for provider in self.providers if provider.offers(model_id)), self.openrouter)
