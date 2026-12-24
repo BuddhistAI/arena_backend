@@ -11,7 +11,8 @@ from a shared paper is saved without them.
 A paper of page images or recordings may be saved before its correct texts
 exist (design: arena_frontend docs/designs/2026-12-24-papers-without-correct-text.md).
 No test can start with it until every test example has its text. An example
-marked ``"set": "practice"`` never goes into a test.
+marked ``"set": "practice"`` never goes into a test, and neither does one
+marked ``"unclear": true``: a person could not understand it.
 """
 import copy
 import csv
@@ -148,8 +149,9 @@ def _with_set(case, chosen):
 
 
 def test_cases(cases):
-    """The examples that count: all but those for practice."""
-    return [case for case in cases if case.get("set") != PRACTICE]
+    """The examples that count: all but those for practice and those that
+    cannot be understood."""
+    return [case for case in cases if case.get("set") != PRACTICE and not case.get("unclear")]
 
 
 def parse(kind, task, content, filename):
@@ -208,7 +210,8 @@ def facts(paper):
     """What lists and the grading rules need to know about the cases."""
     counted = test_cases(paper.cases)
     return {"count": len(paper.cases), "has_key": has_key(paper.cases),
-            "answered": sum(_answered(case) for case in counted), "practice": len(paper.cases) - len(counted),
+            "answered": sum(_answered(case) for case in counted), "unclear": sum(bool(case.get("unclear")) for case in paper.cases),
+            "practice": sum(case.get("set") == PRACTICE and not case.get("unclear") for case in paper.cases),
             "text_key": all(isinstance(case.get("reference"), str) for case in paper.cases),
             "short": all(len(case["input"]) <= 2000 for case in paper.cases), "program": _program(paper)}
 
@@ -218,7 +221,7 @@ def _counts(known):
     for practice. Papers saved before had no practice, and those with files
     had every text."""
     return {"answered_count": known.get("answered", known.get("count", 0) if known.get("has_key") else 0),
-            "practice_count": known.get("practice", 0)}
+            "practice_count": known.get("practice", 0), "unclear_count": known.get("unclear", 0)}
 
 
 def program(paper):
@@ -314,9 +317,12 @@ def _refusal(message, exc):
 def _check_texts(paper):
     """The correct texts that exist, for practice too, must be ones the
     program can use. Those still missing are left out: it would refuse them."""
-    cases = [{key: value for key, value in case.items() if key not in ("media", "seconds")} for case in paper.cases if _answered(case)]
-    if not cases:
-        return
+    cases = [{key: value for key, value in case.items() if key not in ("media", "seconds", "unclear")} for case in paper.cases if _answered(case)]
+    if cases:
+        check_texts(paper, cases)
+
+
+def check_texts(paper, cases):
     inputs, references = evaluations._case_files(cases)
     try:
         validate_challenge_data(inputs=inputs, ground_truth=references, scorer_name=PROGRAM_ONLY[paper.kind],
@@ -342,7 +348,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
-    from service import drafts
+    from service import corrections, drafts
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -351,6 +357,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
     drafts.clear(db, paper)
+    corrections.clear(db, paper)
     _store(db, paper, media, storage_factory)
     if old_key:
         _remove_file(storage_factory, old_key)
@@ -379,16 +386,24 @@ def add_answers(db, paper, content, filename, now, note=""):
     for case in paper.cases:
         answer, chosen = changes.get(case["media"], (None, None))
         if answer is not None:
-            case = {**case, "reference": answer}
+            case = {key: value for key, value in case.items() if key != "unclear"} | {"reference": answer}
         cases.append(_with_set(case, chosen) if chosen else case)
     if cases == paper.cases:
         raise HTTPException(409, "The table changes nothing: the paper has these texts now.")
+    from service import corrections
+    before = {case["media"]: case.get("reference") for case in paper.cases}
+    corrections.replaced(db, paper, [case["media"] for case in cases if case.get("reference") != before[case["media"]]])
+    set_texts(db, paper, cases, now, note)
+    db.commit()
+    return paper
+
+
+def set_texts(db, paper, cases, now, note):
+    """The same files with other texts, as the next version."""
     _next_version(db, paper, cases, now)
     paper.facts = facts(paper)
     _check_texts(paper)
     _keep_version(db, paper, note, now)
-    db.commit()
-    return paper
 
 
 def _next_version(db, paper, cases, now):
@@ -439,7 +454,7 @@ def _store(db, paper, media, storage_factory):
 
 def patch(db, paper, body, now):
     changes = body.model_dump(exclude_unset=True)
-    if any(changes.get(name, "") is None for name in ("name", "description", "access", "rights_confirmed")):
+    if any(changes.get(name, "") is None for name in ("name", "description", "access", "rights_confirmed", "writing_rules")):
         raise HTTPException(422, "Required fields cannot be null.")
     for name, value in changes.items():
         setattr(paper, name, value)
@@ -455,8 +470,9 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
-    from service import drafts
+    from service import corrections, drafts
     drafts.clear(db, paper)
+    corrections.clear(db, paper, checkers=True)
     db.query(PaperVersion).filter_by(paper_id=paper.id).delete(synchronize_session=False)
     paper.status, paper.access, paper.cases, paper.facts, paper.media_key, paper.updated_at = "deleted", "private", [], {}, None, now
     db.commit()
@@ -476,7 +492,8 @@ def _remove_file(storage_factory, key):
 
 def _questions(cases, with_answers):
     return [{"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if with_answers else {}),
-             **({"file": case["media"], "set": case.get("set", TEST)} if case.get("media") else {})}
+             **({"file": case["media"], "set": case.get("set", TEST)} if case.get("media") else {}),
+             **({"unclear": True} if case.get("unclear") else {})}
             for case in cases]
 
 
@@ -490,6 +507,8 @@ def read(db, paper, user, *, detail=False):
                   **_counts(paper.facts), owned=user is not None and paper.owner_id == user.id, can_manage=owner,
                   publisher=maker.username if maker else None, grading=grading(paper, user))
     if detail:
+        if owner:
+            result["writing_rules"] = paper.writing_rules
         result["questions"] = _questions(paper.cases, owner)
         # Questions that were taken out of a shared paper stay with its owner.
         result["versions"] = versions(db, paper) if owner else []

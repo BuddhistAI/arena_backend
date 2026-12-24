@@ -239,7 +239,26 @@ class PaperPatch(Fields):
     access: Optional[Literal["private", "public"]] = None
     maker: Optional[PaperLabel] = None
     license: Optional[PaperLabel] = None
+    writing_rules: Optional[str] = Field(None, max_length=5000)
     rights_confirmed: Optional[bool] = None
+
+
+class TextSave(Fields):
+    """One text of the correction page, also while it is being written."""
+    file: str = Field(min_length=1, max_length=1000)
+    text: str = Field("", max_length=20000)
+    status: Literal["started", "done", "unclear"]
+    # The letter of the draft it began with; None without a draft.
+    draft: Optional[str] = Field(None, max_length=8)
+    # The one the page has read; 0 for a file nobody has begun.
+    revision: int = Field(ge=0)
+
+
+class TextCheck(Fields):
+    file: str = Field(min_length=1, max_length=1000)
+    text: str = Field("", max_length=20000)
+    status: Literal["done", "unclear"]
+    revision: int = Field(ge=1)
 
 
 class DraftsStart(Fields):
