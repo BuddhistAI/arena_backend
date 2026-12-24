@@ -475,6 +475,7 @@ def test_script_benchmark_reuses_scorer_and_keeps_files_and_sync_private(client,
     assert client.get(f"/challenges/{evaluation['benchmark_id']}/download/dataset", headers=user_headers, follow_redirects=False).status_code == 307
     # The page tells by this that nothing is ever published on GitHub.
     assert client.get(f"/challenges/{evaluation['benchmark_id']}", headers=user_headers).json()["evaluation_id"] == evaluation["id"]
+    assert [row["evaluation_id"] for row in client.get("/challenges/list", headers=user_headers).json()] == [evaluation["id"]]
 
 
 def test_script_draft_keeps_its_scorer_until_the_benchmark_locks_it(client, user_headers, category, storage):
