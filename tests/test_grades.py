@@ -206,6 +206,12 @@ def test_answers_from_elsewhere_are_not_replaced_once_graded(client, admin_heade
          files={"drafts_file": ("a.csv", table([["id", "answer"], ["none", "text"]]))})
 
 
+def test_a_table_of_answers_may_name_the_questions_by_their_words(client, admin_headers, ais):
+    seen = call(client, admin_headers, paper(client, admin_headers), "/drafts/file", method="POST", data={"name": "Ours"},
+                files={"drafts_file": ("a.csv", table([["question", "answer"], ["What are the two truths? ", "Two."]]))})
+    assert (seen["ready"], seen["files"][0]["question"]) == (1, "What are the two truths?")
+
+
 def test_new_questions_and_deleting_remove_the_grades(client, admin_headers, answered, db):
     question = questions(client, admin_headers, answered)[0]["id"]
     grade(client, admin_headers, answered, question, [one(item(client, admin_headers, answered, question)["answers"][0])])

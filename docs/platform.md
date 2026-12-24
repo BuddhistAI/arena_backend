@@ -124,8 +124,8 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   the AIs. `writing_rules` is a field of the paper, for its owner and checkers.
 - For questions and translations the same endpoints let AIs answer
   (`papers.ANSWER_KINDS`): every AI answers every question once, `file` is the
-  id of the question, and `POST .../drafts/file` takes the columns `id` and
-  `answer`. Experts grade the answers (`service/grades.py`; table
+  id of the question, and `POST .../drafts/file` takes the columns
+  `question` (its words or its id) and `answer`. Experts grade the answers (`service/grades.py`; table
   `platform_answer_grade`). `POST /platform/papers/{id}/graders` invites one,
   who can then read `GET .../grades` and `GET .../grades/item?question=` and
   save with `PUT .../grades`: for each answer a `score` (0 to 100), a `verdict`

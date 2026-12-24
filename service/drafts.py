@@ -242,22 +242,24 @@ def _latest(db, paper_id, lock=False):
 
 def add_file(db, paper, name, content, filename, now):
     """Texts by an AI that is not on OpenRouter, as a table with ``file`` and
-    ``text``, or ``id`` and ``answer`` for a paper without files. The same
-    name again replaces its texts."""
+    ``text``, or ``question`` (or its ``id``) and ``answer`` for a paper
+    without files. The same name again replaces its texts."""
     _check_kind(paper)
-    known = {key(case) for case in paper.cases}
     files = paper.kind in papers.MEDIA_KINDS
-    column, thing = ("file", "file") if files else ("id", "question")
+    column = "file" if files else "question"
+    known = {} if files else {case["input"].strip(): case["id"] for case in paper.cases}
+    known.update((key(case), key(case)) for case in paper.cases)
     texts = {}
     for number, row in enumerate(papers._rows(content, filename), 1):
-        media = papers._named(row, papers.MEDIA if files else ("id",)) if isinstance(row, dict) else None
-        if not files and isinstance(media, int):
-            media = str(media)
+        media = papers._named(row, papers.MEDIA if files else ("id", "question", "input")) if isinstance(row, dict) else None
+        if not files and media is not None:
+            media = str(media).strip()
         text = papers._named(row, ("text", "draft", "prediction", "output", *papers.ANSWER)) if isinstance(row, dict) else None
         if not isinstance(media, str):
             raise HTTPException(422, f'Row {number} needs its {"file name" if files else "question"}, in the column "{column}".')
         if media not in known:
-            raise HTTPException(422, f'Row {number}: this paper has no {thing} "{media[:200]}".')
+            raise HTTPException(422, f'Row {number}: this paper has no {column} "{media[:200]}".')
+        media = known[media]
         if media in texts:
             raise HTTPException(422, f'Row {number}: "{media[:200]}" is in the table twice.')
         if text is None or not str(text).strip():
@@ -266,7 +268,7 @@ def add_file(db, paper, name, content, filename, now):
             raise HTTPException(422, f"Row {number}: a text can have at most {MAX_TEXT:,} characters.")
         texts[media] = str(text).strip()
     if not texts:
-        raise HTTPException(422, 'The table has no texts. It needs the columns ' + ('"file" and "text".' if files else '"id" and "answer".'))
+        raise HTTPException(422, 'The table has no texts. It needs the columns ' + ('"file" and "text".' if files else '"question" and "answer".'))
     writer = FILE + name
     rows = {row.media: row for row in db.query(Draft).filter_by(paper_id=paper.id, writer=writer)}
     changed = [rows[media].id for media, text in texts.items() if media in rows and rows[media].output != text]
