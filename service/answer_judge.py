@@ -202,7 +202,8 @@ def turn_on(db, paper, body, user, now):
     judge = current(db, paper, lock=True)
     if judge is None or judge.version != paper.version:
         raise HTTPException(409, "Try the AI judge first, and look at how well it agrees with people.")
-    if tasks.state(db, paper, PURPOSES)["status"] in drafts.ACTIVE:
+    run = tasks.latest(db, paper, PURPOSES)
+    if run is not None and run.status in drafts.ACTIVE:
         raise HTTPException(409, "The AIs are already at work.")
     agreement = _agreement(db, paper, judge)
     if _tried(agreement) < FEWEST:

@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from models.platform import AiJudge, AnswerGrade, JudgeGrade, PaperTask
+from models.platform import AiJudge, AnswerGrade, DraftRun, JudgeGrade, PaperTask
 from service import answer_judge
 from test_drafts import start, usage
 from test_grades import AIS, ais, call, expert, grade, invite, item, one, questions, worker  # noqa: F401
@@ -138,6 +138,17 @@ def test_people_who_differ_are_no_measure(client, admin_headers, tried, expert):
     # The judge is the owner's business.
     judge(client, headers, tried, expect=403)
     begin(client, headers, tried, expect=403)
+
+
+def test_a_judge_is_not_turned_on_while_it_works(client, admin_headers, tried, db):
+    run = db.query(DraftRun).filter_by(purpose="trial").one()
+    run.status = "running"
+    db.commit()
+    judge(client, admin_headers, tried, "/use", 409, "POST", json={"same": 10, "answers": 20})
+    db.query(PaperTask).delete()
+    db.delete(run)
+    db.commit()
+    assert judge(client, admin_headers, tried, "/use", method="POST", json={"same": 10, "answers": 20})["judge"]["used"]
 
 
 def test_the_grades_of_a_judge_go_with_the_answers(client, admin_headers, tried, db):
