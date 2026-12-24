@@ -114,6 +114,24 @@ def test_a_file_that_cannot_be_understood_never_goes_into_a_test(client, admin_h
     assert test["id"] and sorted(zipfile.ZipFile(io.BytesIO(archive)).namelist()) == ["clip-1.wav", "clip-2.wav"]
 
 
+def test_a_new_site_files_each_test_under_its_own_kind_of_work(client, admin_headers, storage, db):
+    """No category exists at first, and no page can add one."""
+    from test_papers import start as make_test
+
+    key = [["file", "answer"], ["1.png", TASHI]]
+    pages = paper(client, admin_headers, table(key), "p.csv", zipped({"1.png": b"image"}), kind="pages",
+                  input_language="bo", output_language="bo")
+    clips = paper(client, admin_headers, table([key[0], ["1.wav", TASHI]]), "c.csv", zipped({"1.wav": wav(5)}), kind="recordings",
+                  input_language="bo", output_language="bo")
+    program = dict(methods=["script"], model_ids=[], judge_model_ids=[], rubric="")
+    assert db.query(Category).count() == 0
+    for source in (pages, clips, pages):
+        make_test(client, admin_headers, source, **program)
+    db.expire_all()
+    # The first test's category is neither taken for other work nor made twice.
+    assert sorted((row.name, len(row.challenges)) for row in db.query(Category)) == [("OCR", 2), ("STT", 1)]
+
+
 def test_the_ais_take_turns_with_the_first_draft(client, admin_headers, worker, db):  # noqa: F811
     clips = recordings(client, admin_headers, lengths=(5,) * 6)
     start(client, admin_headers, clips)
