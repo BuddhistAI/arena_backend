@@ -564,11 +564,13 @@ def _category(db, task):
              .order_by(func.count().desc(), Challenge.category_id).first())
     if found:
         return found[0]
-    names = [name.lower() for name in CATEGORIES.get(task, CATEGORIES["other"])]
-    rows = db.query(Category).order_by(Category.name, Category.id).all()
-    if not rows:
+    names = CATEGORIES.get(task, CATEGORIES["other"])
+    row = (db.query(Category).filter(func.lower(func.trim(Category.name)).in_([name.lower() for name in names]))
+           .order_by(Category.name, Category.id).first())
+    row = row or db.query(Category).order_by(Category.name, Category.id).first()
+    if not row:
         raise HTTPException(422, "No task category exists yet. Ask an administrator to add one.")
-    return next((row.id for row in rows if row.name.strip().lower() in names), rows[0].id)
+    return row.id
 
 
 def create_test(db, body, user, now, storage_factory, max_media_bytes):
