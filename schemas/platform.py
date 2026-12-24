@@ -284,6 +284,36 @@ class GradesSave(Fields):
     grades: list[AnswerGradeSave] = Field(min_length=1, max_length=50)
 
 
+GuidePoint = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class AnswerGuide(Fields):
+    """What a person or an AI needs to grade other answers to the question."""
+    must: list[GuidePoint] = Field(default_factory=list, max_length=20)
+    wrong: list[GuidePoint] = Field(default_factory=list, max_length=20)
+    sources: list[GuidePoint] = Field(default_factory=list, max_length=20)
+
+
+class KeyStart(Fields):
+    """Propose the correct answers, with an AI or (without ``model_id``)
+    only from what the experts marked and wrote."""
+    request_id: uuid.UUID
+    model_id: Optional[str] = Field(None, max_length=200)
+    # The highest cost that the person saw.
+    max_usd: Decimal = Field(0, ge=0, le=1000)
+
+
+class KeyConfirm(Fields):
+    """A person says that this answer is correct."""
+    question: str = Field(min_length=1, max_length=1000)
+    # The proposed or earlier answer; None for one the person writes.
+    id: Optional[uuid.UUID] = None
+    revision: int = Field(0, ge=0)
+    tradition: str = Field("", max_length=120)
+    text: str = Field(min_length=1, max_length=20000)
+    guide: AnswerGuide = Field(default_factory=AnswerGuide)
+
+
 class DraftsStart(Fields):
     """AIs for the drafts of a paper's texts: chosen ones, or ``again`` for
     the drafts that are still missing."""

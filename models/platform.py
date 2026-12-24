@@ -74,6 +74,8 @@ class DraftRun(Base):
     # Whose OpenRouter key pays. A personal key is pinned to its version.
     source = Column(String(16), nullable=False)
     key_version = Column(String, nullable=True)
+    # "drafts" (``Draft`` rows) or a purpose of ``service.tasks`` (``PaperTask`` rows).
+    purpose = Column(String(16), nullable=False, default="drafts", server_default="drafts")
     # The name and price of each model by its id, as they were when the run started.
     models = Column(JSON, nullable=False)
     status = Column(String(20), nullable=False, default="queued", index=True)
@@ -113,6 +115,57 @@ class Draft(Base):
     most_usd = Column(Numeric(18, 8), nullable=False, default=0)
     cost_usd = Column(Numeric(18, 8), nullable=True)
     updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class PaperTask(Base):
+    """One other call to an AI for a paper (``service.tasks``), with exactly
+    what was sent and what came back."""
+    __tablename__ = "platform_paper_task"
+    __table_args__ = (
+        CheckConstraint("status IN ('waiting','running','done','failed')", name="ck_platform_paper_task_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft_run.id"), nullable=False, index=True)
+    # What the call is about, for example the id of a question.
+    subject = Column(Text, nullable=False)
+    writer = Column(String(200), nullable=False)
+    system = Column(Text, nullable=False)
+    prompt = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False)
+    output = Column(Text, nullable=True)
+    problem = Column(String(40), nullable=True)
+    most_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    cost_usd = Column(Numeric(18, 8), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class KeyAnswer(Base):
+    """A correct answer to a question, proposed or confirmed by a person
+    (``service.answer_key``). A question can have several, one for each
+    tradition. Only confirmed ones ever go into the paper."""
+    __tablename__ = "platform_key_answer"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "question", "tradition", name="uq_platform_key_answer"),
+        CheckConstraint("status IN ('proposed','confirmed')", name="ck_platform_key_answer_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    question = Column(Text, nullable=False)
+    # Empty when the answer holds for everybody.
+    tradition = Column(String(120), nullable=False, default="")
+    text = Column(Text, nullable=False)
+    # What a grader needs: {"must", "wrong", "sources"}, each a list of texts.
+    guide = Column(JSON, nullable=False)
+    # The AI's answer it began with, and what an AI changed in it:
+    # {"before", "after", "note"}, the note being the expert's that caused it.
+    draft_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft.id"), nullable=True)
+    changes = Column(JSON, nullable=False, default=list)
+    status = Column(String(16), nullable=False)
+    confirmed_by = Column(String, ForeignKey("user.id"), nullable=True)
+    confirmed_at = Column(DateTime, nullable=True)
+    revision = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, nullable=False, default=now)
 
 
 class PaperText(Base):
