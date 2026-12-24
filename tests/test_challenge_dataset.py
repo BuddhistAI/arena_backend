@@ -108,6 +108,17 @@ def test_the_public_view_and_list_give_the_dataset_path_but_never_storage_keys(c
         assert "media_download_url" not in view
 
 
+def test_the_link_of_a_public_challenge_needs_no_sign_in(client, admin_headers, category, storage):
+    challenge = created(create_challenge(client, admin_headers, category))
+
+    assert public_view(client, challenge["id"])["evaluation_id"] is None  # goes to GitHub
+    response = client.get(f"/challenges/{challenge['id']}/download/dataset/link")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["url"].startswith("http")
+    assert len(storage.presigned_downloads) == 1
+
+
 def test_the_dataset_is_stored_publicly_and_admins_see_its_key(client, admin_headers, category, storage):
     challenge = created(create_challenge(client, admin_headers, category))
 
