@@ -54,6 +54,10 @@ class ObjectStorage(Protocol):
 
     def get_limited(self, key: str, *, max_bytes: int) -> bytes: ...
 
+    def open(self, key: str) -> BinaryIO:
+        """A seekable reader that fetches only the parts that are read, for
+        one file out of a large zip."""
+
     def delete(self, key: str) -> None:
         """Remove the object; removing a missing object is not an error."""
 
@@ -103,6 +107,9 @@ class InMemoryObjectStorage:
             raise ObjectTooLarge("The object exceeds the configured size limit.")
         return content
 
+    def open(self, key: str) -> BinaryIO:
+        return io.BytesIO(self.get(key))
+
     def delete(self, key: str) -> None:
         self.objects.pop(key, None)
         self.content_types.pop(key, None)
@@ -133,6 +140,43 @@ class _KeptOpen:
 
     def close(self) -> None:
         pass
+
+
+class _S3Reader(io.RawIOBase):
+    def __init__(self, client, bucket: str, key: str) -> None:
+        self._client, self._where, self._place = client, {"Bucket": bucket, "Key": key}, 0
+        try:
+            self._size = client.head_object(**self._where)["ContentLength"]
+        except client.exceptions.ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                raise ObjectNotFound(key) from None
+            raise
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._place
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._place = max(0, offset + {io.SEEK_SET: 0, io.SEEK_CUR: self._place, io.SEEK_END: self._size}[whence])
+        return self._place
+
+    def readinto(self, buffer) -> int:
+        end = min(self._place + len(buffer), self._size)
+        if end <= self._place:
+            return 0
+        body = self._client.get_object(**self._where, Range=f"bytes={self._place}-{end - 1}")["Body"]
+        try:
+            content = body.read()
+        finally:
+            body.close()
+        buffer[: len(content)] = content
+        self._place += len(content)
+        return len(content)
 
 
 class S3ObjectStorage:
@@ -197,6 +241,9 @@ class S3ObjectStorage:
             return content
         finally:
             body.close()
+
+    def open(self, key: str) -> BinaryIO:
+        return io.BufferedReader(_S3Reader(self.client, self.bucket, key), 512 * 1024)
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)
