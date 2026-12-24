@@ -1,8 +1,10 @@
-"""AIs write first drafts of the texts of a paper's recordings or page images.
+"""AIs write first drafts of the texts of a paper's recordings or page images,
+and answer its questions or translate its texts (``papers.ANSWER_KINDS``).
 
 A draft is help for the person who writes the correct text; it never becomes
-one here. Which AI wrote a draft is never sent to the browser, so that the
-name cannot influence that person.
+one here. An answer is what experts grade (``service.grades``). Which AI wrote
+a text is never sent to the browser, so that the name cannot influence that
+person.
 
 A run (``DraftRun``) has a limit: the most its calls can cost, which its owner
 saw before the start. Before each call the most that call can cost is held
@@ -21,13 +23,15 @@ import threading
 import time
 import zipfile
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import timedelta
 from decimal import ROUND_UP, Decimal
 
 from fastapi import HTTPException
 
 from models.funding import Credential
-from models.platform import Draft, DraftRun, Paper
+from models.platform import AnswerGrade, Draft, DraftRun, Paper
 from models.user import ADMIN_ROLE
 from ports.clock import utc_now
 from ports.model_gateway import (OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayNoVisibleAnswer)
@@ -59,6 +63,10 @@ IMAGE_TOKENS = 8000
 """More than a page image and the instruction take."""
 IMAGE_SETTINGS = GenerationSettings(temperature=0, max_tokens=6000, exclude_reasoning=True, reasoning_effort="low")
 
+TEXT_SETTINGS = GenerationSettings(temperature=0, max_tokens=4096, exclude_reasoning=True, reasoning_effort="low")
+ENVELOPE_TOKENS = 1024
+"""More than a provider adds around a text."""
+
 FIRST_SPEECH = ("openai/whisper-large-v3", "google/gemini-3.5-transcribe", "openai/gpt-transcribe", "elevenlabs/scribe-v3")
 """Offered first. Whisper has Tibetan among its languages; for the others
 OpenRouter says nothing about it, so the page asks to try a few files first."""
@@ -71,8 +79,18 @@ def _speech_cost(prices, length):
     return length * (Decimal(prices["second"]) + AUDIO_TOKENS * Decimal(prices["prompt"]) + TEXT_TOKENS * Decimal(prices["completion"]))
 
 
+def key(case):
+    """What names an example in ``Draft.media``: its file, or its id when the
+    paper has no files."""
+    return case.get("media") or case["id"]
+
+
 def _most(kind, prices, case):
     """The most one draft can cost, in USD."""
+    if kind in papers.ANSWER_KINDS:
+        # A token is at least one byte.
+        cost = (ENVELOPE_TOKENS + len(case["input"].encode())) * Decimal(prices["prompt"]) + TEXT_SETTINGS.max_tokens * Decimal(prices["completion"])
+        return cost.quantize(Decimal("0.000001"), ROUND_UP)
     cost = _speech_cost(prices, case.get("seconds")) if kind == "recordings" else (
         IMAGE_TOKENS * Decimal(prices["prompt"]) + IMAGE_SETTINGS.max_tokens * Decimal(prices["completion"]))
     return cost.quantize(Decimal("0.000001"), ROUND_UP)
@@ -87,7 +105,8 @@ def models_for(kind, gateway):
                      for m in gateway.list_speech_models()]
             first = [identifier for identifier in FIRST_SPEECH if any(identifier == item[0] for item in found)]
         else:
-            usable = sorted((m for m in gateway.list_models() if _reads_images(m)), key=lambda m: m.released_at, reverse=True)
+            fits = _writes_text if kind in papers.ANSWER_KINDS else _reads_images
+            usable = sorted((m for m in gateway.list_models() if fits(m)), key=lambda m: m.released_at, reverse=True)
             found = [(m.id, m.name, dict(prompt=str(m.prompt_price), completion=str(m.completion_price))) for m in usable]
             newest = (next((m.id for m in usable if m.id.startswith(maker) and m.prompt_price <= FIRST_IMAGE_PRICE), None)
                       for maker in FIRST_MAKERS)
@@ -100,8 +119,12 @@ def models_for(kind, gateway):
 
 
 def _reads_images(model):
+    return "image" in model.input_modalities and _writes_text(model)
+
+
+def _writes_text(model):
     prices = (model.prompt_price, model.completion_price)
-    return (model.provider == OPENROUTER and "image" in model.input_modalities and tuple(model.output_modalities) == ("text",)
+    return (model.provider == OPENROUTER and model.is_text_model
             # Variants such as ":free" and ":batch" answer late or not at all.
             and ":" not in model.id and all(price.is_finite() and price > 0 for price in prices))
 
@@ -111,8 +134,8 @@ def _chosen(paper, which):
 
 
 def _check_kind(paper):
-    if paper.kind not in papers.MEDIA_KINDS:
-        raise HTTPException(422, "AIs write drafts only for papers of recordings or page images.")
+    if paper.kind not in papers.MEDIA_KINDS | papers.ANSWER_KINDS:
+        raise HTTPException(422, "AIs write drafts only for recordings and page images, and answers only for questions and translations.")
 
 
 def payer(db, user):
@@ -165,16 +188,16 @@ def start(db, paper, body, user, now, gateway):
     if payer(db, user) is None:
         raise HTTPException(402, "Add your own OpenRouter key first: it pays for the AIs.")
     offered = models_for(paper.kind, gateway)
-    cases = {case["media"]: case for case in paper.cases}
+    cases = {key(case): case for case in paper.cases}
     rows = {(row.media, row.writer): row for row in db.query(Draft).filter_by(paper_id=paper.id)}
-    unfinished = [key for key, row in rows.items() if row.status != "done"]
+    unfinished = [pair for pair, row in rows.items() if row.status != "done"]
     if body.again:
-        wanted = [key for key in unfinished if _can_try(rows[key]) and key[1] in offered and key[0] in cases]
+        wanted = [pair for pair in unfinished if _can_try(rows[pair]) and pair[1] in offered and pair[0] in cases]
     else:
         if any(identifier not in offered for identifier in body.model_ids):
             raise HTTPException(422, "One of these AIs is not offered any more. Choose again.")
-        wanted = [(case["media"], identifier) for case in _chosen(paper, body.files) for identifier in body.model_ids
-                  if (case["media"], identifier) not in rows or rows[case["media"], identifier].status != "done"]
+        wanted = [(key(case), identifier) for case in _chosen(paper, body.files) for identifier in body.model_ids
+                  if (key(case), identifier) not in rows or rows[key(case), identifier].status != "done"]
     if not wanted:
         raise HTTPException(409, "These drafts are there already.")
     if len(wanted) > MAX_DRAFTS:
@@ -189,9 +212,9 @@ def start(db, paper, body, user, now, gateway):
     _pay(db, run, user, now)
     db.add(run)
     db.flush()
-    for key in unfinished:
-        if key not in most and not body.again:
-            db.delete(rows[key])
+    for pair in unfinished:
+        if pair not in most and not body.again:
+            db.delete(rows[pair])
     for (media, writer), cost in most.items():
         row = rows.get((media, writer)) or Draft(paper_id=paper.id, media=media, writer=writer)
         row.run_id, row.status, row.output, row.problem, row.cost_usd = run.id, "waiting", None, None, None
@@ -219,17 +242,22 @@ def _latest(db, paper_id, lock=False):
 
 def add_file(db, paper, name, content, filename, now):
     """Texts by an AI that is not on OpenRouter, as a table with ``file`` and
-    ``text``. The same name again replaces its texts."""
+    ``text``, or ``id`` and ``answer`` for a paper without files. The same
+    name again replaces its texts."""
     _check_kind(paper)
-    known = {case["media"] for case in paper.cases}
+    known = {key(case) for case in paper.cases}
+    files = paper.kind in papers.MEDIA_KINDS
+    column, thing = ("file", "file") if files else ("id", "question")
     texts = {}
     for number, row in enumerate(papers._rows(content, filename), 1):
-        media = papers._named(row, papers.MEDIA) if isinstance(row, dict) else None
+        media = papers._named(row, papers.MEDIA if files else ("id",)) if isinstance(row, dict) else None
+        if not files and isinstance(media, int):
+            media = str(media)
         text = papers._named(row, ("text", "draft", "prediction", "output", *papers.ANSWER)) if isinstance(row, dict) else None
         if not isinstance(media, str):
-            raise HTTPException(422, f'Row {number} needs the name of its file, in the column "file".')
+            raise HTTPException(422, f'Row {number} needs its {"file name" if files else "question"}, in the column "{column}".')
         if media not in known:
-            raise HTTPException(422, f'Row {number}: this paper has no file "{media[:200]}".')
+            raise HTTPException(422, f'Row {number}: this paper has no {thing} "{media[:200]}".')
         if media in texts:
             raise HTTPException(422, f'Row {number}: "{media[:200]}" is in the table twice.')
         if text is None or not str(text).strip():
@@ -238,9 +266,12 @@ def add_file(db, paper, name, content, filename, now):
             raise HTTPException(422, f"Row {number}: a text can have at most {MAX_TEXT:,} characters.")
         texts[media] = str(text).strip()
     if not texts:
-        raise HTTPException(422, 'The table has no texts. It needs the columns "file" and "text".')
+        raise HTTPException(422, 'The table has no texts. It needs the columns ' + ('"file" and "text".' if files else '"id" and "answer".'))
     writer = FILE + name
     rows = {row.media: row for row in db.query(Draft).filter_by(paper_id=paper.id, writer=writer)}
+    changed = [rows[media].id for media, text in texts.items() if media in rows and rows[media].output != text]
+    if changed and db.query(AnswerGrade.id).filter(AnswerGrade.draft_id.in_(changed)).first():
+        raise HTTPException(409, "People have graded some of these answers. Send the new ones in under another name.")
     for media, text in texts.items():
         row = rows.get(media) or Draft(paper_id=paper.id, media=media, writer=writer)
         row.status, row.output, row.updated_at = "done", text, now
@@ -263,9 +294,10 @@ def read(db, paper):
                         "spent_usd": float(run.spent_usd), "budget_usd": float(run.budget_usd), "cost_complete": run.cost_complete},
         "total": len(rows), "ready": sum(row.status == "done" for row in rows), "failed": sum(row.status == "failed" for row in rows),
         "again": len(left), "again_usd": float(sum((row.most_usd for row in left), Decimal(0))),
-        "files": [{"file": case["media"], "set": case.get("set", papers.TEST), "drafts": [
+        "files": [{"file": key(case), "question": case["input"] if paper.kind in papers.ANSWER_KINDS else None,
+                   "set": case.get("set", papers.TEST), "drafts": [
             {"label": letter(place), "status": row.status, "text": row.output, "problem": row.problem}
-            for place, row in enumerate(by_file[case["media"]])]} for case in paper.cases if case["media"] in by_file],
+            for place, row in enumerate(by_file[key(case)])]} for case in paper.cases if key(case) in by_file],
     }
 
 
@@ -337,15 +369,18 @@ class DraftWorker:
         with self.session_factory() as db:
             run = db.get(DraftRun, identifier)
             paper = db.get(Paper, run.paper_id)
-            if paper.status != "active" or not paper.media_key:
+            answers = paper.kind in papers.ANSWER_KINDS
+            if paper.status != "active" or not (answers or paper.media_key):
                 return "cancelled"
-            kind, language, key, prices = paper.kind, paper.input_language, paper.media_key, run.models
+            kind, stored, prices = paper.kind, paper.media_key, run.models
+            language = (paper.input_language, paper.output_language) if answers else paper.input_language
+            questions = {key(case): (case["input"], None) for case in paper.cases} if answers else {}
             waiting = [(row.id, row.media, row.writer, row.most_usd)
                        for row in db.query(Draft).filter_by(run_id=identifier, status="waiting").order_by(Draft.media, Draft.writer)]
             client = (funding.gateway(funding.credential(db, funding.scope_for(run.created_by), run.key_version))
                       if run.source == "personal" else self.gateway())
         calls, loaded = {}, {}
-        with zipfile.ZipFile(io.BytesIO(self.storage().get(key))) as source, ThreadPoolExecutor(CONCURRENCY) as pool:
+        with (nullcontext() if answers else zipfile.ZipFile(io.BytesIO(self.storage().get(stored)))) as source, ThreadPoolExecutor(CONCURRENCY) as pool:
             ended = None
             while True:
                 while waiting and not ended and len(calls) < CONCURRENCY:
@@ -357,7 +392,7 @@ class DraftWorker:
                     try:
                         # Drafts of one file follow each other: read it once.
                         if media not in loaded:
-                            loaded = {media: media_files.load(source, kind, media)}
+                            loaded = {media: questions[media] if answers else media_files.load(source, kind, media)}
                         content = loaded[media]
                     except media_files.UnusableFile as exc:
                         self._save(identifier, draft, problem=exc.problem, cost=Decimal(0))
@@ -393,11 +428,10 @@ class DraftWorker:
         try:
             if kind == "recordings":
                 answer = client.transcribe(writer, content, form, language.split("-")[0] if language else None)
+            elif kind in papers.ANSWER_KINDS:
+                answer = client.complete(writer, _answer_instruction(kind, *language), content, priced(TEXT_SETTINGS, prices))
             else:
-                settings = GenerationSettings(
-                    temperature=IMAGE_SETTINGS.temperature, max_tokens=IMAGE_SETTINGS.max_tokens, exclude_reasoning=True,
-                    reasoning_effort=IMAGE_SETTINGS.reasoning_effort, max_prompt_price=Decimal(prices["prompt"]),
-                    max_completion_price=Decimal(prices["completion"]))
+                settings = priced(IMAGE_SETTINGS, prices)
                 answer = client.read_image(writer, _instruction(language), content, form, settings)
         except ModelGatewayNoVisibleAnswer as exc:
             return dict(problem="no_answer", cost=exc.completion.usage.cost_usd)
@@ -429,8 +463,25 @@ class DraftWorker:
             db.commit()
 
 
+def priced(settings, prices):
+    """The settings with the prices of the start as the most a provider may ask."""
+    return replace(settings, max_prompt_price=Decimal(prices["prompt"]), max_completion_price=Decimal(prices["completion"]))
+
+
+def language_name(code):
+    return {item["code"]: item["label"] for item in LANGUAGES}.get(code, code)
+
+
+def _answer_instruction(kind, source, target):
+    if kind == "translations":
+        return (f"Translate the text from {language_name(source)} into {language_name(target)}. Keep its meaning exactly. "
+                "Answer with the translation only.")
+    return (f"Answer the question in {language_name(target)}. Be correct and complete, but short. Say so where you are not sure. "
+            "Answer with the answer only.")
+
+
 def _instruction(language):
-    name = {item["code"]: item["label"] for item in LANGUAGES}.get(language, language)
+    name = language_name(language)
     return (f"Write out the text on this page image. The language is {name}. Copy it exactly as it is written, in its own "
             "script and with its line breaks. Do not translate, correct, explain or add anything. Answer with the text only.")
 
