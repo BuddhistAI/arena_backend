@@ -31,7 +31,7 @@ from models import Category, Challenge, User
 from models.platform import DatasetVersion, Evaluation, Paper, PaperVersion
 from models.user import ADMIN_ROLE
 from ports.object_storage import private_key
-from service import platform_access as access, platform_evaluations as evaluations, platform_terms as terms
+from service import media_files, platform_access as access, platform_evaluations as evaluations, platform_terms as terms
 from service.platform_catalogue import LANGUAGES
 from service.challenge_data import InvalidChallengeData, check_media_archive, validate_challenge_data
 
@@ -277,6 +277,8 @@ def _check_files(paper, media, max_media_bytes):
             check_media_archive(evaluations._case_files(paper.cases)[0], media, max_media_bytes)
         except InvalidChallengeData as exc:
             raise _refusal("Some files are missing or cannot be used.", exc) from None
+        if paper.kind == "recordings":
+            _measure(paper, media)
         return _check_texts(paper)
     choice = program(paper)
     if choice is None:
@@ -294,6 +296,17 @@ def _check_files(paper, media, max_media_bytes):
         raise _refusal("Some questions cannot be graded.", exc) from None
 
 
+def _measure(paper, media):
+    """Keep how long each recording is, for the cost of drafts, and refuse
+    those that no AI on OpenRouter would write out in one request."""
+    known = media_files.lengths(media, [case["media"] for case in paper.cases])
+    long = [f'"{name[:200]}" ({round(length)} seconds)' for name, length in known.items() if media_files.too_long(length)]
+    if long:
+        more = f" and {len(long) - 5} more" if len(long) > 5 else ""
+        raise HTTPException(422, f"Cut these recordings into parts of at most {media_files.MAX_SECONDS} seconds: {', '.join(long[:5])}{more}.")
+    paper.cases = [{**case, "seconds": known[case["media"]]} if known[case["media"]] else case for case in paper.cases]
+
+
 def _refusal(message, exc):
     return HTTPException(422, {"message": message, "errors": [error.to_dict() for error in exc.errors]})
 
@@ -301,7 +314,7 @@ def _refusal(message, exc):
 def _check_texts(paper):
     """The correct texts that exist, for practice too, must be ones the
     program can use. Those still missing are left out: it would refuse them."""
-    cases = [{key: value for key, value in case.items() if key != "media"} for case in paper.cases if _answered(case)]
+    cases = [{key: value for key, value in case.items() if key not in ("media", "seconds")} for case in paper.cases if _answered(case)]
     if not cases:
         return
     inputs, references = evaluations._case_files(cases)
@@ -329,6 +342,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
+    from service import drafts
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -336,6 +350,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
+    drafts.clear(db, paper)
     _store(db, paper, media, storage_factory)
     if old_key:
         _remove_file(storage_factory, old_key)
@@ -440,6 +455,8 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
+    from service import drafts
+    drafts.clear(db, paper)
     db.query(PaperVersion).filter_by(paper_id=paper.id).delete(synchronize_session=False)
     paper.status, paper.access, paper.cases, paper.facts, paper.media_key, paper.updated_at = "deleted", "private", [], {}, None, now
     db.commit()
@@ -540,7 +557,8 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
     if body.reference_mode == "reference" and not grading(paper, user)["key_for_judge"]:
         raise HTTPException(422, "Only the paper's owner can show the correct answers to the AI judge, and every question needs one.")
     owner = manages(paper, user)
-    cases = [case if owner else {key: value for key, value in case.items() if key not in ("reference", "metadata")}
+    hidden = ("seconds",) if owner else ("seconds", "reference", "metadata")
+    cases = [{key: value for key, value in case.items() if key not in hidden}
              for case in test_cases(paper.cases)]
     body = body.model_copy(update=dict(task=paper.task, input_language=paper.input_language,
                                        output_language=paper.output_language))

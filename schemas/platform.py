@@ -242,6 +242,23 @@ class PaperPatch(Fields):
     rights_confirmed: Optional[bool] = None
 
 
+class DraftsStart(Fields):
+    """AIs for the drafts of a paper's texts: chosen ones, or ``again`` for
+    the drafts that are still missing."""
+    request_id: uuid.UUID
+    model_ids: list[str] = Field(default_factory=list, max_length=6)
+    files: Literal["practice", "all"] = "practice"
+    again: bool = False
+    # The highest cost that the person saw.
+    max_usd: Decimal = Field(ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def names_ais_or_again(self):
+        if self.again == bool(self.model_ids) or len(set(self.model_ids)) != len(self.model_ids):
+            raise ValueError("Choose the AIs, each once.")
+        return self
+
+
 class EvaluationPatch(Fields):
     configurations: Optional[list[HumanConfiguration]] = Field(None, min_length=2, max_length=20)
     scorer: Optional[ScorerChoice] = None

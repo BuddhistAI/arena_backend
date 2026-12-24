@@ -79,6 +79,8 @@ async def startup_event():
     start_ai_voting_worker()
     from service.predictions import start as start_predictions
     start_predictions()
+    from service.drafts import start_worker as start_draft_worker
+    start_draft_worker()
     
 
 def custom_openapi():
