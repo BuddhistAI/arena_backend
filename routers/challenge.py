@@ -47,6 +47,11 @@ def _challenge_or_404(db: Session, challenge_id: UUID) -> Challenge:
     return challenge
 
 
+def _with_evaluation(challenge: Challenge, evaluation) -> Challenge:
+    challenge.evaluation_id = evaluation.id if evaluation else None
+    return challenge
+
+
 # for listing all challenges
 
 @router.get("/list", response_model=List[ChallengeWithCategoryRead])
@@ -54,7 +59,8 @@ async def list_challenges_with_category(db: db_dependency, user: Optional[User] 
     try:
         # Eager load the category relationship
         challenges = _live_challenges(db).options(joinedload(Challenge.category)).all()
-        return [challenge for challenge in challenges if (evaluation := platform_access.for_benchmark(db, challenge.id)) is None or platform_access.visible(db, evaluation, user)]
+        return [_with_evaluation(challenge, evaluation) for challenge in challenges
+                if (evaluation := platform_access.for_benchmark(db, challenge.id)) is None or platform_access.visible(db, evaluation, user)]
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -96,8 +102,9 @@ def admin_get_challenge(
 
 @router.get("/{challenge_id}", response_model=ChallengeRead)
 async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., description="This is the ID of the challenge"), user: Optional[User] = Depends(get_optional_user)):
-    platform_access.guard_benchmark(db, challenge_id, user)
-    return _live_challenge_or_404(db, challenge_id)
+    evaluation = platform_access.for_benchmark(db, challenge_id)
+    platform_access.guard(db, evaluation, user)
+    return _with_evaluation(_live_challenge_or_404(db, challenge_id), evaluation)
 
 
 @router.get(
@@ -118,10 +125,26 @@ def download_challenge_dataset(
     Challenge has them, its media files: everything needed to run inference
     and submit. Never the Ground Truth. Redirects to a short-lived storage URL.
     """
+    return RedirectResponse(_dataset_url(db, user, storage, challenge_id))
+
+
+@router.get("/{challenge_id}/download/dataset/link")
+def challenge_dataset_link(
+    db: db_dependency,
+    user: Optional[User] = Depends(get_optional_user),
+    storage: ObjectStorage = Depends(get_object_storage),
+    challenge_id: UUID = Path(..., description="This is the ID of the challenge"),
+) -> dict:
+    """The same storage URL as ``{"url"}``. A page asks for it with the
+    person's sign-in, which a plain link to the redirect cannot carry."""
+    return {"url": _dataset_url(db, user, storage, challenge_id)}
+
+
+def _dataset_url(db: Session, user: Optional[User], storage: ObjectStorage, challenge_id: UUID) -> str:
     challenge = _live_challenge_or_404(db, challenge_id)
     platform_access.guard_benchmark(db, challenge_id, user, materials=True)
     try:
-        return RedirectResponse(presigned_dataset_url(storage, challenge))
+        return presigned_dataset_url(storage, challenge)
     except NoDataset:
         raise HTTPException(status_code=404, detail="This Challenge's Dataset is not built yet.")
 

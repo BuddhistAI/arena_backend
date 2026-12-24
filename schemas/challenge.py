@@ -39,6 +39,10 @@ class ChallengeRead(BaseModel):
         and the data can no longer change."""
         return self.locked_at is not None
 
+    # The platform test it scores, if any. Such a Challenge never gets a repo
+    # on GitHub, whatever its ``sync_status`` says.
+    evaluation_id: Optional[uuid.UUID] = None
+
     @computed_field
     @property
     def repo_url(self) -> str:

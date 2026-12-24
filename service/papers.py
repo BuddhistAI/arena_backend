@@ -42,6 +42,10 @@ TASKS = {"written": "question_answer", "translations": "translation", "letters":
          "pages": "ocr", "recordings": "transcription"}
 """The kind of work of each kind of paper; "other" names its own."""
 
+CATEGORIES = {"translation": ("MT", "Translation"), "transcription": ("STT", "ASR"), "ocr": ("OCR",),
+              "question_answer": ("MCQ", "QA"), "other": ("Other",)}
+"""The category names of each kind of work; the first is for a new category."""
+
 PROGRAM_ONLY = {"letters": "mcq_accuracy", "pages": "cer", "recordings": "cer"}
 """The kinds only a program can grade, with the program."""
 
@@ -552,20 +556,23 @@ def check_methods(paper, methods, scorer, user):
     return None
 
 
-def _category(db, task):
+def _category(db, task, user):
     """The category an old-style benchmark needs. The most used one of the
-    same kind of work, else one with a matching name, else the first."""
+    same kind of work, else one with a matching name, else a new one: no page
+    can add a category."""
     found = (db.query(Challenge.category_id).join(Evaluation, Evaluation.benchmark_id == Challenge.id)
              .filter(Evaluation.task == task).group_by(Challenge.category_id)
              .order_by(func.count().desc(), Challenge.category_id).first())
     if found:
         return found[0]
-    names = {"translation": ("mt", "translation"), "transcription": ("stt", "asr"), "ocr": ("ocr",),
-             "question_answer": ("mcq", "qa")}.get(task, ())
-    rows = db.query(Category).order_by(Category.name, Category.id).all()
-    if not rows:
-        raise HTTPException(422, "No task category exists yet. Ask an administrator to add one.")
-    return next((row.id for row in rows if row.name.strip().lower() in names), rows[0].id)
+    names = CATEGORIES.get(task, CATEGORIES["other"])
+    row = (db.query(Category).filter(func.lower(func.trim(Category.name)).in_([name.lower() for name in names]))
+           .order_by(Category.name, Category.id).first())
+    if not row:
+        row = Category(name=names[0], created_by=user.id, updated_by=user.id)
+        db.add(row)
+        db.flush()  # saved together with the test, or not at all
+    return row.id
 
 
 def create_test(db, body, user, now, storage_factory, max_media_bytes):
@@ -591,7 +598,7 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
         inputs, references = evaluations._case_files(cases)
         try:
             return evaluations.configure_benchmark(
-                db, test, user, now, storage, category_id=_category(db, paper.task), scorer_name=chosen[0],
+                db, test, user, now, storage, category_id=_category(db, paper.task, user), scorer_name=chosen[0],
                 scorer_params=json.dumps(chosen[1]), inputs=inputs, ground_truth=references, media_archive=archive,
                 max_media_bytes=max_media_bytes, case_snapshot=cases)
         finally:
