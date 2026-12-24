@@ -46,6 +46,7 @@ class SubmissionRead(BaseModel):
     public_summary: Optional[List[PublicSummaryValue]] = Field(None, description=PUBLIC_SUMMARY_DESCRIPTION)
     repo_path: Optional[str] = Field(None, description=REPO_PATH_DESCRIPTION)
     sync_status: SyncStatus = Field(..., description=SYNC_STATUS_DESCRIPTION)
+    evaluation_id: Optional[uuid.UUID] = Field(None, description="In a person's own list: the platform test it answers, if any. Such a Submission is never synced to GitHub")
     created_at: datetime.datetime = Field(..., description="Creation timestamp of the submission")
     updated_at: datetime.datetime = Field(..., description="Last update timestamp of the submission")
 
