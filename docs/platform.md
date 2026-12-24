@@ -84,12 +84,25 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   `media_file`), `GET`, `PATCH` and `DELETE /platform/papers/{id}`, and
   `POST /platform/papers/{id}/questions`, which makes the next version, with an
   optional `note`.
+- A paper of page images or recordings may be saved before its correct texts
+  exist. Its table needs only `file`; `answer` and `set` (`practice` or `test`,
+  empty means `test`) are optional. The zip file is always checked.
+  `answered_count` says how many test examples have their text and
+  `practice_count` how many examples are for practice. No test can start until
+  every test example has its text, and there is at least one. Practice examples
+  and their files are never copied into a test.
+- `POST /platform/papers/{id}/answers` (form fields `answers_file`, `note`) adds
+  or corrects those texts, matched by `file`, as the next version. An empty cell
+  changes nothing, and neither the files nor the examples that the table does
+  not name are touched. An unknown file is refused with its row, and a table
+  that changes nothing answers 409.
 - The owner sees every version in `versions` and reads the questions of one with
   `GET /platform/papers/{id}/versions/{version}`. Zip files of older versions
   are not kept. Deleting a paper deletes its versions.
 - `POST /platform/evaluations` with `paper_id` copies the questions, the kind
   of work and the languages into a draft. Later changes of the paper never
-  change that draft.
+  change that draft, and it can still be edited when the paper is unfinished
+  again.
 - A private paper answers 404 to everyone but its owner and administrators.
   Only they read the correct answers or may use them in a test. A test that
   someone else makes from a shared paper is saved without them.
