@@ -556,7 +556,7 @@ def check_methods(paper, methods, scorer, user):
     return None
 
 
-def _category(db, task):
+def _category(db, task, user):
     """The category an old-style benchmark needs. The most used one of the
     same kind of work, else one with a matching name, else the first."""
     found = (db.query(Challenge.category_id).join(Evaluation, Evaluation.benchmark_id == Challenge.id)
@@ -596,7 +596,7 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
         inputs, references = evaluations._case_files(cases)
         try:
             return evaluations.configure_benchmark(
-                db, test, user, now, storage, category_id=_category(db, paper.task), scorer_name=chosen[0],
+                db, test, user, now, storage, category_id=_category(db, paper.task, user), scorer_name=chosen[0],
                 scorer_params=json.dumps(chosen[1]), inputs=inputs, ground_truth=references, media_archive=archive,
                 max_media_bytes=max_media_bytes, case_snapshot=cases)
         finally:
