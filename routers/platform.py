@@ -300,6 +300,16 @@ def replace_paper_questions(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now
     return papers.read(db, paper, user, detail=True)
 
 
+@router.post("/papers/{paper_id}/answers")
+def add_paper_answers(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, answers_file: UploadFile = File(...),
+                      note: str = Form("", max_length=500)):
+    """Add or correct the texts of page images or recordings, as the next
+    version. The files, and the examples the table does not name, stay."""
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    paper = papers.add_answers(db, paper, *_question_file(answers_file), clock(), note.strip())
+    return papers.read(db, paper, user, detail=True)
+
+
 @router.get("/papers/{paper_id}/versions/{version}")
 def read_paper_version(paper_id: uuid.UUID, version: int, db: DB, user: Actor):
     return papers.read_version(db, papers.lookup(db, paper_id, user, manage=True), version)

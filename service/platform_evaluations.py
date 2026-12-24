@@ -91,13 +91,16 @@ def patch(db, evaluation, body, user, now):
     nonnullable = {"name", "description", "task", "input_language", "output_language", "tags", "methods", "model_ids", "judge_model_ids", "participant_access", "result_visibility", "reference_mode"}
     if any(name in nonnullable and value is None for name, value in changes.items()):
         raise HTTPException(422, "Required fields cannot be null.")
+    # A draft with its own benchmark holds a copy of the paper's questions, so
+    # what happened to the paper since then does not matter to it.
+    has_copy = bool(evaluation.benchmark_id) and set(changes.get("methods", evaluation.methods)) == set(evaluation.methods)
     for name, value in changes.items():
         if name in ("tags", "methods", "model_ids", "judge_model_ids") and value is not None:
             value = list(dict.fromkeys(value))
         setattr(evaluation, name, value)
     if evaluation.status == "draft":
         if evaluation.paper_id and changes.keys() & {"task", "input_language", "output_language", "methods", "reference_mode"}:
-            _check_paper(db, evaluation, user)
+            _check_paper(db, evaluation, user, has_copy=has_copy)
         evaluation.shared_answers = both_grade(evaluation)
         configurations.validate(db, evaluation, user)
     if "task" in changes or "tags" in changes:
@@ -121,9 +124,10 @@ def patch(db, evaluation, body, user, now):
     return evaluation
 
 
-def _check_paper(db, evaluation, user):
+def _check_paper(db, evaluation, user, *, has_copy=False):
     """A draft made from a paper keeps the paper's kind of work and languages,
-    and only the ways of grading that its kind of answer allows."""
+    and only the ways of grading that its kind of answer allows. ``has_copy``:
+    its questions are already copied for the same way of grading."""
     from models.platform import Paper
     from service import papers
     paper = db.get(Paper, evaluation.paper_id)
@@ -131,7 +135,8 @@ def _check_paper(db, evaluation, user):
         return
     if (evaluation.task, evaluation.input_language, evaluation.output_language) != (paper.task, paper.input_language, paper.output_language):
         raise HTTPException(422, "The kind of work and the languages come from the exam paper.")
-    papers.check_methods(paper, evaluation.methods, catalogue.scorer_choice(db, evaluation), user)
+    if not has_copy:
+        papers.check_methods(paper, evaluation.methods, catalogue.scorer_choice(db, evaluation), user)
     if evaluation.reference_mode == "reference" and not papers.grading(paper, user)["key_for_judge"]:
         raise HTTPException(422, "Only the paper's owner can show the correct answers to the AI judge, and every question needs one.")
 

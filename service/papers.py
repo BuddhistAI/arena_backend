@@ -7,11 +7,20 @@ The correct answers belong to the paper's owner: only the owner and
 administrators read them, and only their tests may use them (a program, or an
 AI judge that is given the correct answer). A test that somebody else makes
 from a shared paper is saved without them.
+
+A paper of page images or recordings may be saved before its correct texts
+exist (design: arena_frontend docs/designs/2026-12-24-papers-without-correct-text.md).
+No test can start with it until every test example has its text. An example
+marked ``"set": "practice"`` never goes into a test.
 """
+import copy
 import csv
 import io
 import json
 import logging
+import shutil
+import tempfile
+import zipfile
 from pathlib import PurePath
 
 from fastapi import HTTPException
@@ -24,7 +33,7 @@ from models.user import ADMIN_ROLE
 from ports.object_storage import private_key
 from service import platform_access as access, platform_evaluations as evaluations, platform_terms as terms
 from service.platform_catalogue import LANGUAGES
-from service.challenge_data import InvalidChallengeData, validate_challenge_data
+from service.challenge_data import InvalidChallengeData, check_media_archive, validate_challenge_data
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +45,9 @@ PROGRAM_ONLY = {"letters": "mcq_accuracy", "pages": "cer", "recordings": "cer"}
 """The kinds only a program can grade, with the program."""
 
 MEDIA_KINDS = {"pages", "recordings"}
+"""The kinds with files, whose correct texts may come later."""
+
+PRACTICE, TEST = "practice", "test"
 MAX_PAPERS = 200
 MAX_QUESTIONS_BYTES = 10 * 1024 * 1024
 GEMBA = "gemba_da"
@@ -43,6 +55,7 @@ GEMBA = "gemba_da"
 QUESTION = ("input", "question", "text")
 ANSWER = ("reference", "expected_answer", "correct_answer", "answer")
 MEDIA = ("media", "file", "file_name", "filename")
+SET = ("set",)
 
 
 def manages(paper, user):
@@ -111,6 +124,34 @@ def _refuse_copies(values):
             seen[value] = number
 
 
+def _media_row(row, number):
+    """The file, the correct text and the set that a row of page images or
+    recordings names; None for each that is empty."""
+    if not isinstance(row, dict):
+        raise HTTPException(422, f"Row {number} must be an object.")
+    media, answer, chosen = (_named(row, names) for names in (MEDIA, ANSWER, SET))
+    if not isinstance(media, str):
+        raise HTTPException(422, f'Row {number} needs the name of its file, in the column "file".')
+    if isinstance(answer, str) and not answer.strip():
+        answer = None
+    if isinstance(chosen, str):
+        chosen = chosen.strip().lower() or None
+    if chosen not in (None, PRACTICE, TEST):
+        raise HTTPException(422, f'Row {number}: write practice or test in the column "set".')
+    return media, answer, chosen
+
+
+def _with_set(case, chosen):
+    """Only practice is stored: a case that says nothing is for the test."""
+    case = {key: value for key, value in case.items() if key != "set"}
+    return {**case, "set": PRACTICE} if chosen == PRACTICE else case
+
+
+def test_cases(cases):
+    """The examples that count: all but those for practice."""
+    return [case for case in cases if case.get("set") != PRACTICE]
+
+
 def parse(kind, task, content, filename):
     """The questions of an uploaded or pasted file, each problem named with
     its number."""
@@ -121,49 +162,63 @@ def parse(kind, task, content, filename):
             raise HTTPException(422, f"Question {number} must be an object or text.")
         item = {key: row[key] for key in ("id", "metadata", "details", "tags", *evaluations.QUESTION_DETAIL_KEYS)
                 if row.get(key) not in (None, "")}
-        media = _named(row, MEDIA) if kind in MEDIA_KINDS else None
-        question = _named(row, QUESTION)
+        media = chosen = None
+        question, answer = _named(row, QUESTION), _named(row, ANSWER)
         if kind in MEDIA_KINDS:
-            if not isinstance(media, str):
-                raise HTTPException(422, f'Row {number} needs the name of its file, in the column "file".')
+            media, answer, chosen = _media_row(row, number)
             question = question or media
         if kind == "letters" and isinstance(question, str):
             question = "\n".join([question, *_choices(row)])
         item["input"] = question
-        answer = _named(row, ANSWER)
         if answer is not None:
             item["reference"] = answer
-        elif kind in PROGRAM_ONLY:
+        elif kind in PROGRAM_ONLY and kind not in MEDIA_KINDS:
             raise HTTPException(422, f'Row {number} needs the correct answer, in the column "answer".')
-        prepared.append((item, media))
+        prepared.append((item, media, chosen))
     # Only cutting a text into parts needs whole passages and structured
     # answers; every other kind can also be graded by people.
     text_only = task != "segmentation" and kind not in PROGRAM_ONLY
     # The same instruction may stand next to every image or recording.
     if kind not in PROGRAM_ONLY:
-        _refuse_copies([item["input"] for item, _ in prepared])
+        _refuse_copies([item["input"] for item, _, _ in prepared])
     elif kind in MEDIA_KINDS:
-        _refuse_copies([media for _, media in prepared])
-    for number, (item, _) in enumerate(prepared, 1):
+        _refuse_copies([media for _, media, _ in prepared])
+    for number, (item, _, _) in enumerate(prepared, 1):
         if kind in PROGRAM_ONLY:
             item.setdefault("id", str(number))
-    body = json.dumps([item for item, _ in prepared], ensure_ascii=False).encode()
+    body = json.dumps([item for item, _, _ in prepared], ensure_ascii=False).encode()
     cases = evaluations.parse_cases(body, "questions.json", voting=text_only, max_bytes=2 * MAX_QUESTIONS_BYTES)
-    for case, (_, media) in zip(cases, prepared):
+    for case, (_, media, _) in zip(cases, prepared):
         if media:
             case["media"] = media
-    return cases
+    return [_with_set(case, chosen) for case, (_, _, chosen) in zip(cases, prepared)]
+
+
+def _answered(case):
+    return case.get("reference") not in (None, "")
 
 
 def has_key(cases):
-    return bool(cases) and all(case.get("reference") not in (None, "") for case in cases)
+    """Whether every example that counts has its correct answer."""
+    counted = test_cases(cases)
+    return bool(counted) and all(_answered(case) for case in counted)
 
 
 def facts(paper):
     """What lists and the grading rules need to know about the cases."""
+    counted = test_cases(paper.cases)
     return {"count": len(paper.cases), "has_key": has_key(paper.cases),
+            "answered": sum(_answered(case) for case in counted), "practice": len(paper.cases) - len(counted),
             "text_key": all(isinstance(case.get("reference"), str) for case in paper.cases),
             "short": all(len(case["input"]) <= 2000 for case in paper.cases), "program": _program(paper)}
+
+
+def _counts(known):
+    """How many examples count and have their correct answer, and how many are
+    for practice. Papers saved before had no practice, and those with files
+    had every text."""
+    return {"answered_count": known.get("answered", known.get("count", 0) if known.get("has_key") else 0),
+            "practice_count": known.get("practice", 0)}
 
 
 def program(paper):
@@ -217,6 +272,12 @@ def _check_files(paper, media, max_media_bytes):
     if media is not None and paper.kind not in MEDIA_KINDS:
         raise HTTPException(422, "Only papers of page images or recordings have a zip file.")
     paper.facts = facts(paper)
+    if paper.kind in MEDIA_KINDS:
+        try:
+            check_media_archive(evaluations._case_files(paper.cases)[0], media, max_media_bytes)
+        except InvalidChallengeData as exc:
+            raise _refusal("Some files are missing or cannot be used.", exc) from None
+        return _check_texts(paper)
     choice = program(paper)
     if choice is None:
         if paper.kind in PROGRAM_ONLY:
@@ -230,8 +291,25 @@ def _check_files(paper, media, max_media_bytes):
                                 scorer_params=json.dumps(choice[1]), media_archive=media,
                                 max_media_archive_bytes=max_media_bytes)
     except InvalidChallengeData as exc:
-        raise HTTPException(422, {"message": "Some questions cannot be graded.",
-                                  "errors": [error.to_dict() for error in exc.errors]}) from None
+        raise _refusal("Some questions cannot be graded.", exc) from None
+
+
+def _refusal(message, exc):
+    return HTTPException(422, {"message": message, "errors": [error.to_dict() for error in exc.errors]})
+
+
+def _check_texts(paper):
+    """The correct texts that exist, for practice too, must be ones the
+    program can use. Those still missing are left out: it would refuse them."""
+    cases = [{key: value for key, value in case.items() if key != "media"} for case in paper.cases if _answered(case)]
+    if not cases:
+        return
+    inputs, references = evaluations._case_files(cases)
+    try:
+        validate_challenge_data(inputs=inputs, ground_truth=references, scorer_name=PROGRAM_ONLY[paper.kind],
+                                scorer_params=json.dumps({"language": paper.output_language or "bo"}))
+    except InvalidChallengeData as exc:
+        raise _refusal("Some correct texts cannot be used.", exc) from None
 
 
 def create(db, body, content, filename, media, user, now, storage_factory, max_media_bytes):
@@ -255,18 +333,56 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
         raise HTTPException(409, "These are the questions the paper has now.")
-    if db.query(PaperVersion.id).filter_by(paper_id=paper.id, version=paper.version).first() is None:
-        # The first change: until now the paper itself was the only copy.
-        _keep_version(db, paper, "", paper.created_at)
-    paper.cases = cases
-    paper.version += 1
-    paper.updated_at = now
+    _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
     _store(db, paper, media, storage_factory)
     if old_key:
         _remove_file(storage_factory, old_key)
     return paper
+
+
+def add_answers(db, paper, content, filename, now, note=""):
+    """Add or correct the texts of page images or recordings, matched by file.
+
+    An empty cell changes nothing, and examples that the table does not name
+    stay as they are, so the texts can come in parts. The files are never
+    touched here."""
+    if paper.kind not in MEDIA_KINDS:
+        raise HTTPException(422, "Only papers of page images or recordings get their correct texts this way.")
+    rows = _rows(content, filename)
+    if not rows:
+        raise HTTPException(422, "The table has no rows.")
+    named = [_media_row(row, number) for number, row in enumerate(rows, 1)]
+    _refuse_copies([media for media, _, _ in named])
+    known = {case["media"] for case in paper.cases}
+    for number, (media, _, _) in enumerate(named, 1):
+        if media not in known:
+            raise HTTPException(422, f'Row {number}: this paper has no file "{media[:200]}".')
+    changes = {media: (answer, chosen) for media, answer, chosen in named}
+    cases = []
+    for case in paper.cases:
+        answer, chosen = changes.get(case["media"], (None, None))
+        if answer is not None:
+            case = {**case, "reference": answer}
+        cases.append(_with_set(case, chosen) if chosen else case)
+    if cases == paper.cases:
+        raise HTTPException(409, "The table changes nothing: the paper has these texts now.")
+    _next_version(db, paper, cases, now)
+    paper.facts = facts(paper)
+    _check_texts(paper)
+    _keep_version(db, paper, note, now)
+    db.commit()
+    return paper
+
+
+def _next_version(db, paper, cases, now):
+    if db.query(PaperVersion.id).filter_by(paper_id=paper.id, version=paper.version).first() is None:
+        # The first change: until now the paper itself was the only copy.
+        _keep_version(db, paper, "", paper.created_at)
+    paper.cases = cases
+    paper.version += 1
+    paper.updated_at = now
 
 
 def _keep_version(db, paper, note, at):
@@ -278,7 +394,7 @@ def versions(db, paper):
     rows = (db.query(PaperVersion).options(defer(PaperVersion.cases)).filter_by(paper_id=paper.id)
             .order_by(PaperVersion.version.desc()))
     return [{"version": row.version, "question_count": row.facts.get("count", 0), "has_key": bool(row.facts.get("has_key")),
-             "note": row.note, "created_at": row.created_at} for row in rows]
+             **_counts(row.facts), "note": row.note, "created_at": row.created_at} for row in rows]
 
 
 def read_version(db, paper, number):
@@ -342,7 +458,8 @@ def _remove_file(storage_factory, key):
 
 
 def _questions(cases, with_answers):
-    return [{"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if with_answers else {})}
+    return [{"id": case["id"], "input": case["input"], **({"answer": case.get("reference")} if with_answers else {}),
+             **({"file": case["media"], "set": case.get("set", TEST)} if case.get("media") else {})}
             for case in cases]
 
 
@@ -353,7 +470,7 @@ def read(db, paper, user, *, detail=False):
         "name", "description", "kind", "task", "input_language", "output_language", "access", "maker",
         "license", "version", "created_at", "updated_at")}
     result.update(id=str(paper.id), question_count=paper.facts.get("count", 0), has_key=bool(paper.facts.get("has_key")),
-                  owned=user is not None and paper.owner_id == user.id, can_manage=owner,
+                  **_counts(paper.facts), owned=user is not None and paper.owner_id == user.id, can_manage=owner,
                   publisher=maker.username if maker else None, grading=grading(paper, user))
     if detail:
         result["questions"] = _questions(paper.cases, owner)
@@ -424,7 +541,7 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
         raise HTTPException(422, "Only the paper's owner can show the correct answers to the AI judge, and every question needs one.")
     owner = manages(paper, user)
     cases = [case if owner else {key: value for key, value in case.items() if key not in ("reference", "metadata")}
-             for case in paper.cases]
+             for case in test_cases(paper.cases)]
     body = body.model_copy(update=dict(task=paper.task, input_language=paper.input_language,
                                        output_language=paper.output_language))
     test = evaluations.create(db, body, user, now, commit=False)
@@ -432,15 +549,38 @@ def create_test(db, body, user, now, storage_factory, max_media_bytes):
     if chosen:
         storage = storage_factory()
         archive = io.BytesIO(storage.get(paper.media_key)) if paper.media_key else None
+        if archive and len(cases) < len(paper.cases):
+            archive = _only_files(archive, {case["media"] for case in cases})
         inputs, references = evaluations._case_files(cases)
-        return evaluations.configure_benchmark(
-            db, test, user, now, storage, category_id=_category(db, paper.task), scorer_name=chosen[0],
-            scorer_params=json.dumps(chosen[1]), inputs=inputs, ground_truth=references, media_archive=archive,
-            max_media_bytes=max_media_bytes, case_snapshot=cases)
+        try:
+            return evaluations.configure_benchmark(
+                db, test, user, now, storage, category_id=_category(db, paper.task), scorer_name=chosen[0],
+                scorer_params=json.dumps(chosen[1]), inputs=inputs, ground_truth=references, media_archive=archive,
+                max_media_bytes=max_media_bytes, case_snapshot=cases)
+        finally:
+            if archive:
+                archive.close()
     test.dataset_version = 1
     db.add(DatasetVersion(evaluation_id=test.id, version=1, cases=cases, created_by=user.id, created_at=now))
     db.commit()
     return test
+
+
+def _only_files(archive, names):
+    """A zip with only these files, on disk because it can be large: people
+    who take part in a test must not get the practice examples."""
+    kept = tempfile.TemporaryFile()
+    try:
+        with archive, zipfile.ZipFile(archive) as source, zipfile.ZipFile(kept, "w") as target:
+            for name in sorted(names):
+                info = source.getinfo(name)
+                with source.open(info) as file, target.open(copy.copy(info), "w") as out:
+                    shutil.copyfileobj(file, out)
+    except BaseException:
+        kept.close()
+        raise
+    kept.seek(0)
+    return kept
 
 
 def named(db, evaluation, user):
