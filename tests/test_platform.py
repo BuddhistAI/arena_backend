@@ -479,6 +479,10 @@ def test_script_benchmark_reuses_scorer_and_keeps_files_and_sync_private(client,
     # The page tells by this that nothing is ever published on GitHub.
     assert client.get(f"/challenges/{evaluation['benchmark_id']}", headers=user_headers).json()["evaluation_id"] == evaluation["id"]
     assert [row["evaluation_id"] for row in client.get("/challenges/list", headers=user_headers).json()] == [evaluation["id"]]
+    from test_model_submission import submit
+    sent = submit(client, user_headers, {"id": evaluation["benchmark_id"]}, predictions=jsonl({"id": "one", "prediction": "bodhisattva"}))
+    assert sent.status_code == 202, sent.text
+    assert [row["evaluation_id"] for row in client.get("/submissions/my", headers=user_headers).json()] == [evaluation["id"]]
 
 
 def test_script_draft_keeps_its_scorer_until_the_benchmark_locks_it(client, user_headers, category, storage):
