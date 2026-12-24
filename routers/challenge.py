@@ -59,7 +59,8 @@ async def list_challenges_with_category(db: db_dependency, user: Optional[User] 
     try:
         # Eager load the category relationship
         challenges = _live_challenges(db).options(joinedload(Challenge.category)).all()
-        return [challenge for challenge in challenges if (evaluation := platform_access.for_benchmark(db, challenge.id)) is None or platform_access.visible(db, evaluation, user)]
+        return [_with_evaluation(challenge, evaluation) for challenge in challenges
+                if (evaluation := platform_access.for_benchmark(db, challenge.id)) is None or platform_access.visible(db, evaluation, user)]
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
