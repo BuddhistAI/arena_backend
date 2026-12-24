@@ -23,14 +23,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, PaperCreate, PaperPatch, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, PaperCreate, PaperPatch, PledgeCreate, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import papers, studio_translation
+from service import drafts, papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -308,6 +308,44 @@ def add_paper_answers(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, answ
     paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
     paper = papers.add_answers(db, paper, *_question_file(answers_file), clock(), note.strip())
     return papers.read(db, paper, user, detail=True)
+
+
+@router.get("/papers/{paper_id}/drafts")
+def read_drafts(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The AIs' drafts for the owner, without the names of the AIs."""
+    return drafts.read(db, papers.lookup(db, paper_id, user, manage=True))
+
+
+@router.get("/papers/{paper_id}/drafts/options")
+def draft_options(paper_id: uuid.UUID, db: DB, user: Actor, gateway: ModelGateway = Depends(get_model_gateway)):
+    return drafts.options(db, papers.lookup(db, paper_id, user, manage=True), user, gateway)
+
+
+@router.post("/papers/{paper_id}/drafts", status_code=202)
+def start_drafts(paper_id: uuid.UUID, body: DraftsStart, db: DB, user: Actor, clock: Now,
+                 gateway: ModelGateway = Depends(get_model_gateway)):
+    """Spends money: at most ``max_usd``."""
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    drafts.start(db, paper, body, user, clock(), gateway)
+    return drafts.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/drafts/stop")
+def stop_drafts(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    paper = papers.lookup(db, paper_id, user, manage=True)
+    drafts.stop(db, paper, clock())
+    return drafts.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/drafts/file")
+def add_draft_file(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now, drafts_file: UploadFile = File(...),
+                   name: str = Form(..., min_length=1, max_length=120)):
+    """Texts by an AI that this site cannot call."""
+    if not name.strip():
+        raise HTTPException(422, "Give the AI a name.")
+    paper = papers.lookup(db, paper_id, user, manage=True, lock=True)
+    drafts.add_file(db, paper, name.strip(), *_question_file(drafts_file), clock())
+    return drafts.read(db, paper)
 
 
 @router.get("/papers/{paper_id}/versions/{version}")
