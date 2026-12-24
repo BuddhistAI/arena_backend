@@ -69,7 +69,9 @@ def start(db, paper, user, now, gateway, purpose, request_id, items, max_usd):
 
 
 def latest(db, paper, purpose, lock=False):
-    query = db.query(DraftRun).filter_by(paper_id=paper.id, purpose=purpose).order_by(DraftRun.created_at.desc())
+    """``purpose`` is one purpose or several."""
+    purposes = (purpose,) if isinstance(purpose, str) else purpose
+    query = db.query(DraftRun).filter(DraftRun.paper_id == paper.id, DraftRun.purpose.in_(purposes)).order_by(DraftRun.created_at.desc())
     return (query.with_for_update() if lock else query).first()
 
 
@@ -88,15 +90,15 @@ def state(db, paper, purpose):
     if run is None:
         return None
     rows = db.query(PaperTask.status).filter_by(run_id=run.id).all()
-    return {"status": run.status, "stopping": run.cancel_requested and run.status in drafts.ACTIVE, "total": len(rows),
+    return {"purpose": run.purpose, "status": run.status, "stopping": run.cancel_requested and run.status in drafts.ACTIVE, "total": len(rows),
             "done": sum(row.status == "done" for row in rows), "failed": sum(row.status == "failed" for row in rows),
             "spent_usd": float(run.spent_usd), "budget_usd": float(run.budget_usd), "cost_complete": run.cost_complete}
 
 
 def use(db, run, task, text, now):
     """Give an output to its purpose. The problem to keep, or None."""
-    from service import answer_key
-    handlers = {answer_key.PURPOSE: answer_key.use}
+    from service import answer_key, choices
+    handlers = {answer_key.PURPOSE: answer_key.use, choices.MAKE: choices.use_made, choices.CHECK: choices.use_checked, choices.REWRITE: choices.use_rewritten}
     try:
         with db.begin_nested():
             handlers[run.purpose](db, task, text, now)
