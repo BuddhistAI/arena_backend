@@ -558,7 +558,8 @@ def check_methods(paper, methods, scorer, user):
 
 def _category(db, task, user):
     """The category an old-style benchmark needs. The most used one of the
-    same kind of work, else one with a matching name, else the first."""
+    same kind of work, else one with a matching name, else a new one: no page
+    can add a category."""
     found = (db.query(Challenge.category_id).join(Evaluation, Evaluation.benchmark_id == Challenge.id)
              .filter(Evaluation.task == task).group_by(Challenge.category_id)
              .order_by(func.count().desc(), Challenge.category_id).first())
@@ -567,9 +568,10 @@ def _category(db, task, user):
     names = CATEGORIES.get(task, CATEGORIES["other"])
     row = (db.query(Category).filter(func.lower(func.trim(Category.name)).in_([name.lower() for name in names]))
            .order_by(Category.name, Category.id).first())
-    row = row or db.query(Category).order_by(Category.name, Category.id).first()
     if not row:
-        raise HTTPException(422, "No task category exists yet. Ask an administrator to add one.")
+        row = Category(name=names[0], created_by=user.id, updated_by=user.id)
+        db.add(row)
+        db.flush()  # saved together with the test, or not at all
     return row.id
 
 
