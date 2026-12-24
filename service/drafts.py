@@ -31,7 +31,7 @@ from decimal import ROUND_UP, Decimal
 from fastapi import HTTPException
 
 from models.funding import Credential
-from models.platform import AnswerGrade, Draft, DraftRun, Paper
+from models.platform import AnswerGrade, Draft, DraftRun, KeyAnswer, Paper, PaperTask
 from models.user import ADMIN_ROLE
 from ports.clock import utc_now
 from ports.model_gateway import (OPENROUTER, GenerationSettings, ModelGatewayError, ModelGatewayNoVisibleAnswer)
@@ -40,7 +40,7 @@ from service.platform_catalogue import LANGUAGES
 
 logger = logging.getLogger(__name__)
 
-PROBLEMS = ("no_answer", "failed", "interrupted", "cut", "too_long", "too_large", "format", "unreadable")
+PROBLEMS = ("no_answer", "failed", "interrupted", "cut", "unusable", "too_long", "too_large", "format", "unreadable")
 """Why there is no draft. The page has a sentence for each."""
 OF_THE_FILE = ("too_long", "too_large", "format", "unreadable")
 """Those that trying again cannot change."""
@@ -64,6 +64,9 @@ IMAGE_TOKENS = 8000
 IMAGE_SETTINGS = GenerationSettings(temperature=0, max_tokens=6000, exclude_reasoning=True, reasoning_effort="low")
 
 TEXT_SETTINGS = GenerationSettings(temperature=0, max_tokens=4096, exclude_reasoning=True, reasoning_effort="low")
+TASK_SETTINGS = GenerationSettings(temperature=0, max_tokens=6000, exclude_reasoning=True, reasoning_effort="low")
+TASKS = "tasks"
+"""Calls with their own instruction (``service.tasks``)."""
 ENVELOPE_TOKENS = 1024
 """More than a provider adds around a text."""
 
@@ -236,7 +239,7 @@ def stop(db, paper, now):
 
 
 def _latest(db, paper_id, lock=False):
-    query = db.query(DraftRun).filter_by(paper_id=paper_id).order_by(DraftRun.created_at.desc())
+    query = db.query(DraftRun).filter_by(paper_id=paper_id, purpose="drafts").order_by(DraftRun.created_at.desc())
     return (query.with_for_update() if lock else query).first()
 
 
@@ -272,7 +275,8 @@ def add_file(db, paper, name, content, filename, now):
     writer = FILE + name
     rows = {row.media: row for row in db.query(Draft).filter_by(paper_id=paper.id, writer=writer)}
     changed = [rows[media].id for media, text in texts.items() if media in rows and rows[media].output != text]
-    if changed and db.query(AnswerGrade.id).filter(AnswerGrade.draft_id.in_(changed)).first():
+    if changed and (db.query(AnswerGrade.id).filter(AnswerGrade.draft_id.in_(changed)).first()
+                    or db.query(KeyAnswer.id).filter(KeyAnswer.draft_id.in_(changed)).first()):
         raise HTTPException(409, "People have graded some of these answers. Send the new ones in under another name.")
     for media, text in texts.items():
         row = rows.get(media) or Draft(paper_id=paper.id, media=media, writer=writer)
@@ -323,6 +327,7 @@ def clear(db, paper):
         {"status": "cancelled", "completed_at": utc_now()}, synchronize_session=False)
     db.query(DraftRun).filter(DraftRun.paper_id == paper.id, DraftRun.status == "running").update(
         {"cancel_requested": True}, synchronize_session=False)
+    db.query(PaperTask).filter_by(paper_id=paper.id).delete(synchronize_session=False)
     db.query(Draft).filter_by(paper_id=paper.id).delete(synchronize_session=False)
 
 
@@ -341,7 +346,7 @@ class DraftWorker:
         with self.session_factory() as db:
             for run in db.query(DraftRun).filter(DraftRun.status == "running", DraftRun.updated_at < self.clock() - STALE).with_for_update(skip_locked=True):
                 # The process that ran it is gone. What its open calls cost is unknown.
-                for row in db.query(Draft).filter_by(run_id=run.id, status="running"):
+                for row in db.query(_table(run)).filter_by(run_id=run.id, status="running"):
                     row.status, row.problem = "failed", "interrupted"
                     run.unknown_usd += row.most_usd
                 run.status = "queued"
@@ -361,7 +366,7 @@ class DraftWorker:
             status = "failed"
         with self.session_factory() as db:
             run = db.get(DraftRun, identifier, with_for_update=True)
-            for row in db.query(Draft).filter_by(run_id=identifier, status="running"):
+            for row in db.query(_table(run)).filter_by(run_id=identifier, status="running"):
                 row.status, row.problem = "failed", "interrupted"
                 run.unknown_usd += row.most_usd
             run.status, run.completed_at, run.updated_at = status, self.clock(), self.clock()
@@ -371,14 +376,21 @@ class DraftWorker:
         with self.session_factory() as db:
             run = db.get(DraftRun, identifier)
             paper = db.get(Paper, run.paper_id)
-            answers = paper.kind in papers.ANSWER_KINDS
+            tasks = _table(run) is PaperTask
+            answers = tasks or paper.kind in papers.ANSWER_KINDS
             if paper.status != "active" or not (answers or paper.media_key):
                 return "cancelled"
             kind, stored, prices = paper.kind, paper.media_key, run.models
             language = (paper.input_language, paper.output_language) if answers else paper.input_language
-            questions = {key(case): (case["input"], None) for case in paper.cases} if answers else {}
-            waiting = [(row.id, row.media, row.writer, row.most_usd)
-                       for row in db.query(Draft).filter_by(run_id=identifier, status="waiting").order_by(Draft.media, Draft.writer)]
+            if tasks:
+                kind = TASKS
+                rows = db.query(PaperTask).filter_by(run_id=identifier, status="waiting").order_by(PaperTask.subject, PaperTask.id).all()
+                questions = {row.id: (row.prompt, row.system) for row in rows}
+                waiting = [(row.id, row.id, row.writer, row.most_usd) for row in rows]
+            else:
+                questions = {key(case): (case["input"], None) for case in paper.cases} if answers else {}
+                waiting = [(row.id, row.media, row.writer, row.most_usd)
+                           for row in db.query(Draft).filter_by(run_id=identifier, status="waiting").order_by(Draft.media, Draft.writer)]
             client = (funding.gateway(funding.credential(db, funding.scope_for(run.created_by), run.key_version))
                       if run.source == "personal" else self.gateway())
         calls, loaded = {}, {}
@@ -399,7 +411,7 @@ class DraftWorker:
                     except media_files.UnusableFile as exc:
                         self._save(identifier, draft, problem=exc.problem, cost=Decimal(0))
                         continue
-                    if not self._mark_running(draft):
+                    if not self._mark_running(draft, PaperTask if tasks else Draft):
                         ended = "cancelled"  # the paper's files were replaced or deleted
                         break
                     calls[pool.submit(self._call, client, kind, language, writer, prices[writer], *content)] = (draft, most)
@@ -418,9 +430,9 @@ class DraftWorker:
                 return "cancelled"
             return "budget_exhausted" if run.spent_usd + run.unknown_usd + open_usd + most > run.budget_usd else None
 
-    def _mark_running(self, draft):
+    def _mark_running(self, draft, table):
         with self.session_factory() as db:
-            changed = db.query(Draft).filter_by(id=draft, status="waiting").update({"status": "running", "updated_at": self.clock()})
+            changed = db.query(table).filter_by(id=draft, status="waiting").update({"status": "running", "updated_at": self.clock()})
             db.commit()
             return bool(changed)
 
@@ -430,6 +442,8 @@ class DraftWorker:
         try:
             if kind == "recordings":
                 answer = client.transcribe(writer, content, form, language.split("-")[0] if language else None)
+            elif kind == TASKS:
+                answer = client.complete(writer, form, content, priced(TASK_SETTINGS, prices))
             elif kind in papers.ANSWER_KINDS:
                 answer = client.complete(writer, _answer_instruction(kind, *language), content, priced(TEXT_SETTINGS, prices))
             else:
@@ -458,11 +472,18 @@ class DraftWorker:
             else:
                 run.spent_usd += cost
             run.updated_at = now
-            row = db.get(Draft, draft)
+            row = db.get(_table(run), draft)
             if row:
+                if text is not None and run.purpose != "drafts":
+                    from service import tasks
+                    problem = tasks.use(db, run, row, text, now)
                 row.status, row.output, row.problem, row.cost_usd = "failed" if problem else "done", text, problem, cost
                 row.updated_at = now
             db.commit()
+
+
+def _table(run):
+    return Draft if run.purpose == "drafts" else PaperTask
 
 
 def priced(settings, prices):
