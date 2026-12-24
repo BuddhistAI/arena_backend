@@ -103,9 +103,6 @@ def test_drafts_become_correct_texts_only_through_a_person(client, admin_headers
 def test_a_file_that_cannot_be_understood_never_goes_into_a_test(client, admin_headers, storage, db):
     from test_papers import start as make_test
 
-    admin = db.query(User).filter_by(role="admin").one().id
-    db.add(Category(name="STT", created_by=admin, updated_by=admin))
-    db.commit()
     clips = recordings(client, admin_headers, practice=0)
     for name in ("clip-1.wav", "clip-2.wav"):
         save(client, admin_headers, clips, name, TASHI)
