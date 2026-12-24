@@ -42,6 +42,10 @@ TASKS = {"written": "question_answer", "translations": "translation", "letters":
          "pages": "ocr", "recordings": "transcription"}
 """The kind of work of each kind of paper; "other" names its own."""
 
+CATEGORIES = {"translation": ("MT", "Translation"), "transcription": ("STT", "ASR"), "ocr": ("OCR",),
+              "question_answer": ("MCQ", "QA"), "other": ("Other",)}
+"""The category names of each kind of work; the first is for a new category."""
+
 PROGRAM_ONLY = {"letters": "mcq_accuracy", "pages": "cer", "recordings": "cer"}
 """The kinds only a program can grade, with the program."""
 
@@ -560,8 +564,7 @@ def _category(db, task):
              .order_by(func.count().desc(), Challenge.category_id).first())
     if found:
         return found[0]
-    names = {"translation": ("mt", "translation"), "transcription": ("stt", "asr"), "ocr": ("ocr",),
-             "question_answer": ("mcq", "qa")}.get(task, ())
+    names = [name.lower() for name in CATEGORIES.get(task, CATEGORIES["other"])]
     rows = db.query(Category).order_by(Category.name, Category.id).all()
     if not rows:
         raise HTTPException(422, "No task category exists yet. Ask an administrator to add one.")
