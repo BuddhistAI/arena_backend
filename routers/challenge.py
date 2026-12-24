@@ -47,6 +47,11 @@ def _challenge_or_404(db: Session, challenge_id: UUID) -> Challenge:
     return challenge
 
 
+def _with_evaluation(challenge: Challenge, evaluation) -> Challenge:
+    challenge.evaluation_id = evaluation.id if evaluation else None
+    return challenge
+
+
 # for listing all challenges
 
 @router.get("/list", response_model=List[ChallengeWithCategoryRead])
@@ -96,8 +101,9 @@ def admin_get_challenge(
 
 @router.get("/{challenge_id}", response_model=ChallengeRead)
 async def get_challenge(db: db_dependency, challenge_id: UUID = Path(..., description="This is the ID of the challenge"), user: Optional[User] = Depends(get_optional_user)):
-    platform_access.guard_benchmark(db, challenge_id, user)
-    return _live_challenge_or_404(db, challenge_id)
+    evaluation = platform_access.for_benchmark(db, challenge_id)
+    platform_access.guard(db, evaluation, user)
+    return _with_evaluation(_live_challenge_or_404(db, challenge_id), evaluation)
 
 
 @router.get(
