@@ -24,14 +24,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, GradesSave, KeyConfirm, KeyStart, ChoicesConfirm, ChoicesStart, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, GradesSave, KeyConfirm, KeyStart, ChoicesConfirm, ChoicesStart, JudgeStart, JudgeUse, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import answer_key, choices, corrections, drafts, grades, media_files, tasks, papers, studio_translation
+from service import answer_judge, answer_key, choices, corrections, drafts, grades, media_files, tasks, papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -579,6 +579,41 @@ def publish_choices(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
 @router.delete("/papers/{paper_id}/choices/{choice_id}", status_code=204)
 def remove_choices(paper_id: uuid.UUID, choice_id: uuid.UUID, db: DB, user: Actor):
     choices.remove(db, _graded(db, paper_id, user), choice_id)
+
+
+@router.get("/papers/{paper_id}/judge")
+def read_judge(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The paper's AI judge for the owner: how well it agrees with people, and its scores."""
+    return answer_judge.read(db, _graded(db, paper_id, user, lock=False))
+
+
+@router.get("/papers/{paper_id}/judge/options")
+def judge_options(paper_id: uuid.UUID, db: DB, user: Actor, purpose: Literal["trial", "judge"] = "trial", with_key: bool = False,
+                  gateway: ModelGateway = Depends(get_model_gateway)):
+    return answer_judge.options(db, _graded(db, paper_id, user, lock=False), user, gateway, purpose, with_key)
+
+
+@router.post("/papers/{paper_id}/judge", status_code=202)
+def start_judge(paper_id: uuid.UUID, body: JudgeStart, db: DB, user: Actor, clock: Now, gateway: ModelGateway = Depends(get_model_gateway)):
+    """Spends money: at most ``max_usd``."""
+    paper = _graded(db, paper_id, user)
+    answer_judge.start(db, paper, body, user, clock(), gateway)
+    return answer_judge.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/judge/stop")
+def stop_judge(paper_id: uuid.UUID, db: DB, user: Actor, clock: Now):
+    paper = _graded(db, paper_id, user, lock=False)
+    tasks.stop(db, paper, answer_judge.PURPOSES, clock())
+    return answer_judge.read(db, paper)
+
+
+@router.post("/papers/{paper_id}/judge/use")
+def use_judge(paper_id: uuid.UUID, body: JudgeUse, db: DB, user: Actor, clock: Now):
+    """Turn the judge on, after seeing its agreement with people."""
+    paper = _graded(db, paper_id, user)
+    answer_judge.turn_on(db, paper, body, user, clock())
+    return answer_judge.read(db, paper)
 
 
 def _graded(db, paper_id, user, *, lock=True):
