@@ -57,6 +57,62 @@ class Paper(Base):
     updated_at = Column(DateTime, nullable=False, default=now, onupdate=now)
 
 
+class DraftRun(Base):
+    """AIs writing first drafts of the texts of a paper's recordings or page
+    images (``service.drafts``). Like ``AiRun``, it keeps its row as the
+    record of what was spent, also when the paper is deleted."""
+    __tablename__ = "platform_draft_run"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued','running','completed','failed','cancelled','budget_exhausted')", name="ck_platform_draft_run_status"),
+        CheckConstraint("source IN ('personal','platform')", name="ck_platform_draft_run_source"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False, index=True)
+    # Whose OpenRouter key pays. A personal key is pinned to its version.
+    source = Column(String(16), nullable=False)
+    key_version = Column(String, nullable=True)
+    # The name and price of each model by its id, as they were when the run started.
+    models = Column(JSON, nullable=False)
+    status = Column(String(20), nullable=False, default="queued", index=True)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    budget_usd = Column(Numeric(18, 8), nullable=False)
+    spent_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    # The most that calls with an unknown outcome can have cost.
+    unknown_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False, default=now)
+    updated_at = Column(DateTime, nullable=False, default=now)
+    completed_at = Column(DateTime, nullable=True)
+
+    @property
+    def cost_complete(self):
+        return not self.unknown_usd
+
+
+class Draft(Base):
+    """One AI's text of one recording or page image. Never a correct text."""
+    __tablename__ = "platform_draft"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "media", "writer", name="uq_platform_draft"),
+        CheckConstraint("status IN ('waiting','running','done','failed')", name="ck_platform_draft_status"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    # None for a text that was sent in as a file.
+    run_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft_run.id"), nullable=True, index=True)
+    media = Column(Text, nullable=False)
+    # The model's id, or "file:" and the name its texts were sent in under.
+    # Never shown next to a text: the name must not influence who corrects it.
+    writer = Column(String(200), nullable=False)
+    status = Column(String(16), nullable=False)
+    output = Column(Text, nullable=True)
+    # A word that the page puts into a sentence (``service.drafts.PROBLEMS``).
+    problem = Column(String(40), nullable=True)
+    most_usd = Column(Numeric(18, 8), nullable=False, default=0)
+    cost_usd = Column(Numeric(18, 8), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=now)
+
+
 class PaperVersion(Base):
     """The questions of an exam paper at one version, for its owner. Written
     when the questions are first replaced, for the old and the new version, so
