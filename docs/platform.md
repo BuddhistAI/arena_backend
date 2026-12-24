@@ -149,6 +149,22 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   `reference`, `accepted` has all of them with who confirmed them and when, and
   `guide` the guide. All three are private. In a test an AI judge that may read
   correct answers gets them as one text.
+- Graded answers also become multiple choice (`service/choices.py`; table
+  `platform_choice_question`). `POST /platform/papers/{id}/choices` starts a
+  `purpose`: `choices` makes one to three questions from each open question
+  with a confirmed answer and an answer that every expert called wrong;
+  `giveaway` shows the choices without the question to four AIs in three
+  orders; `rewrite` words those again that the AIs guessed more often than by
+  luck (one-sided binomial test, 5%). A wrong choice needs exact words of a
+  wrong answer, never of a partly correct one. `PUT .../choices` confirms one
+  question; choices can be corrected or removed there, not added.
+  `POST .../choices/publish` puts the confirmed questions that are not guessed
+  into a paper of kind `letters` whose `made_from` names this one, or into its
+  next version. Each of its cases has a `group` (the open question) and
+  privately `made_from` (the point, and the AI behind each choice).
+- Questions of one `group` count together as one in the score
+  (`service/question_groups.py`): the headline is the average over the groups,
+  and `score_details.groups` says how many there are.
 - Such calls to AIs (`service/tasks.py`; table `platform_paper_task`) use the
   worker, the limits and the payer of the drafts. `platform_draft_run.purpose`
   says what a run is for, and each row keeps exactly what was sent.
