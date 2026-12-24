@@ -473,6 +473,8 @@ def test_script_benchmark_reuses_scorer_and_keeps_files_and_sync_private(client,
         assert client.get(path).status_code == 404, path
     assert client.get("/results/debug/all-data").json()["challenges"] == []
     assert client.get(f"/challenges/{evaluation['benchmark_id']}/download/dataset", headers=user_headers, follow_redirects=False).status_code == 307
+    link = f"/challenges/{evaluation['benchmark_id']}/download/dataset/link"
+    assert client.get(link).status_code == 404
     # The page tells by this that nothing is ever published on GitHub.
     assert client.get(f"/challenges/{evaluation['benchmark_id']}", headers=user_headers).json()["evaluation_id"] == evaluation["id"]
     assert [row["evaluation_id"] for row in client.get("/challenges/list", headers=user_headers).json()] == [evaluation["id"]]
