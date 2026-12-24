@@ -28,6 +28,7 @@ from service.submission_intake import SubmissionForm, SubmissionIntake, Submissi
 from submission_worker import SubmissionQueue, get_queue_stats, get_submission_queue
 from submission_cache import get_cache_stats
 from auth import get_current_active_user, get_optional_user, require_admin
+from models.platform import Evaluation
 from models.submission import SubmissionStatus
 from service import platform_access
 import datetime
@@ -71,7 +72,12 @@ async def list_my_submissions(
     current_user: User = Depends(get_current_active_user)
 ) -> List[models.Submission]:
     """List submissions created by the current authenticated user."""
-    return models.Submission.live(db).filter(models.Submission.user_id == current_user.id).all()
+    submissions = models.Submission.live(db).filter(models.Submission.user_id == current_user.id).all()
+    tests = dict(db.query(Evaluation.benchmark_id, Evaluation.id).filter(
+        Evaluation.benchmark_id.in_({submission.challenge_id for submission in submissions})))
+    for submission in submissions:
+        submission.evaluation_id = tests.get(submission.challenge_id)
+    return submissions
 
 @router.get("/preferred-models", response_model=List[str])
 def list_preferred_models(db: db_dependency, viewer: Optional[User] = Depends(get_optional_user)) -> List[str]:
