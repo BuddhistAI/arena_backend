@@ -52,6 +52,9 @@ PROGRAM_ONLY = {"letters": "mcq_accuracy", "pages": "cer", "recordings": "cer"}
 MEDIA_KINDS = {"pages", "recordings"}
 """The kinds with files, whose correct texts may come later."""
 
+ANSWER_KINDS = {"written", "translations"}
+"""The kinds whose answers experts grade one by one (``service.grades``)."""
+
 PRACTICE, TEST = "practice", "test"
 MAX_PAPERS = 200
 MAX_QUESTIONS_BYTES = 10 * 1024 * 1024
@@ -352,7 +355,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
-    from service import corrections, drafts
+    from service import corrections, drafts, grades
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -360,6 +363,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
+    grades.clear(db, paper)
     drafts.clear(db, paper)
     corrections.clear(db, paper)
     _store(db, paper, media, storage_factory)
@@ -474,7 +478,8 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
-    from service import corrections, drafts
+    from service import corrections, drafts, grades
+    grades.clear(db, paper)
     drafts.clear(db, paper)
     corrections.clear(db, paper, checkers=True)
     db.query(PaperVersion).filter_by(paper_id=paper.id).delete(synchronize_session=False)

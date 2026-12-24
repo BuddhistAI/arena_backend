@@ -122,6 +122,20 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   understood (`unclear_count`) count for nothing and never go into a test.
   `GET .../texts/results` is the early ranking, the only place with the names of
   the AIs. `writing_rules` is a field of the paper, for its owner and checkers.
+- For questions and translations the same endpoints let AIs answer
+  (`papers.ANSWER_KINDS`): every AI answers every question once, `file` is the
+  id of the question, and `POST .../drafts/file` takes the columns
+  `question` (its words or its id) and `answer`. Experts grade the answers (`service/grades.py`; table
+  `platform_answer_grade`). `POST /platform/papers/{id}/graders` invites one,
+  who can then read `GET .../grades` and `GET .../grades/item?question=` and
+  save with `PUT .../grades`: for each answer a `score` (0 to 100), a `verdict`
+  (`correct`, `partly`, `wrong`), a `note` and `marks` on selected words, with
+  offsets in Unicode characters. A grade counts once it has a score and a
+  verdict; an older `revision` answers 409, and then nothing is saved. Experts
+  see neither the correct answers, nor the names of the AIs, nor the grades of
+  others. The owner reads everything in `GET .../grades/notes` and the scores of
+  the AIs in `GET .../grades/results`. Graded answers that came as a file
+  cannot be replaced.
 - The owner sees every version in `versions` and reads the questions of one with
   `GET /platform/papers/{id}/versions/{version}`. Zip files of older versions
   are not kept. Deleting a paper deletes its versions.

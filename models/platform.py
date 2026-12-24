@@ -147,8 +147,37 @@ class PaperText(Base):
     checked_at = Column(DateTime, nullable=True)
 
 
+class AnswerGrade(Base):
+    """What one person thinks of one AI's answer (``service.grades``). It
+    counts once it has a score and a verdict; before that it is being written."""
+    __tablename__ = "platform_answer_grade"
+    __table_args__ = (
+        UniqueConstraint("draft_id", "user_id", name="uq_platform_answer_grade"),
+        CheckConstraint("score BETWEEN 0 AND 100", name="ck_platform_answer_grade_score"),
+        CheckConstraint("verdict IN ('correct','partly','wrong')", name="ck_platform_answer_grade_verdict"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    draft_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft.id"), nullable=False)
+    user_id = Column(String, ForeignKey("user.id"), nullable=False)
+    score = Column(Integer, nullable=True)
+    verdict = Column(String(16), nullable=True)
+    note = Column(Text, nullable=False, default="")
+    # Notes on selected words: {"start", "end", "quote", "note"}, with offsets
+    # in Unicode characters of the answer.
+    marks = Column(JSON, nullable=False, default=list)
+    # Counts every change, so that an older open page cannot overwrite a newer one.
+    revision = Column(Integer, nullable=False, default=1)
+    updated_at = Column(DateTime, nullable=False, default=now)
+
+    @property
+    def complete(self):
+        return self.score is not None and self.verdict is not None
+
+
 class PaperChecker(Base):
-    """A second person who may see the files and finished texts of a paper."""
+    """A second person who may see the files and finished texts of a paper,
+    or an expert who may grade the answers to its questions."""
     __tablename__ = "platform_paper_checker"
     paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), primary_key=True)
     user_id = Column(String, ForeignKey("user.id"), primary_key=True)

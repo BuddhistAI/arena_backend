@@ -24,14 +24,14 @@ from ports.model_gateway import ModelGateway, ModelGatewayError, get_model_gatew
 from ports.object_storage import ObjectStorage, get_object_storage, get_object_storage_lazily
 from ports.skill_source import SkillSource, SkillSourceError, SkillSourceNotFound, get_skill_source
 from schemas.arena_model import OpenRouterListRead, OpenRouterModelRead
-from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
+from schemas.platform import AiRunCreate, BudgetUpdate, EvaluationCreate, EvaluationPatch, MemberAdd, ModelAssistantRequest, ModelSuggestionRequest, DraftsStart, GradesSave, PaperCreate, PaperPatch, PledgeCreate, TextCheck, TextSave, ResourceCreate, ResourceStatus, ResourceWrite, Review, TermCreate, TermNames
 from service import arena_model_pool, arena_skills, platform_access as access, platform_ai as ai, platform_catalogue as catalogue, platform_community as community, platform_evaluations as evaluations
 from service.challenge_data import media_archive_size_limit
 from service import reviewer_photos, scholar
 from service import model_advisor as advisor, model_assistant as assistant, source_keys
 from service import platform_evidence as evidence
 from service import platform_terms as terms
-from service import corrections, drafts, media_files, papers, studio_translation
+from service import corrections, drafts, grades, media_files, papers, studio_translation
 from service.submission_download import DownloadNotFound, presigned_download_url
 
 from service.funding import catalogue as provider_catalogue
@@ -423,6 +423,62 @@ def remove_checker(paper_id: uuid.UUID, user_id: str, db: DB, user: Actor):
     paper = _corrected(db, paper_id, user)
     corrections.remove_checker(db, paper, user_id)
     return corrections.read(db, paper, user, corrections.OWNER)
+
+
+@router.get("/papers/{paper_id}/grades")
+def read_grades(paper_id: uuid.UUID, db: DB, user: Actor):
+    """Every question with the person's own progress, for the owner and the
+    experts they invited."""
+    paper, role = grades.lookup(db, paper_id, user)
+    return grades.read(db, paper, user, role)
+
+
+@router.get("/papers/{paper_id}/grades/item")
+def read_answers(paper_id: uuid.UUID, db: DB, user: Actor, question: str = Query(..., max_length=1000)):
+    """One question with all its answers and the person's own grades."""
+    paper, _ = grades.lookup(db, paper_id, user)
+    return grades.item(db, paper, user, question)
+
+
+@router.put("/papers/{paper_id}/grades")
+def save_grades(paper_id: uuid.UUID, body: GradesSave, db: DB, user: Actor, clock: Now):
+    paper, _ = grades.lookup(db, paper_id, user, lock=True)
+    grades.save(db, paper, body, user, clock())
+    return grades.item(db, paper, user, body.question)
+
+
+@router.get("/papers/{paper_id}/grades/notes")
+def read_grade_notes(paper_id: uuid.UUID, db: DB, user: Actor):
+    """Every grade and note of every person, for the owner."""
+    return {"items": grades.notes(db, _graded(db, paper_id, user, lock=False))}
+
+
+@router.get("/papers/{paper_id}/grades/results")
+def grade_results(paper_id: uuid.UUID, db: DB, user: Actor):
+    """The AIs by their grades, with their names, for the owner."""
+    return grades.results(db, _graded(db, paper_id, user, lock=False))
+
+
+@router.post("/papers/{paper_id}/graders")
+def add_grader(paper_id: uuid.UUID, body: MemberAdd, db: DB, user: Actor, clock: Now):
+    paper = _graded(db, paper_id, user)
+    corrections.add_checker(db, paper, body, user, clock())
+    return grades.read(db, paper, user, grades.OWNER)
+
+
+@router.delete("/papers/{paper_id}/graders/{user_id:path}")
+def remove_grader(paper_id: uuid.UUID, user_id: str, db: DB, user: Actor):
+    paper = _graded(db, paper_id, user)
+    corrections.remove_checker(db, paper, user_id)
+    return grades.read(db, paper, user, grades.OWNER)
+
+
+def _graded(db, paper_id, user, *, lock=True):
+    """The paper with answers, for its owner only."""
+    paper, role = grades.lookup(db, paper_id, user, lock=lock)
+    if role != grades.OWNER:
+        raise HTTPException(403, "Only the owner of this paper can do this.")
+    return paper
 
 
 def _corrected(db, paper_id, user, *, lock=True):

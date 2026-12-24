@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 from models.platform import Draft, DraftRun
 from ports.model_gateway import OPENROUTER, GatewayModel, SpeechModel, Usage
 from service import drafts, funding
-from test_papers import ROOT, paper
+from test_papers import ROOT, jsonl, paper
 
 SPEECH = [SpeechModel("openai/whisper-large-v3", "Whisper Large V3", second_price=Decimal("0.0001")),
           SpeechModel("a/two", "Two", second_price=Decimal("0.0002")),
@@ -263,8 +263,8 @@ def test_only_the_owner_sees_and_starts_drafts(client, user_headers, make_user, 
                  json=dict(access="public", maker="M", license="CC0", rights_confirmed=True))
     start(client, other, clips, expect=403)
     assert client.get(f"{ROOT}/{clips['id']}/drafts", headers=other).status_code == 403
-    written = paper(client, user_headers)
-    assert client.get(f"{ROOT}/{written['id']}/drafts", headers=user_headers).status_code == 422
+    texts = paper(client, user_headers, kind="letters", content=jsonl({"question": "A or B?", "answer": "A"}))
+    assert client.get(f"{ROOT}/{texts['id']}/drafts", headers=user_headers).status_code == 422
 
 
 def test_texts_of_other_ais_come_as_a_file(client, user_headers):

@@ -224,18 +224,20 @@ def clear(db, paper, *, checkers=False):
 
 
 def add_checker(db, paper, body, actor, now):
+    """Let another person check the texts, or grade the answers."""
+    grades = paper.kind in papers.ANSWER_KINDS
     person = find_user(db, body)
     if person.id == paper.owner_id:
-        raise HTTPException(422, "Choose another person: nobody checks their own texts.")
+        raise HTTPException(422, "The owner can grade already." if grades else "Choose another person: nobody checks their own texts.")
     if db.get(PaperChecker, (paper.id, person.id)):
-        raise HTTPException(409, "This person can check already.")
+        raise HTTPException(409, "This person can grade already." if grades else "This person can check already.")
     db.add(PaperChecker(paper_id=paper.id, user_id=person.id, added_by=actor.id, created_at=now))
     db.commit()
 
 
 def remove_checker(db, paper, user_id):
     if not db.query(PaperChecker).filter_by(paper_id=paper.id, user_id=user_id).delete(synchronize_session=False):
-        raise HTTPException(404, "This person does not check here.")
+        raise HTTPException(404, "This person was not invited here.")
     db.commit()
 
 

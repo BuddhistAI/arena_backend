@@ -261,6 +261,29 @@ class TextCheck(Fields):
     revision: int = Field(ge=1)
 
 
+class AnswerMark(Fields):
+    """Selected words of an answer and what is wrong with them."""
+    start: int = Field(ge=0)
+    end: int = Field(ge=1)
+    note: str = Field(min_length=1, max_length=2000)
+
+
+class AnswerGradeSave(Fields):
+    answer: uuid.UUID
+    score: Optional[int] = Field(None, ge=0, le=100)
+    verdict: Optional[Literal["correct", "partly", "wrong"]] = None
+    note: str = Field("", max_length=4000)
+    marks: list[AnswerMark] = Field(default_factory=list, max_length=50)
+    # The one the page has read; 0 for an answer the person has not graded.
+    revision: int = Field(ge=0)
+
+
+class GradesSave(Fields):
+    """One person's grades of the answers to one question."""
+    question: str = Field(min_length=1, max_length=1000)
+    grades: list[AnswerGradeSave] = Field(min_length=1, max_length=50)
+
+
 class DraftsStart(Fields):
     """AIs for the drafts of a paper's texts: chosen ones, or ``again`` for
     the drafts that are still missing."""
