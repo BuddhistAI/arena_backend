@@ -156,9 +156,10 @@ def _checkers(gateway):
 
 def options(db, paper, user, gateway, purpose):
     items = _items(db, paper, purpose)
-    result = tasks.options(db, user, gateway, [item[1:] for item in items])
+    result = tasks.options(db, user, gateway, purpose, [item[1:] for item in items])
     if purpose == CHECK:
-        chosen = [model for model in result["models"] if model["id"] in _checkers(gateway)]
+        checkers = set(_checkers(gateway))
+        chosen = [model for model in result["models"] if model["id"] in checkers]
         result.update(count=len({subject for subject, _, _ in items}), models=[
             {"id": CHECK, "name": ", ".join(model["name"] for model in chosen), "first": True,
              "most_usd": sum(model["most_usd"] for model in chosen)}] if chosen else [])

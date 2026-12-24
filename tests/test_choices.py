@@ -146,7 +146,11 @@ def test_choices_that_give_the_answer_away_are_written_again(client, admin_heade
     source, first = made
     for question in shown(client, admin_headers, source, first)["questions"]:
         confirm(client, admin_headers, source, question)
+    listed, list_models = [], ais.list_models
+    ais.list_models = lambda: (listed.append(1), list_models())[1]
     options = paths(client, admin_headers, source, "/options", params={"purpose": "giveaway"})
+    assert len(listed) <= 2  # the list is long, so it is not read again for each AI
+    ais.list_models = list_models
     assert options["count"] == 2 and len(options["models"]) == 1
 
     # Every AI finds the right one, wherever it stands.
@@ -158,6 +162,7 @@ def test_choices_that_give_the_answer_away_are_written_again(client, admin_heade
 
     def complete(model, system, user, settings):
         with lock:
+            assert settings.max_tokens == 1000
             seen.append(user)
             ais.script(model, output=finds(user))
             return real(model, system, user, settings)

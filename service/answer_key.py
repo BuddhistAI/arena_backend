@@ -79,7 +79,7 @@ def _prompt(case, graded):
 
 
 def options(db, paper, user, gateway):
-    return tasks.options(db, user, gateway, [(INSTRUCTION, _prompt(*entry)) for entry in _to_make(db, paper)])
+    return tasks.options(db, user, gateway, PURPOSE, [(INSTRUCTION, _prompt(*entry)) for entry in _to_make(db, paper)])
 
 
 def start(db, paper, body, user, now, gateway):

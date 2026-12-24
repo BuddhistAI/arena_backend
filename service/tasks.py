@@ -6,6 +6,7 @@ those of ``service.drafts``.
 """
 import json
 import logging
+from dataclasses import replace
 from decimal import ROUND_UP, Decimal
 
 from fastapi import HTTPException
@@ -15,21 +16,28 @@ from service import drafts
 
 logger = logging.getLogger(__name__)
 MAX_TASKS = 2000
+SHORT = {"giveaway": 1000}
+"""The most tokens an AI may write for a purpose with a short answer. It
+bounds the cost shown before the start."""
 
 
-def most(prices, system, prompt):
+def settings(purpose):
+    return replace(drafts.TASK_SETTINGS, max_tokens=SHORT.get(purpose, drafts.TASK_SETTINGS.max_tokens))
+
+
+def most(purpose, prices, system, prompt):
     """The most one call can cost, in USD. A token is at least one byte."""
     sent = drafts.ENVELOPE_TOKENS + len(system.encode()) + len(prompt.encode())
-    return (sent * Decimal(prices["prompt"]) + drafts.TASK_SETTINGS.max_tokens * Decimal(prices["completion"])).quantize(
+    return (sent * Decimal(prices["prompt"]) + settings(purpose).max_tokens * Decimal(prices["completion"])).quantize(
         Decimal("0.000001"), ROUND_UP)
 
 
-def options(db, user, gateway, items):
+def options(db, user, gateway, purpose, items):
     """The AIs with the most that each costs for all ``items``, which are
     pairs of an instruction and a prompt."""
     return {"payer": drafts.payer(db, user), "count": len(items),
             "models": [{"id": identifier, "name": model["name"], "first": model["first"],
-                        "most_usd": float(sum((most(model["prices"], *item) for item in items), Decimal(0)))}
+                        "most_usd": float(sum((most(purpose, model["prices"], *item) for item in items), Decimal(0)))}
                        for identifier, model in drafts.models_for("written", gateway).items()]}
 
 
@@ -57,7 +65,7 @@ def start(db, paper, user, now, gateway, purpose, request_id, items, max_usd):
     run = DraftRun(id=request_id, paper_id=paper.id, created_by=user.id, purpose=purpose, status="queued", created_at=now, updated_at=now,
                    models={writer: {**offered[writer]["prices"], "name": offered[writer]["name"]} for writer in writers}, spent_usd=0, unknown_usd=0)
     rows = [PaperTask(paper_id=paper.id, run_id=run.id, subject=subject, writer=writer, system=system, prompt=prompt, status="waiting",
-                      most_usd=most(offered[writer]["prices"], system, prompt), updated_at=now) for subject, writer, system, prompt in items]
+                      most_usd=most(purpose, offered[writer]["prices"], system, prompt), updated_at=now) for subject, writer, system, prompt in items]
     run.budget_usd = sum((row.most_usd for row in rows), Decimal(0))
     if run.budget_usd > max_usd + Decimal("0.000001"):
         raise HTTPException(409, "The price has changed. Check the new cost and start again.")
