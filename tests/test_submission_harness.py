@@ -39,6 +39,8 @@ def test_a_signed_in_user_lists_only_their_own_submissions(
 
     assert [s["id"] for s in mine.json()] == [submission_id]
     assert someone_elses.json() == []
+    # A public Challenge belongs to no platform test: its answers do go to GitHub.
+    assert mine.json()[0]["evaluation_id"] is None
 
 
 def test_queued_work_waits_until_the_submission_worker_is_drained(
