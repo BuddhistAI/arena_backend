@@ -50,6 +50,8 @@ class Paper(Base):
     # What lists and rules need to know about the cases without loading them
     # (``service.papers.facts``), written together with them.
     facts = Column(JSON, nullable=False, default=dict)
+    # How the correct texts are written: numbers, abbreviations and so on.
+    writing_rules = Column(Text, nullable=False, default="", server_default="")
     # A private zip with the images or recordings the cases name in "media".
     media_key = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="active")
@@ -111,6 +113,47 @@ class Draft(Base):
     most_usd = Column(Numeric(18, 8), nullable=False, default=0)
     cost_usd = Column(Numeric(18, 8), nullable=True)
     updated_at = Column(DateTime, nullable=False, default=now)
+
+
+class PaperText(Base):
+    """What a person made of one recording or page image: the text, and the
+    draft it began with. It becomes a correct text only when the owner puts
+    it into the paper (``service.corrections.publish``)."""
+    __tablename__ = "platform_paper_text"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "media", name="uq_platform_paper_text"),
+        CheckConstraint("status IN ('started','done','unclear')", name="ck_platform_paper_text_status"),
+        CheckConstraint("check_status IN ('agreed','differs','settled')", name="ck_platform_paper_text_check"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    media = Column(Text, nullable=False)
+    text = Column(Text, nullable=False, default="")
+    status = Column(String(16), nullable=False)
+    # The draft it began with and which AI wrote it (``Draft.writer``); both
+    # None for a text that was written without a draft.
+    writer = Column(String(200), nullable=True)
+    draft = Column(Text, nullable=True)
+    corrected_by = Column(String, ForeignKey("user.id"), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=now)
+    # Counts every change, so that an older open page cannot overwrite a newer one.
+    revision = Column(Integer, nullable=False, default=1)
+    # The version of the paper that has it; None while the paper does not.
+    paper_version = Column(Integer, nullable=True)
+    # The second person's text; None with a check_status means "cannot be understood".
+    check_status = Column(String(16), nullable=True)
+    check_text = Column(Text, nullable=True)
+    checked_by = Column(String, ForeignKey("user.id"), nullable=True)
+    checked_at = Column(DateTime, nullable=True)
+
+
+class PaperChecker(Base):
+    """A second person who may see the files and finished texts of a paper."""
+    __tablename__ = "platform_paper_checker"
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), primary_key=True)
+    user_id = Column(String, ForeignKey("user.id"), primary_key=True)
+    added_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
 
 
 class PaperVersion(Base):
