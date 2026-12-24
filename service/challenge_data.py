@@ -118,6 +118,19 @@ def validate_challenge_data(
     )
 
 
+def check_media_archive(inputs: bytes, archive: Optional[BinaryIO], max_bytes: int = MAX_MEDIA_ARCHIVE_BYTES) -> None:
+    """Check only the files: every Input's ``media`` is in the zip, and the
+    zip is safe to unpack. Needs no Ground Truth.
+
+    Raises:
+        InvalidChallengeData: listing every problem found.
+    """
+    errors: List[FormError] = []
+    _check_media(inputs, archive, max_bytes, errors)
+    if errors:
+        raise InvalidChallengeData(errors)
+
+
 def _id_mismatch_errors(exc: scorer_catalogue.IdMismatchError) -> List[FormError]:
     return id_mismatch_errors(
         exc,

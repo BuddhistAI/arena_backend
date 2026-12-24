@@ -359,3 +359,181 @@ def test_long_texts_need_a_key_for_a_program(client, user_headers):
     spans = [{"start": 0, "end": 10, "tag": "part"}]
     made = paper(client, user_headers, jsonl({**long_text, "reference": spans}), kind="other", task="segmentation")
     assert made["grading"]["program"] and not made["grading"]["human"] and not made["grading"]["key_for_judge"]
+
+
+# Papers of recordings and page images whose correct texts come later.
+
+CLIPS = [f"clip-{number:02}.mp3" for number in range(1, 21)]
+SCRIPT = dict(methods=["script"], model_ids=[], judge_model_ids=[], prompt=None, rubric=None)
+
+
+def archive(names):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as file:
+        for name in names:
+            file.writestr(name, f"sound of {name}")
+    return out.getvalue()
+
+
+def table(*rows, columns="file,answer,set"):
+    return "\n".join([columns, *(",".join(row) for row in rows)]).encode()
+
+
+def recordings(client, headers, content, names=CLIPS, media=True, **changes):
+    return paper(client, headers, content, "clips.csv", media=archive(names) if media is True else media,
+                 **{"kind": "recordings", "input_language": "bo", "output_language": "bo", **changes})
+
+
+def answers(client, headers, source, content, expect=200, filename="texts.csv", **data):
+    response = client.post(f"{ROOT}/{source['id']}/answers", headers=headers, data=data, files={"answers_file": (filename, content)})
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def media_keys(storage):
+    return [key for key in storage.objects if "papers" in key]
+
+
+@pytest.mark.parametrize("kind", ["recordings", "pages"])
+def test_files_without_correct_texts_are_a_paper_that_nobody_can_test(client, user_headers, make_user, headers_for, category, kind):  # noqa: F811
+    mine = recordings(client, user_headers, table(*([name] for name in CLIPS), columns="file"), kind=kind, **SHARE)
+    assert (mine["question_count"], mine["answered_count"], mine["practice_count"], mine["has_key"]) == (20, 0, 0, False)
+    assert not any(mine["grading"].values())
+    assert mine["questions"][0] == {"id": "1", "input": CLIPS[0], "answer": None, "file": CLIPS[0], "set": "test"}
+    listed = client.get(ROOT, headers=user_headers).json()["items"][0]
+    assert (listed["answered_count"], listed["question_count"]) == (0, 20)
+    for headers in (user_headers, headers_for(make_user())):
+        for changes in (SCRIPT, {}, {"methods": ["human"]}):
+            start(client, headers, mine, expect=422, **changes)
+    seen = client.get(f"{ROOT}/{mine['id']}", headers=headers).json()
+    assert "answer" not in seen["questions"][0]
+
+
+def test_correct_texts_can_come_in_parts_and_remove_nothing(client, user_headers, category, storage):  # noqa: F811
+    mine = recordings(client, user_headers, table(*([name] for name in CLIPS), columns="file"))
+    key, = media_keys(storage)
+    # Only the finished rows: the other twelve recordings stay.
+    some = answers(client, user_headers, mine, table(*([name, "བཀྲ་ཤིས།"] for name in CLIPS[:8]), columns="file,answer"), note=" First ")
+    assert (some["question_count"], some["answered_count"], some["has_key"], some["version"]) == (20, 8, False, 2)
+    start(client, user_headers, mine, expect=422, **SCRIPT)
+    # The whole table: its empty cells do not erase the first eight.
+    done = answers(client, user_headers, mine, table(*([name, "" if name in CLIPS[:8] else "བདེ་ལེགས།"] for name in CLIPS), columns="file,answer"))
+    assert (done["answered_count"], done["has_key"]) == (20, True)
+    assert [question["answer"] for question in done["questions"]] == ["བཀྲ་ཤིས།"] * 8 + ["བདེ་ལེགས།"] * 12
+    assert [(item["version"], item["answered_count"], item["note"]) for item in done["versions"]] == [(3, 20, ""), (2, 8, "First"), (1, 0, "")]
+    assert media_keys(storage) == [key]
+    test = start(client, user_headers, mine, **SCRIPT)
+    assert publish(client, user_headers, test)["status"] == "published"
+    # A text can be corrected.
+    assert answers(client, user_headers, mine, table([CLIPS[0], "ཀ"], columns="file,answer"))["questions"][0]["answer"] == "ཀ"
+
+
+def test_a_table_of_texts_with_a_problem_changes_nothing(client, user_headers, admin_headers, make_user, headers_for, storage):
+    mine = recordings(client, user_headers, table([CLIPS[0]], [CLIPS[1], "ཀ"]), **SHARE)
+    keys = media_keys(storage)
+    refused = lambda content, expect=422, headers=user_headers, **more: json.dumps(answers(client, headers, mine, content, expect=expect, **more), ensure_ascii=False)  # noqa: E731
+    assert 'Row 2: this paper has no file \\"other.mp3\\"' in refused(table([CLIPS[0], "ཁ"], ["other.mp3", "ཁ"]))
+    assert "are the same" in refused(table([CLIPS[0], "ཁ"], [CLIPS[0], "ག"]))
+    assert "practice or test" in refused(table([CLIPS[0], "ཁ", "exam"]))
+    assert "no rows" in refused(b"file,answer\n")
+    assert "cannot be used" in refused(jsonl({"file": CLIPS[0], "answer": ["ཁ"]}), filename="t.jsonl")
+    assert "changes nothing" in refused(table([CLIPS[0], "  "], [CLIPS[1], "ཀ"]), expect=409)
+    refused(table([CLIPS[0], "ཁ"]), expect=403, headers=headers_for(make_user()))
+    now = client.get(f"{ROOT}/{mine['id']}", headers=user_headers).json()
+    assert now["version"] == 1 and now["questions"] == mine["questions"] and media_keys(storage) == keys
+    assert answers(client, admin_headers, mine, table([CLIPS[0], "ཁ"]))["has_key"]
+    written = paper(client, user_headers)
+    assert "page images or recordings" in answers(client, user_headers, written, b"file,answer\na,b", expect=422)["detail"]
+
+
+def test_the_files_stay_when_saving_the_texts_fails(client, user_headers, storage, monkeypatch, db):
+    from sqlalchemy.orm import Session
+
+    mine = recordings(client, user_headers, table([CLIPS[0]]))
+    keys = media_keys(storage)
+
+    def fail(self):
+        raise RuntimeError("database gone")
+    with monkeypatch.context() as patched:
+        patched.setattr(Session, "commit", fail)
+        with pytest.raises(RuntimeError):
+            answers(client, user_headers, mine, table([CLIPS[0], "ཀ"]))
+    assert media_keys(storage) == keys
+    db.rollback()
+    assert client.get(f"{ROOT}/{mine['id']}", headers=user_headers).json()["answered_count"] == 0
+
+
+def test_the_files_are_checked_without_correct_texts(client, user_headers, storage):
+    content = table([CLIPS[0]], [CLIPS[1]])
+    assert CLIPS[1] in json.dumps(recordings(client, user_headers, content, names=CLIPS[:1], expect=422))
+    recordings(client, user_headers, content, media=b"not a zip", expect=422)
+    recordings(client, user_headers, content, media=None, expect=422)
+    mine = recordings(client, user_headers, content)
+    keys = media_keys(storage)
+    # Other recordings need their own zip file.
+    response = client.post(f"{ROOT}/{mine['id']}/questions", headers=user_headers, files={"questions_file": ("q.csv", table([CLIPS[0]]))})
+    assert response.status_code == 422
+    assert media_keys(storage) == keys
+
+
+def test_practice_examples_never_reach_a_test(client, user_headers, category, storage, db):  # noqa: F811
+    from models.platform import DatasetVersion
+
+    rows = [[CLIPS[0], "", "Practice"], [CLIPS[1], "ཀ", "practice"], [CLIPS[2], "ཁ", "TEST"], [CLIPS[3], " ", ""]]
+    mine = recordings(client, user_headers, table(*rows))
+    assert [question["set"] for question in mine["questions"]] == ["practice", "practice", "test", "test"]
+    assert (mine["answered_count"], mine["practice_count"], mine["has_key"]) == (1, 2, False)
+    # The first practice example still has no text: only test examples count.
+    ready = answers(client, user_headers, mine, table([CLIPS[3], "ག"]))
+    assert (ready["answered_count"], ready["practice_count"], ready["has_key"]) == (2, 2, True)
+    test = start(client, user_headers, mine, **SCRIPT)
+    copied = db.query(DatasetVersion).filter_by(evaluation_id=uuid.UUID(test["id"])).one().cases
+    assert [case["media"] for case in copied] == CLIPS[2:4] and not any("set" in case for case in copied)
+    made = {key: value for key, value in storage.objects.items() if test["benchmark_id"] in key}
+    zips = [key for key in made if key.endswith(".zip")]
+    assert len(zips) == 2
+    for key in zips:
+        with zipfile.ZipFile(io.BytesIO(made[key])) as file:
+            assert [name for name in file.namelist() if name.endswith(".mp3")] == CLIPS[2:4]
+            assert file.read(CLIPS[2]) == f"sound of {CLIPS[2]}".encode()
+    assert not any(CLIPS[0].encode() in value for value in made.values())
+
+
+def test_a_paper_with_only_practice_examples_is_never_ready(client, user_headers, category):  # noqa: F811
+    mine = recordings(client, user_headers, table([CLIPS[0], "ཀ", "practice"]))
+    assert not mine["has_key"] and mine["answered_count"] == 0
+    start(client, user_headers, mine, expect=422, **SCRIPT)
+    # The set can be changed later, without its text.
+    assert answers(client, user_headers, mine, table([CLIPS[0], "", "test"]))["has_key"]
+
+
+def test_a_text_that_cannot_be_used_is_refused_also_for_practice(client, user_headers):
+    content = jsonl({"file": CLIPS[0], "answer": ["ཀ"], "set": "practice"}, {"file": CLIPS[1], "answer": "ཁ"})
+    refused = paper(client, user_headers, content, "q.jsonl", media=archive(CLIPS), kind="recordings", input_language="bo", output_language="bo", expect=422)
+    assert "cannot be used" in json.dumps(refused)
+    assert "practice or test" in json.dumps(recordings(client, user_headers, table([CLIPS[0], "ཀ", "exam"]), expect=422))
+
+
+def test_a_draft_can_be_edited_after_its_paper_became_unfinished(client, user_headers, category):  # noqa: F811
+    mine = recordings(client, user_headers, table([CLIPS[0], "ཀ"]))
+    test = start(client, user_headers, mine, **SCRIPT)
+    response = client.post(f"{ROOT}/{mine['id']}/questions", headers=user_headers,
+                           files={"questions_file": ("q.csv", table([CLIPS[1]])), "media_file": ("m.zip", archive(CLIPS))})
+    assert response.status_code == 200 and not response.json()["has_key"]
+    path = f"/platform/evaluations/{test['id']}"
+    changed = client.patch(path, headers=user_headers, json={"name": "Renamed", "methods": ["script"]})
+    assert changed.status_code == 200 and changed.json()["name"] == "Renamed"
+    assert client.patch(path, headers=user_headers, json={"methods": ["human"]}).status_code == 422
+    assert publish(client, user_headers, test)["status"] == "published"
+
+
+def test_a_paper_saved_before_texts_could_come_later_works_as_before(client, user_headers, category, db):  # noqa: F811
+    from models.platform import Paper
+
+    mine = recordings(client, user_headers, table([CLIPS[0], "ཀ"]))
+    row = db.get(Paper, uuid.UUID(mine["id"]))
+    row.facts = {key: value for key, value in row.facts.items() if key not in ("answered", "practice")}
+    db.commit()
+    now = client.get(f"{ROOT}/{mine['id']}", headers=user_headers).json()
+    assert (now["answered_count"], now["practice_count"], now["has_key"]) == (1, 0, True)
+    start(client, user_headers, mine, **SCRIPT)

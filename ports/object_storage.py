@@ -120,6 +120,21 @@ class InMemoryObjectStorage:
         return url
 
 
+class _KeptOpen:
+    """The caller's file without its ``close``: boto3 closes what it uploads,
+    and callers read the file again (a Media Archive also goes into the
+    Dataset)."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+    def close(self) -> None:
+        pass
+
+
 class S3ObjectStorage:
     """S3 implementation, configured from the same environment variables as
     the existing upload code (``AWS_ACCESS_KEY_ID``, ``AWS_SECRET_ACCESS_KEY``,
@@ -148,7 +163,7 @@ class S3ObjectStorage:
         self.client = client
 
     def put(self, key: str, body: Body, content_type: Optional[str] = None) -> None:
-        fileobj = io.BytesIO(body) if isinstance(body, bytes) else body
+        fileobj = io.BytesIO(body) if isinstance(body, bytes) else _KeptOpen(body)
         content_type = content_type or mimetypes.guess_type(key)[0] or "application/octet-stream"
         # upload_fileobj switches to multipart upload for large bodies.
         self.client.upload_fileobj(
