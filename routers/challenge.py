@@ -125,10 +125,14 @@ def download_challenge_dataset(
     Challenge has them, its media files: everything needed to run inference
     and submit. Never the Ground Truth. Redirects to a short-lived storage URL.
     """
+    return RedirectResponse(_dataset_url(db, user, storage, challenge_id))
+
+
+def _dataset_url(db: Session, user: Optional[User], storage: ObjectStorage, challenge_id: UUID) -> str:
     challenge = _live_challenge_or_404(db, challenge_id)
     platform_access.guard_benchmark(db, challenge_id, user, materials=True)
     try:
-        return RedirectResponse(presigned_dataset_url(storage, challenge))
+        return presigned_dataset_url(storage, challenge)
     except NoDataset:
         raise HTTPException(status_code=404, detail="This Challenge's Dataset is not built yet.")
 
