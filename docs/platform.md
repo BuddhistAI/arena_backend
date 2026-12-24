@@ -136,6 +136,22 @@ without the correct answers. It knows nothing about AIs, grading or cost.
   others. The owner reads everything in `GET .../grades/notes` and the scores of
   the AIs in `GET .../grades/results`. Graded answers that came as a file
   cannot be replaced.
+- Graded answers become the answer key (`service/answer_key.py`; table
+  `platform_key_answer`). `POST /platform/papers/{id}/key` proposes an answer to
+  every graded question without one: the best graded answer, which a `model_id`
+  corrects with the experts' notes (at most `max_usd`; `GET .../key/options` has
+  the prices), or without a model as it is. The model returns only changes, and
+  each is kept with its note. `PUT .../key` confirms or fixes one answer, with
+  its `tradition` and `guide` (`must`, `wrong`, `sources`); an older `revision`
+  answers 409. `GET .../key` and `GET .../key/item?question=` give an expert
+  only the questions they have graded. `POST .../key/publish` puts the confirmed
+  answers, and no others, into the paper as its next version: the first is the
+  `reference`, `accepted` has all of them with who confirmed them and when, and
+  `guide` the guide. All three are private. In a test an AI judge that may read
+  correct answers gets them as one text.
+- Such calls to AIs (`service/tasks.py`; table `platform_paper_task`) use the
+  worker, the limits and the payer of the drafts. `platform_draft_run.purpose`
+  says what a run is for, and each row keeps exactly what was sent.
 - The owner sees every version in `versions` and reads the questions of one with
   `GET /platform/papers/{id}/versions/{version}`. Zip files of older versions
   are not kept. Deleting a paper deletes its versions.
