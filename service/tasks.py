@@ -16,7 +16,7 @@ from service import drafts
 
 logger = logging.getLogger(__name__)
 MAX_TASKS = 2000
-SHORT = {"giveaway": 1000}
+SHORT = {"giveaway": 1000, "trial": 2000, "judge": 2000}
 """The most tokens an AI may write for a purpose with a short answer. It
 bounds the cost shown before the start."""
 
@@ -105,8 +105,9 @@ def state(db, paper, purpose):
 
 def use(db, run, task, text, now):
     """Give an output to its purpose. The problem to keep, or None."""
-    from service import answer_key, choices
-    handlers = {answer_key.PURPOSE: answer_key.use, choices.MAKE: choices.use_made, choices.CHECK: choices.use_checked, choices.REWRITE: choices.use_rewritten}
+    from service import answer_judge, answer_key, choices
+    handlers = {answer_key.PURPOSE: answer_key.use, choices.MAKE: choices.use_made, choices.CHECK: choices.use_checked, choices.REWRITE: choices.use_rewritten,
+                answer_judge.TRIAL: answer_judge.use, answer_judge.JUDGE: answer_judge.use}
     try:
         with db.begin_nested():
             handlers[run.purpose](db, task, text, now)

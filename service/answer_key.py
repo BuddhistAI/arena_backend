@@ -106,8 +106,6 @@ def _propose(db, paper, question, draft, text, changes, guide, now):
 
 def use(db, task, text, now):
     """An AI's corrections and guide become a proposal."""
-    # Without a lock: the worker holds the run, and whoever holds the paper may
-    # wait for it. Two proposals for one question cannot both be kept.
     paper = db.get(Paper, task.paper_id)
     if db.query(KeyAnswer.id).filter_by(paper_id=paper.id, question=task.subject).first():
         return  # a person was faster

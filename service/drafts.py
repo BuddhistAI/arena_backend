@@ -278,6 +278,9 @@ def add_file(db, paper, name, content, filename, now):
     if changed and (db.query(AnswerGrade.id).filter(AnswerGrade.draft_id.in_(changed)).first()
                     or db.query(KeyAnswer.id).filter(KeyAnswer.draft_id.in_(changed)).first()):
         raise HTTPException(409, "People have graded some of these answers. Send the new ones in under another name.")
+    if changed:
+        from service import answer_judge
+        answer_judge.forget(db, changed)
     for media, text in texts.items():
         row = rows.get(media) or Draft(paper_id=paper.id, media=media, writer=writer)
         row.status, row.output, row.updated_at = "done", text, now
@@ -466,7 +469,12 @@ class DraftWorker:
     def _save(self, identifier, draft, *, text=None, problem=None, cost=None, most=Decimal(0)):
         now = self.clock()
         with self.session_factory() as db:
-            # Always the run first: it keeps the cost even if the paper was deleted meanwhile.
+            paper_id, purpose = db.query(DraftRun.paper_id, DraftRun.purpose).filter_by(id=identifier).one()
+            if purpose != "drafts":
+                # What is written belongs to the paper. Whoever replaces its
+                # questions locks the paper and then the run, so do the same.
+                db.get(Paper, paper_id, with_for_update=True)
+            # The run keeps the cost even if the paper was deleted meanwhile.
             run = db.get(DraftRun, identifier, with_for_update=True)
             if cost is None:
                 run.unknown_usd += most

@@ -195,6 +195,45 @@ class ChoiceQuestion(Base):
     created_at = Column(DateTime, nullable=False, default=now)
 
 
+class AiJudge(Base):
+    """An AI that grades the answers of a paper (``service.answer_judge``).
+    The newest one of a paper counts. It is used only after its owner saw how
+    well it agrees with people."""
+    __tablename__ = "platform_ai_judge"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    model_id = Column(String(200), nullable=False)
+    name = Column(String(200), nullable=False)
+    # Whether it gets the correct answers.
+    with_key = Column(Boolean, nullable=False, default=False)
+    # The version of the paper, with its help for grading, that it was tried on.
+    version = Column(Integer, nullable=False)
+    created_by = Column(String, ForeignKey("user.id"), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+    used_by = Column(String, ForeignKey("user.id"), nullable=True)
+    used_at = Column(DateTime, nullable=True)
+    # The agreement the owner saw when they turned it on.
+    agreement = Column(JSON(none_as_null=True), nullable=True)
+
+
+class JudgeGrade(Base):
+    """What an AI judge thinks of one answer. Never mixed with ``AnswerGrade``."""
+    __tablename__ = "platform_judge_grade"
+    __table_args__ = (
+        UniqueConstraint("judge_id", "draft_id", name="uq_platform_judge_grade"),
+        CheckConstraint("score BETWEEN 0 AND 100", name="ck_platform_judge_grade_score"),
+        CheckConstraint("verdict IN ('correct','partly','wrong')", name="ck_platform_judge_grade_verdict"),
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    judge_id = Column(UUID(as_uuid=True), ForeignKey("platform_ai_judge.id"), nullable=False)
+    paper_id = Column(UUID(as_uuid=True), ForeignKey("platform_paper.id"), nullable=False, index=True)
+    draft_id = Column(UUID(as_uuid=True), ForeignKey("platform_draft.id"), nullable=False)
+    score = Column(Integer, nullable=False)
+    verdict = Column(String(16), nullable=False)
+    reason = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=now)
+
+
 class PaperText(Base):
     """What a person made of one recording or page image: the text, and the
     draft it began with. It becomes a correct text only when the owner puts

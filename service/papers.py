@@ -379,7 +379,7 @@ def create(db, body, content, filename, media, user, now, storage_factory, max_m
 
 
 def replace_questions(db, paper, content, filename, media, now, storage_factory, max_media_bytes, note=""):
-    from service import answer_key, choices, corrections, drafts, grades
+    from service import answer_judge, answer_key, choices, corrections, drafts, grades
     old_key = paper.media_key
     cases = parse(paper.kind, paper.task, content, filename)
     if media is None and cases == paper.cases:
@@ -387,6 +387,7 @@ def replace_questions(db, paper, content, filename, media, now, storage_factory,
     _next_version(db, paper, cases, now)
     _check_files(paper, media, max_media_bytes)
     _keep_version(db, paper, note, now)
+    answer_judge.clear(db, paper)
     choices.clear(db, paper)
     answer_key.clear(db, paper)
     grades.clear(db, paper)
@@ -511,7 +512,8 @@ def delete(db, paper, now, storage_factory):
     """Remove the questions, the correct answers, the older versions and the files. The empty row
     stays, because tests made with the paper name it."""
     key = paper.media_key
-    from service import answer_key, choices, corrections, drafts, grades
+    from service import answer_judge, answer_key, choices, corrections, drafts, grades
+    answer_judge.clear(db, paper)
     choices.clear(db, paper)
     answer_key.clear(db, paper)
     grades.clear(db, paper)

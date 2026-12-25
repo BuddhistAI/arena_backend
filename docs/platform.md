@@ -165,6 +165,18 @@ without the correct answers. It knows nothing about AIs, grading or cost.
 - Questions of one `group` count together as one in the score
   (`service/question_groups.py`): the headline is the average over the groups,
   and `score_details.groups` says how many there are.
+- An AI judge can grade single answers (`service/answer_judge.py`; tables
+  `platform_ai_judge` and `platform_judge_grade`). `POST
+  /platform/papers/{id}/judge` with the purpose `trial` lets a `model_id` grade
+  up to 100 answers that people graded, at least 20. It gets the question, the
+  answer and the `guide`, and the correct answers only with `with_key`; never
+  the grades of people or the names of the AIs. Answers that became the
+  correct answer are not in the trial. `GET .../judge` shows the agreement;
+  answers on which people differ are counted apart. `POST .../judge/use` turns
+  the judge on and needs the numbers the owner saw. Then the purpose `judge`
+  grades all other answers. A new version of the paper needs a new trial.
+  Grades of a judge are never mixed with those of people: `graded_by` is `ai`
+  or `people`. Only the owner sees any of this.
 - Such calls to AIs (`service/tasks.py`; table `platform_paper_task`) use the
   worker, the limits and the payer of the drafts. `platform_draft_run.purpose`
   says what a run is for, and each row keeps exactly what was sent.

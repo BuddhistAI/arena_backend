@@ -344,6 +344,23 @@ class ChoicesConfirm(Fields):
     choices: list[ChoiceText] = Field(min_length=1, max_length=8)
 
 
+class JudgeStart(Fields):
+    """Try an AI judge on answers that people graded, or let the one that is
+    turned on grade the others."""
+    request_id: uuid.UUID
+    purpose: Literal["trial", "judge"]
+    model_id: Optional[str] = Field(None, max_length=200)
+    # Whether the judge gets the correct answers.
+    with_key: bool = False
+    max_usd: Decimal = Field(ge=0, le=1000)
+
+
+class JudgeUse(Fields):
+    """The agreement that the person saw."""
+    same: int = Field(ge=0)
+    answers: int = Field(ge=0)
+
+
 class DraftsStart(Fields):
     """AIs for the drafts of a paper's texts: chosen ones, or ``again`` for
     the drafts that are still missing."""
